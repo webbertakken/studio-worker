@@ -15,9 +15,7 @@ Design: [`docs/engines/sa3.md`](../docs/engines/sa3.md). Decision: `DECISIONS.md
 
 - Branch `feat/sound-engine`, worktree `~/Repositories/studio-worker-sound`, from `origin/main` 3872a06.
 - Facts found and written into `docs/engines/sa3.md` (licence, binaries, flags, output).
-- **On hold until Webber says yes to the licence** (desk row "Local sound model, Stable Audio 3
-  Small SFX"): no weights, no runs. A measuring run happened before that condition (21:42) and was
-  disclosed to the desk; its outputs in `~/.cache/studio-worker-sound/measure` stay unused.
+- Webber said yes to the licence (desk, 30 November): the files on disk may be run and measured.
 - The catalogue entry is seeded switched off (desk, 30 November).
 - Next: the spec in `docs/engines/sa3.md` and `docs/local-api.md`, then the code test first.
 - Scratch (not in the repository): `~/.cache/studio-worker-sound/` holds the unpacked sa3 v0.2.6

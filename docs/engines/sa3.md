@@ -126,12 +126,26 @@ sample is followed, when the clip repeats, by the material that followed it in t
 - `STUDIO_WORKER_SA3_BASE_URL` points the download at a mirror of the release (the same archives:
   the sha256 pins still apply).
 
+## Measured
+
+On an RTX 4090 (Linux, sa3.cpp v0.2.6 Vulkan, F16 weights, 8 steps), `sa3-generate` run by hand:
+
+| Sound | Wall time | Note |
+| --- | --- | --- |
+| 5 s | 6.6 s | first run: weights read from disk |
+| 5 s, same seed | 2.0 s | weights in the page cache |
+| 12 s | 1.7 s | |
+
+- Device memory: about 2.0 GB above what the card held before, at its peak (sampled every 0.1 s).
+- Host memory: 0.66 GB resident.
+- Output: 16-bit PCM WAV, stereo, 44 100 Hz, exactly the asked length.
+- ggml picks the first Vulkan device (the RTX 4090 here, ahead of the integrated Intel GPU).
+
 ## Memory
 
 Admission uses the catalogue's `vramGbEstimate`, as for every transient job
-([model lifecycle](../runtime/model-lifecycle.md#concurrency)). The seed's estimate is 3 GB,
-from the F16 weights (1.71 GB) plus working memory; it is to be replaced by a measurement on a
-GPU once the model is switched on.
+([model lifecycle](../runtime/model-lifecycle.md#concurrency)). The seed's estimate is 3 GB:
+the measured 2.0 GB peak plus room for longer sounds.
 
 ## Observability
 

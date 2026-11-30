@@ -1065,7 +1065,8 @@ fn delivery_of(result: TaskResult, prompt: &str) -> Delivery {
         TaskResult::Image { bytes, ext }
         | TaskResult::AudioTts { bytes, ext }
         | TaskResult::Video { bytes, ext }
-        | TaskResult::Mesh { bytes, ext } => Delivery::Upload(JobOutput::new(ext, prompt, bytes)),
+        | TaskResult::Mesh { bytes, ext }
+        | TaskResult::Sound { bytes, ext } => Delivery::Upload(JobOutput::new(ext, prompt, bytes)),
         // The conversion report rides as `generationMeta` (the studio's model-conversion spec).
         TaskResult::ModelConvert { bytes, ext, report } => Delivery::Upload(JobOutput {
             generation_meta: Some(report.to_string()),
@@ -1629,6 +1630,14 @@ mod tests {
         assert_eq!(
             delivery_of(mesh, ""),
             Delivery::Upload(JobOutput::new("glb", "", vec![1]))
+        );
+        let sound = TaskResult::Sound {
+            bytes: vec![2],
+            ext: "wav".into(),
+        };
+        assert_eq!(
+            delivery_of(sound, "a horn"),
+            Delivery::Upload(JobOutput::new("wav", "a horn", vec![2]))
         );
         let json = serde_json::json!({ "text": "hi" });
         let stt = TaskResult::AudioStt { json: json.clone() };

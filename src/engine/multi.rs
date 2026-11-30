@@ -85,14 +85,20 @@ impl Engine for MultiEngine {
         "multi"
     }
 
-    /// Every engine an offer can route to: one whose backend is among this worker's engines.
+    /// Every engine an offer can route to: one whose backend is among this worker's engines and
+    /// serves a kind the studio offers (an engine of local kinds only is never named to it).
     fn model_engines(&self) -> Vec<ModelEngine> {
         ModelEngine::ALL
             .into_iter()
             .filter(|engine| {
-                self.engines
-                    .iter()
-                    .any(|e| e.model_engines().contains(engine))
+                self.engines.iter().any(|e| {
+                    e.model_engines().contains(engine)
+                        && !e
+                            .capabilities()
+                            .offered_by_studio()
+                            .supported_models_per_kind
+                            .is_empty()
+                })
             })
             .collect()
     }
@@ -361,6 +367,19 @@ mod tests {
             let multi = MultiEngine::new(vec![stub(engine.backend())]);
             assert_eq!(multi.model_engines(), vec![engine.clone()]);
         }
+    }
+
+    /// An engine that serves only local kinds (sa3: `sound`) is never named to the studio, so a
+    /// studio that does not know it never reads its name.
+    #[test]
+    fn model_engines_leave_out_an_engine_that_serves_no_studio_kind() {
+        let sound_only = Box::new(StubEngine {
+            name: "sa3",
+            kinds: vec![TaskKind::Sound],
+            models: vec!["sa3-cpp:*".into()],
+        });
+        let multi = MultiEngine::new(vec![sound_only, stub("sdcpp")]);
+        assert_eq!(multi.model_engines(), vec![ModelEngine::SdCpp]);
     }
 
     #[test]

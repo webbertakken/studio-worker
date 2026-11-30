@@ -323,10 +323,13 @@ Each `register-request` carries a full
 - `autoEnabled`, `autoStart`, `autoUpdate`, `startMinimised`, `onlyWhenIdle` (operator toggles)
 - `userPresence` (`idle` / `active`, absent while unknown; see [user presence](../runtime/user-presence.md))
 - `supportedModels` (flat list across all task kinds)
-- `taskKinds` (image / llm / audio_stt / audio_tts / video / mesh)
+- `taskKinds` (image / llm / audio_stt / audio_tts / video / mesh / model_convert): only the
+  kinds the studio offers (`TaskKind::STUDIO`); a local-only kind such as `sound` never appears
 - `supportedModelsPerKind` (per-kind breakdown)
 - `modelEngines` (the model-source engines an offer can route to, in the studio's spelling:
-  `sd-cpp`, `llama-cpp`, ...; `ModelEngine::backend` names the compiled-in backend each one needs)
+  `sd-cpp`, `llama-cpp`, ...; `ModelEngine::backend` names the compiled-in backend each one needs);
+  an engine that serves no studio kind (`sa3-cpp`) is left out, so a studio never reads a name it
+  does not know
 
 The operator sees all of this in the dashboard's Pending Workers row
 before deciding.

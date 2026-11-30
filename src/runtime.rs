@@ -1498,6 +1498,7 @@ pub fn prompt_for(task: &Task) -> String {
         Task::Mesh(_) => String::new(),
         // A conversion names what it converts.
         Task::ModelConvert(p) => format!("{} {}", p.source, p.file),
+        Task::Sound(p) => p.prompt.clone(),
     }
 }
 
@@ -1546,7 +1547,7 @@ pub fn build_capabilities_with(
     presence: Option<crate::presence::UserPresence>,
 ) -> WorkerCapabilities {
     let vram = sys::detect_vram_gb().unwrap_or(0.0);
-    let caps = engine.capabilities();
+    let caps = engine.capabilities().offered_by_studio();
     let supported_models_per_kind = caps.supported_models_per_kind.clone();
     let task_kinds = caps.kinds();
     // Legacy `supported_models` is a flat list across all kinds so the
@@ -2063,6 +2064,25 @@ mod tests {
         }
     }
 
+    /// A kind the studio does not offer (here `sound`, served by the synthetic engine) never
+    /// reaches the handshake: not as a kind, not as models, not in the flat model list.
+    #[test]
+    fn capabilities_name_only_the_kinds_the_studio_offers() {
+        let engine = SyntheticEngine::new();
+        assert!(engine
+            .capabilities()
+            .supported_models_per_kind
+            .contains_key(&TaskKind::Sound));
+        let cap = build_capabilities(&Config::default(), &engine);
+        assert!(!cap.task_kinds.contains(&TaskKind::Sound));
+        assert!(!cap.supported_models_per_kind.contains_key(&TaskKind::Sound));
+        assert!(!cap
+            .supported_models
+            .contains(&"synthetic-sound".to_string()));
+        let wire = serde_json::to_string(&cap).unwrap();
+        assert!(!wire.contains("sound"), "{wire}");
+    }
+
     #[test]
     fn capabilities_with_paused_flag_drives_auto_enabled() {
         let cfg = Config::default();
@@ -2211,6 +2231,14 @@ mod tests {
             ..Default::default()
         });
         assert_eq!(prompt_for(&llm_empty), "");
+        let sound = Task::Sound(crate::types::SoundParams {
+            prompt: "a diesel truck idling".into(),
+            seconds: 5.0,
+            seed: None,
+            looped: false,
+            ext: "wav".into(),
+        });
+        assert_eq!(prompt_for(&sound), "a diesel truck idling");
 
         let stt = Task::AudioStt(AudioSttParams {
             input_url: "https://example.com/clip.wav".into(),

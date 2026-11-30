@@ -36,6 +36,7 @@ mod runtime_helpers;
 mod runtime_observers;
 mod runtime_startup_tracing;
 mod runtime_ticks;
+mod sa3_provision;
 mod sd_provision;
 mod telemetry;
 mod torch_provision;

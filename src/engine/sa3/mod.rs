@@ -1,0 +1,538 @@
+//! The `sa3` engine: sound effects from words, by sa3.cpp's `sa3-generate` run once per job
+//! (`docs/engines/sa3.md`).  The model's files come from the job's `ModelSource`; the engine
+//! names no model, file or address.
+//!
+//! Two seams keep it testable without a GPU: [`ToolSource`] finds `sa3-generate` (provisioned in
+//! production) and [`Runner`] runs it (a child process in production, a fake writing a WAV in
+//! tests).
+
+pub mod args;
+pub mod provision;
+
+use std::collections::BTreeMap;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use anyhow::{Context, Result};
+use parking_lot::Mutex;
+use tracing::{info, warn};
+
+use crate::engine::{download, Engine, EngineCapabilities, UnsupportedTask};
+use crate::sound::{self, Sound};
+use crate::types::{
+    ModelEngine, ModelFileRole, ModelSource, SoundParams, Task, TaskKind, TaskResult,
+};
+
+use self::args::{Components, Generation};
+
+const TRACE_TARGET: &str = "studio_worker::engine::sa3";
+
+/// The longest one run may take before it is killed.  A minute's sound takes seconds on a GPU and
+/// a few minutes on a CPU.  Safe range 1..=44 minutes.
+pub const RUN_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+
+/// Finds `sa3-generate`.
+pub trait ToolSource: Send + Sync {
+    fn tool(&self) -> Result<PathBuf>;
+}
+
+/// Runs `sa3-generate` with `args`; `Ok` once it exited 0.
+pub trait Runner: Send + Sync {
+    fn run(&self, tool: &Path, args: &[OsString], timeout: Duration) -> Result<()>;
+}
+
+/// The production tool: [`provision::resolve`] under the models root.
+struct Provisioned {
+    models_root: PathBuf,
+}
+
+impl ToolSource for Provisioned {
+    #[cfg_attr(coverage_nightly, coverage(off))]
+    fn tool(&self) -> Result<PathBuf> {
+        provision::resolve(&self.models_root)
+    }
+}
+
+/// The production run: a child process with no console, the tool's folder on the library path,
+/// its output in the job log, killed past the time limit.
+struct Process;
+
+impl Runner for Process {
+    #[cfg_attr(coverage_nightly, coverage(off))]
+    fn run(&self, tool: &Path, args: &[OsString], timeout: Duration) -> Result<()> {
+        use crate::engine::torch::stream::{self, Ended};
+        let mut command = crate::process::command(tool);
+        command.args(args);
+        if let Some(dir) = tool.parent() {
+            let var = if cfg!(target_os = "macos") {
+                Some("DYLD_LIBRARY_PATH")
+            } else if cfg!(windows) {
+                None
+            } else {
+                Some("LD_LIBRARY_PATH")
+            };
+            if let Some(var) = var {
+                let mut paths = vec![dir.to_path_buf()];
+                paths.extend(std::env::var_os(var).iter().flat_map(std::env::split_paths));
+                command.env(var, std::env::join_paths(paths)?);
+            }
+        }
+        let ended = stream::run(command, timeout, |_, line| {
+            info!(target: TRACE_TARGET, op = "generate", "{line}");
+        })
+        .with_context(|| format!("starting {}", tool.display()))?;
+        match ended {
+            Ended::Exited { status, .. } if status.success() => Ok(()),
+            Ended::Exited { status, tail } => {
+                anyhow::bail!(args::failure(&stream::describe(&status), &tail))
+            }
+            Ended::TimedOut { tail } | Ended::Stopped { tail } => anyhow::bail!(args::failure(
+                &format!("no end after {} s, killed", timeout.as_secs()),
+                &tail
+            )),
+        }
+    }
+}
+
+pub struct Sa3Engine {
+    models_root: PathBuf,
+    tools: Box<dyn ToolSource>,
+    runner: Box<dyn Runner>,
+    run_timeout: Duration,
+    /// `sa3-generate` once found, for the worker's lifetime.
+    tool: Mutex<Option<PathBuf>>,
+}
+
+impl Sa3Engine {
+    pub fn new(models_root: &Path) -> Self {
+        Self::with_parts(
+            models_root,
+            Box::new(Provisioned {
+                models_root: models_root.to_path_buf(),
+            }),
+            Box::new(Process),
+        )
+    }
+
+    pub fn with_parts(
+        models_root: &Path,
+        tools: Box<dyn ToolSource>,
+        runner: Box<dyn Runner>,
+    ) -> Self {
+        Self {
+            models_root: models_root.to_path_buf(),
+            tools,
+            runner,
+            run_timeout: RUN_TIMEOUT,
+            tool: Mutex::new(None),
+        }
+    }
+
+    fn tool(&self) -> Result<PathBuf> {
+        let mut cached = self.tool.lock();
+        if let Some(tool) = cached.as_ref().filter(|t| t.is_file()) {
+            return Ok(tool.clone());
+        }
+        let tool = self.tools.tool()?;
+        *cached = Some(tool.clone());
+        Ok(tool)
+    }
+
+    /// Every file of `source` on disk, by role.
+    fn files(&self, model: &str, source: &ModelSource) -> Result<Vec<(ModelFileRole, PathBuf)>> {
+        source
+            .files
+            .iter()
+            .map(|file| {
+                download::ensure_file_for_model(&self.models_root, model, file)
+                    .map(|path| (file.role, path))
+                    .with_context(|| format!("fetching {}", file.filename))
+            })
+            .collect()
+    }
+
+    fn make(&self, model: &str, params: SoundParams, source: &ModelSource) -> Result<TaskResult> {
+        sound::check(&params, source.cli_defaults.max_seconds)?;
+        let components = Components::from_files(&self.files(model, source)?)?;
+        let tool = self.tool()?;
+        let seed = params.seed.unwrap_or_else(args::random_seed);
+        let scratch = tempfile::Builder::new()
+            .prefix("studio-worker-sa3-")
+            .tempdir()
+            .context("creating the job's scratch folder")?;
+        let out = scratch.path().join("sound.wav");
+        let generation = Generation {
+            prompt: &params.prompt,
+            seconds: sound::seconds_to_make(&params),
+            seed,
+            out: &out,
+        };
+        info!(
+            target: TRACE_TARGET,
+            op = "generate",
+            model,
+            seed,
+            seconds = params.seconds,
+            r#loop = params.looped,
+            "making a sound"
+        );
+        let started = Instant::now();
+        let ran = self.runner.run(
+            &tool,
+            &args::generate_args(&components, &generation, &source.cli_defaults),
+            self.run_timeout,
+        );
+        let elapsed_ms = started.elapsed().as_millis() as u64;
+        if let Err(e) = &ran {
+            warn!(target: TRACE_TARGET, op = "generate", model, elapsed_ms, error = %format!("{e:#}"), "sa3-generate failed");
+        }
+        ran?;
+        let made = std::fs::read(&out).context("sa3-generate wrote no sound")?;
+        let shaped = sound::shape(
+            Sound::read(&made).context("reading what sa3-generate wrote")?,
+            &params,
+        )?;
+        info!(
+            target: TRACE_TARGET,
+            op = "sound",
+            model,
+            elapsed_ms,
+            seconds = shaped.seconds(),
+            sample_rate = shaped.spec.sample_rate,
+            channels = shaped.spec.channels,
+            peak_dbfs = shaped.peak_dbfs(),
+            "sound made"
+        );
+        Ok(TaskResult::Sound {
+            bytes: shaped.to_wav()?,
+            ext: "wav".into(),
+        })
+    }
+}
+
+impl Engine for Sa3Engine {
+    fn name(&self) -> &'static str {
+        ModelEngine::Sa3Cpp.backend()
+    }
+
+    fn capabilities(&self) -> EngineCapabilities {
+        EngineCapabilities {
+            supported_models_per_kind: BTreeMap::from([(
+                TaskKind::Sound,
+                vec!["sa3-cpp:*".to_string()],
+            )]),
+        }
+    }
+
+    fn dispatch(&self, _model: &str, _task: Task) -> Result<TaskResult> {
+        anyhow::bail!("the sa3 engine needs the model's source: its files and defaults")
+    }
+
+    fn dispatch_with_source(
+        &self,
+        model: &str,
+        task: Task,
+        source: &ModelSource,
+    ) -> Result<TaskResult> {
+        match task {
+            Task::Sound(params) => self.make(model, params, source),
+            other => Err(UnsupportedTask::new("sa3", other.kind()).into()),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::types::{ModelCliDefaults, ModelFile};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    const MODEL: &str = "stable-audio-3-small-sfx";
+
+    /// A tool that is any existing file, counting how often it is looked for.
+    struct FakeTool {
+        path: PathBuf,
+        asked: Arc<AtomicUsize>,
+    }
+
+    impl ToolSource for FakeTool {
+        fn tool(&self) -> Result<PathBuf> {
+            self.asked.fetch_add(1, Ordering::SeqCst);
+            Ok(self.path.clone())
+        }
+    }
+
+    /// What the fake run does.
+    #[derive(Clone, Copy)]
+    enum Behaviour {
+        /// Writes a 16-bit stereo 44.1 kHz WAV as long as `--duration` asks.
+        Writes,
+        /// Exits 0 and writes nothing.
+        WritesNothing,
+        /// Writes half of what was asked.
+        WritesShort,
+        Fails,
+    }
+
+    struct FakeRunner {
+        behaviour: Behaviour,
+        calls: Arc<Mutex<Vec<Vec<String>>>>,
+    }
+
+    fn value_of<'a>(args: &'a [String], flag: &str) -> &'a str {
+        let at = args.iter().position(|a| a == flag).unwrap();
+        &args[at + 1]
+    }
+
+    impl Runner for FakeRunner {
+        fn run(&self, _tool: &Path, args: &[OsString], timeout: Duration) -> Result<()> {
+            assert_eq!(timeout, RUN_TIMEOUT);
+            let args: Vec<String> = args
+                .iter()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect();
+            self.calls.lock().push(args.clone());
+            let seconds: f32 = value_of(&args, "--duration").parse().unwrap();
+            let frames = match self.behaviour {
+                Behaviour::Writes => (seconds * 44_100.0).round() as usize,
+                Behaviour::WritesShort => (seconds * 22_050.0) as usize,
+                Behaviour::WritesNothing => return Ok(()),
+                Behaviour::Fails => anyhow::bail!(args::failure("exit 1", "error: out of memory")),
+            };
+            let sound = Sound {
+                spec: hound::WavSpec {
+                    channels: 2,
+                    sample_rate: 44_100,
+                    bits_per_sample: 16,
+                    sample_format: hound::SampleFormat::Int,
+                },
+                samples: (0..frames * 2)
+                    .map(|i| ((i % 200) as f32 / 400.0) - 0.25)
+                    .collect(),
+            };
+            std::fs::write(value_of(&args, "--out"), sound.to_wav()?)?;
+            Ok(())
+        }
+    }
+
+    struct Rig {
+        root: tempfile::TempDir,
+        engine: Sa3Engine,
+        tool_asked: Arc<AtomicUsize>,
+        calls: Arc<Mutex<Vec<Vec<String>>>>,
+    }
+
+    fn rig(behaviour: Behaviour) -> Rig {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join(MODEL);
+        std::fs::create_dir_all(&dir).unwrap();
+        for (_, name) in FILES {
+            std::fs::write(dir.join(name), b"gguf").unwrap();
+        }
+        let tool = root.path().join("sa3-generate");
+        std::fs::write(&tool, b"").unwrap();
+        let tool_asked = Arc::new(AtomicUsize::new(0));
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let engine = Sa3Engine::with_parts(
+            root.path(),
+            Box::new(FakeTool {
+                path: tool,
+                asked: tool_asked.clone(),
+            }),
+            Box::new(FakeRunner {
+                behaviour,
+                calls: calls.clone(),
+            }),
+        );
+        Rig {
+            root,
+            engine,
+            tool_asked,
+            calls,
+        }
+    }
+
+    const FILES: [(ModelFileRole, &str); 5] = [
+        (ModelFileRole::Tokenizer, "vocab.gguf"),
+        (ModelFileRole::TextEncoder, "t5.gguf"),
+        (ModelFileRole::Conditioner, "cond.gguf"),
+        (ModelFileRole::DiffusionModel, "dit.gguf"),
+        (ModelFileRole::Vae, "same.gguf"),
+    ];
+
+    fn source(max_seconds: Option<f32>) -> ModelSource {
+        ModelSource {
+            engine: ModelEngine::Sa3Cpp,
+            files: FILES
+                .iter()
+                .map(|(role, name)| ModelFile {
+                    role: *role,
+                    url: format!("https://unreachable.invalid/{name}"),
+                    filename: (*name).into(),
+                    approx_bytes: None,
+                    sha256: None,
+                })
+                .collect(),
+            cli_defaults: ModelCliDefaults {
+                steps: 8,
+                cfg_scale: 1.0,
+                max_seconds,
+                ..Default::default()
+            },
+        }
+    }
+
+    fn task(seconds: f32, seed: Option<u64>, looped: bool) -> Task {
+        Task::Sound(SoundParams {
+            prompt: "a diesel truck engine idling".into(),
+            seconds,
+            seed,
+            looped,
+            ext: "wav".into(),
+        })
+    }
+
+    fn sound_of(result: TaskResult) -> Sound {
+        let TaskResult::Sound { bytes, ext } = result else {
+            panic!("expected a sound")
+        };
+        assert_eq!(ext, "wav");
+        Sound::read(&bytes).unwrap()
+    }
+
+    #[test]
+    fn it_serves_sounds_only_under_its_backend_name() {
+        let rig = rig(Behaviour::Writes);
+        assert_eq!(rig.engine.name(), "sa3");
+        let caps = rig.engine.capabilities();
+        assert_eq!(caps.kinds(), vec![TaskKind::Sound]);
+        assert!(caps
+            .offered_by_studio()
+            .supported_models_per_kind
+            .is_empty());
+        let image = Task::Image(Default::default());
+        let err = rig
+            .engine
+            .dispatch_with_source(MODEL, image, &source(None))
+            .unwrap_err();
+        assert!(err.to_string().contains("cannot serve image"), "{err}");
+        assert!(rig.engine.dispatch(MODEL, task(5.0, None, false)).is_err());
+    }
+
+    #[test]
+    fn a_sound_is_made_from_the_sources_files_at_the_asked_length() {
+        let rig = rig(Behaviour::Writes);
+        let made = rig
+            .engine
+            .dispatch_with_source(MODEL, task(5.0, Some(42), false), &source(Some(60.0)))
+            .unwrap();
+        let sound = sound_of(made);
+        assert_eq!(sound.frames(), 220_500);
+        assert_eq!(sound.spec.sample_rate, 44_100);
+        assert_eq!(sound.spec.channels, 2);
+
+        let calls = rig.calls.lock();
+        let args = &calls[0];
+        let dir = rig.root.path().join(MODEL);
+        for (flag, name) in [
+            ("--tok", "vocab.gguf"),
+            ("--t5", "t5.gguf"),
+            ("--cond", "cond.gguf"),
+            ("--dit", "dit.gguf"),
+            ("--same", "same.gguf"),
+        ] {
+            assert_eq!(value_of(args, flag), dir.join(name).to_string_lossy());
+        }
+        assert_eq!(value_of(args, "--prompt"), "a diesel truck engine idling");
+        assert_eq!(value_of(args, "--duration"), "5");
+        assert_eq!(value_of(args, "--seed"), "42");
+        assert_eq!(value_of(args, "--steps"), "8");
+    }
+
+    #[test]
+    fn a_loop_is_made_with_its_overlap_and_comes_back_at_the_asked_length() {
+        let rig = rig(Behaviour::Writes);
+        let made = rig
+            .engine
+            .dispatch_with_source(MODEL, task(2.0, Some(1), true), &source(None))
+            .unwrap();
+        assert_eq!(sound_of(made).frames(), 88_200);
+        assert_eq!(value_of(&rig.calls.lock()[0], "--duration"), "2.5");
+    }
+
+    #[test]
+    fn an_unseeded_sound_gets_a_seed_of_its_own() {
+        let rig = rig(Behaviour::Writes);
+        let calls = rig.calls.clone();
+        let logs = crate::test_support::capture(move || {
+            rig.engine
+                .dispatch_with_source(MODEL, task(1.0, None, false), &source(None))
+                .unwrap();
+        });
+        let seed = value_of(&calls.lock()[0], "--seed").to_string();
+        assert!(seed.parse::<u64>().is_ok(), "{seed}");
+        assert!(logs.contains(&format!("seed={seed}")), "{logs}");
+        assert!(logs.contains("sound made"), "{logs}");
+    }
+
+    #[test]
+    fn the_tool_is_found_once_for_every_job() {
+        let rig = rig(Behaviour::Writes);
+        for _ in 0..3 {
+            rig.engine
+                .dispatch_with_source(MODEL, task(1.0, Some(1), false), &source(None))
+                .unwrap();
+        }
+        assert_eq!(rig.tool_asked.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn what_cannot_be_made_is_refused_before_anything_runs() {
+        let rig = rig(Behaviour::Writes);
+        let too_long = rig
+            .engine
+            .dispatch_with_source(MODEL, task(61.0, None, false), &source(Some(60.0)))
+            .unwrap_err();
+        assert!(too_long.to_string().contains("at most 60"), "{too_long}");
+        let mut no_tokenizer = source(None);
+        no_tokenizer
+            .files
+            .retain(|f| f.role != ModelFileRole::Tokenizer);
+        let missing = rig
+            .engine
+            .dispatch_with_source(MODEL, task(1.0, None, false), &no_tokenizer)
+            .unwrap_err();
+        assert!(missing.to_string().contains("tokenizer"), "{missing}");
+        assert!(rig.calls.lock().is_empty());
+        assert_eq!(rig.tool_asked.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn a_failed_run_says_what_the_tool_said() {
+        let rig = rig(Behaviour::Fails);
+        let err = rig
+            .engine
+            .dispatch_with_source(MODEL, task(1.0, None, false), &source(None))
+            .unwrap_err();
+        assert!(err.to_string().contains("error: out of memory"), "{err}");
+    }
+
+    #[test]
+    fn a_run_that_writes_nothing_or_too_little_fails() {
+        let nothing = rig(Behaviour::WritesNothing)
+            .engine
+            .dispatch_with_source(MODEL, task(1.0, None, false), &source(None))
+            .unwrap_err();
+        assert!(
+            format!("{nothing:#}").contains("wrote no sound"),
+            "{nothing:#}"
+        );
+        let short = rig(Behaviour::WritesShort)
+            .engine
+            .dispatch_with_source(MODEL, task(2.0, None, false), &source(None))
+            .unwrap_err();
+        assert!(short.to_string().contains("shorter than asked"), "{short}");
+    }
+}
