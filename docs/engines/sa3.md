@@ -1,0 +1,154 @@
+# sa3 engine: sound from words
+
+Implemented in [`src/engine/sa3/`](../../src/engine/sa3/). Sound kind only. Runs
+[`sa3.cpp`](https://github.com/betweentwomidnights/sa3.cpp)'s `sa3-generate` as a subprocess per
+job, reads the WAV it writes, and hands it back as a `TaskResult::Sound`. Modelled on the
+[sd-cpp engine](sdcpp.md): a published CLI, provisioned on the first job, weights from the offer's
+[`ModelSource`](../runtime/model-source.md). The engine names no model, file or address.
+
+Decision and licences: `DECISIONS.md`, "Sound from words".
+
+## Terms
+
+| Term | Meaning |
+| --- | --- |
+| sound | a sound effect made from words: a WAV of the asked length |
+| sa3.cpp | a C++ and ggml port of Stability AI's Stable Audio models (MIT), no PyTorch |
+| `sa3-generate` | its command-line tool: words in, a WAV out, one process per job |
+| loop | a sound whose end runs into its start, made by the worker (below) |
+
+## The sound kind
+
+- A `sound` task: `{ "kind": "sound", "prompt", "seconds"?, "seed"?, "loop"?, "ext"? }`.
+  - `prompt`: the words, e.g. `"a diesel truck engine idling, close perspective"`.
+  - `seconds`: the length, more than 0; 5 when absent. A model whose `cliDefaults.maxSeconds` is
+    set refuses more.
+  - `seed`: makes a sound repeatable; the engine picks one when absent and logs it in the job log.
+  - `loop`: `false` by default.
+  - `ext`: `wav`, the only format.
+- The result is `TaskResult::Sound { bytes, ext: "wav" }`, delivered like every binary result
+  (the multipart `/complete` upload for a studio job, the response body for a local one).
+- **Local only for now.** The studio does not know the kind: `sound` is not in
+  `TaskKind::STUDIO`, the studio handshake carries only studio kinds, and an engine that serves
+  no studio kind (this one) is not named in its `modelEngines`. Teaching the studio the kind is a
+  studio change first; on the worker it is then one line, `sound` added to `TaskKind::STUDIO`.
+
+## The model source
+
+Engine `sa3-cpp`. Each file's role names the `sa3-generate` flag it is passed to:
+
+| Role | Flag | Stable Audio 3 Small SFX |
+| --- | --- | --- |
+| `tokenizer` | `--tok` | `t5gemma-b-b-ul2-v1.0-vocab.gguf` |
+| `text-encoder` | `--t5` | `t5gemma-b-b-ul2-encoder-0.3B-v1.0-F16.gguf` |
+| `conditioner` | `--cond` (optional) | `stable-audio-3-small-sfx-conditioner-v1.0-F32.gguf` |
+| `diffusion-model` | `--dit` | `stable-audio-3-small-sfx-dit-0.5B-v1.0-F16.gguf` |
+| `vae` | `--same` (the autoencoder) | `stable-audio-3-small-sfx-same-s-v1.0-F16.gguf` |
+
+The autoencoder must be of the DiT's encoding (F16 with F16, Q8_0 with Q8_0). A source missing a
+required role fails the job naming it.
+
+`cliDefaults` the engine reads: `steps` (`--steps`; 8 when 0), `cfgScale` (`--cfg-scale`; omitted
+when 0) and `maxSeconds` (the longest sound the model makes).
+
+### Stable Audio 3 Small SFX in the catalogue
+
+- Seeded as `stable-audio-3-small-sfx`, kind `sound`, **switched off** (`enabled: false`).
+- Weights: `thepatch/stable-audio-3-small-sfx-GGUF` and `thepatch/t5gemma-b-b-ul2-GGUF` on Hugging
+  Face, each file pinned to a revision with its sha256; F16, 1.71 GB together. Downloaded on the
+  first sound, into `<models_root>/stable-audio-3-small-sfx/`.
+- Licence: the weights are under the [Stability AI Community License](https://stability.ai/license)
+  (free, commercial use included, under 1 million dollars of yearly revenue); the text encoder,
+  T5Gemma, under the [Gemma terms](https://ai.google.dev/gemma/terms). Stability gates its own
+  repository on accepting them; the GGUF mirror is not gated, and its use is bound by the same
+  licence. **Switching the model on means accepting it.**
+- Trained on licensed and Creative Commons recordings, for sound effects and foley, 1 to 60 seconds
+  at 44.1 kHz stereo (`maxSeconds: 60`).
+- Switch it on by posting its entry back with `"enabled": true` (`POST /models` replaces an entry
+  of the same id), or by editing `models.json`:
+
+  ```bash
+  D=~/.config/minis-studio-worker/local-api.json; A="authorization: Bearer $(jq -r .token $D)"
+  curl -s "$(jq -r .url $D)/models" -H "$A" \
+    | jq '.[] | select(.id == "stable-audio-3-small-sfx") | .enabled = true' \
+    | curl -s "$(jq -r .url $D)/models" -H "$A" -H 'content-type: application/json' --data-binary @-
+  ```
+
+## Per-job flow
+
+1. **Validate**: a `sound` task, `ext` `wav`, `seconds` above 0 and within `maxSeconds`.
+2. **Files**: every `ModelSource` file into `<models_root>/<model id>/` (download, sha256 check,
+   reuse; [`download.rs`](../../src/engine/download.rs)), then mapped to flags by role.
+3. **Binary**: `sa3-generate`, resolved once per worker ([below](#provisioning)).
+4. **Run** in a temporary directory:
+
+   ```
+   sa3-generate --tok <f> --t5 <f> [--cond <f>] --dit <f> --same <f>
+     --prompt <words> --duration <seconds (+ overlap when looping)>
+     --seed <seed> --steps <steps> [--cfg-scale <scale>] --out <tmp>/sound.wav
+   ```
+
+   Through `crate::process::command` (no console window on Windows), with the binary's folder on
+   the library path. A run that outlives `RUN_TIMEOUT` (10 minutes) is killed. A non-zero exit
+   fails the job with the tool's last `error:` line.
+5. **Read back**: the WAV is parsed; one shorter than asked, or unreadable, fails the job. The job
+   log records the length, sample rate, channels and peak level (dBFS).
+6. **Loop** when asked (below), then the WAV is returned. The temporary directory is removed.
+
+### Loop
+
+`sa3-generate` has no loop of its own. For `loop: true` the engine asks for `seconds + overlap`
+(overlap: a quarter of the length, at most 1 second), then crossfades the overlap at the end into
+the start with equal-power curves (`sin` in, `cos` out) and cuts the result to `seconds`. The last
+sample is followed, when the clip repeats, by the material that followed it in the generation.
+
+## Provisioning
+
+`sa3-generate` resolves in this order, once per worker:
+
+1. `$STUDIO_WORKER_SA3_GENERATE`: the operator's own build (for example a CUDA build on Linux).
+2. `<models_root>/bin/sa3/sa3-generate`, when its `.sa3-release` marker names the pinned release.
+3. **Provision**: download the pinned release's archives for this platform, check each against its
+   sha256 pinned in the code, and unpack them side by side into `<models_root>/bin/sa3/` (paths
+   inside an archive kept, an entry that would leave the folder refused). The marker is written
+   last.
+
+| Target | Archives (`sa3.cpp` v0.2.6) | Backend |
+| --- | --- | --- |
+| Linux x64 | `linux-x64-core` + `linux-x64-vulkan` | Vulkan |
+| Linux arm64 | `linux-arm64-core` + `linux-arm64-vulkan` | Vulkan |
+| macOS (arm64, x64) | `macos-universal` | Metal |
+| Windows x64 | `windows-x64-core` + `windows-x64-vulkan` | Vulkan |
+
+- No Linux CUDA build is published; Vulkan runs on NVIDIA, AMD and Intel. On Linux and Windows the
+  Vulkan loader is checked first, as for `sd-cli`, and its absence fails the job with the remedy.
+- Other targets fail with a pointer to `STUDIO_WORKER_SA3_GENERATE`.
+- `STUDIO_WORKER_SA3_BASE_URL` points the download at a mirror of the release (the same archives:
+  the sha256 pins still apply).
+
+## Memory
+
+Admission uses the catalogue's `vramGbEstimate`, as for every transient job
+([model lifecycle](../runtime/model-lifecycle.md#concurrency)). The seed's estimate is 3 GB,
+from the F16 weights (1.71 GB) plus working memory; it is to be replaced by a measurement on a
+GPU once the model is switched on.
+
+## Observability
+
+Target `studio_worker::engine::sa3`, field `op`:
+
+| `op` | When |
+| --- | --- |
+| `provision` | the binary is resolved, provisioned, or provisioning failed |
+| `generate` | a run starts (seed, seconds, loop) and ends (exit, elapsed) |
+| `sound` | the WAV read back: length, sample rate, channels, peak dBFS |
+
+## Failure modes
+
+| Failure | Cause | Recovery |
+| --- | --- | --- |
+| `no model of kind sound` (local API `400`) | the seed is switched off | switch it on (accepts its licence) |
+| `the source has no <role> file` | a hand-made source lacks a component | add the file with its role |
+| `Vulkan loader not found` | no GPU driver's Vulkan loader | install the driver (`libvulkan1` on Linux) |
+| `sa3-generate exited with ...: error: ...` | a component of another encoding, out of memory | match the DiT and autoencoder encodings; free device memory |
+| `sound shorter than asked` | the tool wrote less than asked | a bug upstream; report it with the job log |

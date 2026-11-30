@@ -21,10 +21,10 @@ JSON-serialised on the WS Offer, mirrored on both sides:
 
 ```jsonc
 {
-  "engine": "sd-cpp",          // | "llama-cpp" | "onnx" | "torch" | "synthetic"
+  "engine": "sd-cpp",          // | "llama-cpp" | "onnx" | "torch" | "sa3-cpp" | "synthetic"
   "files": [
     {
-      "role": "diffusion-model",  // | "text-encoder" | "vae" | "lora" | "model"
+      "role": "diffusion-model",  // | "text-encoder" | "vae" | "lora" | "model" | "tokenizer" | "conditioner"
       "url": "https://huggingface.co/.../z_image_turbo-Q4_K.gguf",
       "filename": "z_image_turbo-Q4_K.gguf",
       "approxBytes": 2_700_000_000, // optional; lets the UI show progress
@@ -46,6 +46,10 @@ JSON-serialised on the WS Offer, mirrored on both sides:
 Mesh models (`engine: "torch"`) read the fields of [the torch engine](../engines/torch.md#model-source):
 `pipeline` and `maxVramGib` (both required), `resolution`, `lowVram`, `decimationTarget` and
 `textureSize`; they carry no `files`, their pipeline fetches its own weights.
+
+Sound models (`engine: "sa3-cpp"`, local only for now) read `steps`, `cfgScale` and `maxSeconds`;
+their files map onto `sa3-generate` flags by role ([the sa3 engine](../engines/sa3.md#the-model-source)):
+`tokenizer`, `text-encoder`, `conditioner`, `diffusion-model` and `vae` (the autoencoder).
 
 LLM models (`engine: "llama-cpp"`) read two more `cliDefaults`, both optional and
 worker-local (the studio does not send them today):
@@ -73,16 +77,18 @@ correct ([warm models](model-lifecycle.md#warm-models)).
 
 `role` maps onto `sd-cli` / `llama-cpp` CLI flags:
 
-| Role | sd-cpp CLI flag | llama-cpp |
-|---|---|---|
-| `diffusion-model` | `--diffusion-model` | |
-| `text-encoder`    | `--llm`              | |
+| Role | sd-cpp CLI flag | llama-cpp | sa3-cpp |
+|---|---|---|---|
+| `diffusion-model` | `--diffusion-model` | | `--dit` |
+| `text-encoder`    | `--llm`              | | `--t5` |
 | `text-encoder-vision` | `--llm_vision`   | the vision projector (`mmproj`): the model reads images ([vision](../engines/llama.md#vision)) |
 | `text-encoder-clip-l` | `--clip_l` (FLUX.1's CLIP-L encoder) | |
 | `text-encoder-t5xxl`  | `--t5xxl` (FLUX.1's T5-XXL encoder) | |
-| `vae`             | `--vae`              | |
+| `vae`             | `--vae`              | | `--same` (the autoencoder) |
 | `lora`            | `--lora-model-dir`   | |
-| `model`           | `--model` (single-file packaging) | the weights |
+| `model`           | `--model` (single-file packaging) | the weights | |
+| `tokenizer`       | | | `--tok` |
+| `conditioner`     | | | `--cond` (optional) |
 
 LLM files share `<models_root>/llm/`, so a projector's `filename` carries its model's name
 (`Qwen3.5-9B-mmproj-F16.gguf`, not upstream's bare `mmproj-F16.gguf`): two models' projectors

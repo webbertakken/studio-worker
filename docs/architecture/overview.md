@@ -442,6 +442,7 @@ pub trait Engine: Send + Sync {
 - `AudioTts { bytes, ext }` (wav)
 - `Video { bytes, ext }` (animated webp from synthetic, gif from the `video` feature)
 - `Mesh { bytes, ext }` (glb: a cube from synthetic, a model from the `torch` engine)
+- `Sound { bytes, ext }` (wav: a tone from synthetic, a sound effect from the `sa3` engine; local only)
 
 Engines are no longer config-selectable.  `engine::build()` always
 returns a `MultiEngine` populated with every backend compiled into
@@ -464,6 +465,9 @@ Built-in:
   the right `--diffusion-model` / `--llm` / `--vae` flags + CLI
   defaults from the source.  Image kind only today.  Deep dive in
   [`docs/engines/sdcpp.md`](../engines/sdcpp.md).
+- **`sa3`** — sound effects from words via `sa3.cpp`'s `sa3-generate` as a subprocess per job
+  (Stable Audio 3 Small SFX).  Local only until the studio learns the `sound` kind.  Deep dive in
+  [`docs/engines/sa3.md`](../engines/sa3.md).
 - **`torch`** — PyTorch models with custom CUDA extensions, one child process per job:
   image to 3D (`mesh`) with Pixal3D, TRELLIS.2 and Hunyuan3D 2.1.  Advertised on Linux x86_64
   with an NVIDIA GPU of compute capability 8.0 or more.  Deep dive in

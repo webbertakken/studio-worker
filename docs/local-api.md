@@ -37,6 +37,7 @@ itself a client of this API (see [daemon control](#daemon-control)).
 | POST   | `/video`        | yes  | `{prompt, model?, negativePrompt?, seconds?, width?, height?, ext?}` | video bytes (`video/mp4` etc.) |
 | POST   | `/tokenize`     | yes  | `{content, model?, add_special?}` (llama-server shape) | `{tokens: [...]}` from a loaded chat model |
 | POST   | `/mesh`         | yes  | a picture (raw, multipart or JSON) + `model?`, `seed?` | a 3D model, `model/gltf-binary` ([mesh](#mesh)) |
+| POST   | `/sound`        | yes  | `{prompt, seconds?, seed?, loop?, model?, format?}` | a sound, `audio/wav` ([sound](#sound)) |
 | POST   | `/vision/detect` | yes | a picture (raw, multipart or JSON) + `model?`, `minConfidence?`, `iou?` | animals, people, vehicles: boxes and `animalPresent` ([vision](#vision)) |
 | POST   | `/vision/classify` | yes | a picture + `model?`, `minConfidence?`, `topK?` | ranked classes with confidence and taxonomy |
 | POST   | `/vision/species` | yes | a picture + `detector?`, `classifier?`, `minConfidence?`, `iou?`, `topK?` | each detection; each animal with its ranked species |
@@ -564,6 +565,37 @@ D=~/.config/minis-studio-worker/local-api.json
 curl -s --max-time 3300 "$(jq -r .url $D)/mesh?model=pixal3d&seed=42" \
   -H "authorization: Bearer $(jq -r .token $D)" -H 'content-type: image/png' \
   --data-binary @turtle.png -o turtle.glb
+```
+
+### Sound
+
+Words in, a sound effect out: a WAV made by the [sa3 engine](engines/sa3.md) (Stable Audio 3
+Small SFX) or, for `synthetic-sound`, a tone keyed by the words. A JSON body:
+
+| Field | Meaning |
+| --- | --- |
+| `prompt` | the words; required, not blank |
+| `seconds` | the length, above 0 and within the model's `maxSeconds`; 5 when absent |
+| `seed` | a whole number that makes the sound repeatable; picked (and logged) when absent |
+| `loop` | `true` for a sound whose end runs into its start ([loop](engines/sa3.md#loop)); `false` when absent |
+| `model` | a catalogue model of kind `sound`; the first switched-on one when absent |
+| `format` | `wav`, the only one; `wav` when absent |
+
+Any other field is refused (`400`), so a misspelt option never goes unnoticed. It runs as a
+transient job (one at a time, admitted next to the loaded models, in the Local queue); its first
+job downloads the model's files and the `sa3-generate` tool, so give the client a long timeout.
+
+Stable Audio 3 Small SFX is seeded **switched off**: switching it on accepts its licence
+([the sa3 engine](engines/sa3.md#stable-audio-3-small-sfx-in-the-catalogue)). Until then
+`POST /sound` answers `400 no sound model configured`, and naming it answers
+`400 model 'stable-audio-3-small-sfx' is switched off`.
+
+```bash
+D=~/.config/minis-studio-worker/local-api.json
+curl -s --max-time 900 "$(jq -r .url $D)/sound" \
+  -H "authorization: Bearer $(jq -r .token $D)" -H 'content-type: application/json' \
+  -d '{"prompt":"a diesel truck engine idling, close perspective","seconds":5,"seed":42,"loop":true}' \
+  -o idle.wav
 ```
 
 ## Local model catalog
