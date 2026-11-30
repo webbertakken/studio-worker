@@ -141,6 +141,16 @@ On an RTX 4090 (Linux, sa3.cpp v0.2.6 Vulkan, F16 weights, 8 steps), `sa3-genera
 - Output: 16-bit PCM WAV, stereo, 44 100 Hz, exactly the asked length.
 - ggml picks the first Vulkan device (the RTX 4090 here, ahead of the integrated Intel GPU).
 
+Through the worker (`POST /sound`, an isolated daemon, the same card shared with other work):
+
+| Request | Time | Of which |
+| --- | --- | --- |
+| first 5 s sound on a fresh install | 44.0 s | weights 30.5 s (1.71 GB, sha256 checked), `sa3-generate` 2.8 s, generation 10.5 s |
+| the next five, 5 s each | 2.2 to 8.3 s; four under 4 s | generation; same seed, same bytes |
+
+The first generations of a fresh install are slower (10.5 s, then 8.1 s) before settling near 2 to
+3 s; the card was also serving other work, so part of the spread is that.
+
 ## Memory
 
 Admission uses the catalogue's `vramGbEstimate`, as for every transient job

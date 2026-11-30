@@ -21,8 +21,12 @@ Design: [`docs/engines/sa3.md`](../docs/engines/sa3.md). Decision: `DECISIONS.md
   sound; sa3 engine behind tool and runner seams; provisioning with pinned sha256; seed switched
   off; `POST /sound`; switched-off models never run; Jobs glyph. Headless tests green.
 - Measured on the 4090 (by hand): 5 s sound in 2.0 s warm, 6.6 s cold; about 2 GB of device memory.
-- Next: clippy (three feature sets) and the default build (PM2 `studio-worker-sound-lint`), then
-  the proof with an isolated daemon, then the pull request.
+- Clippy clean (headless, default, all); default build made.
+- Proved (isolated daemon, port 47871, fresh models root): refused while switched off; switched on
+  with the documented one-liner; first 5 s sound 44.0 s with downloads and provisioning, then
+  2.2 to 8.3 s; WAVs 16-bit stereo 44.1 kHz, exactly 5.000 s, peaks -0.3 and -1.6 dBFS; same seed,
+  same bytes.
+- Next: the pull request, its checks and reviews; stop before merging.
 - Scratch (not in the repository): `~/.cache/studio-worker-sound/` holds the unpacked sa3 v0.2.6
   (core + vulkan), the F16 weights in the worker's per-model layout, and the measuring scripts.
 
