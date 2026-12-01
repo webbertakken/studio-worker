@@ -298,6 +298,9 @@ jobs:
         run: |
           # Remove the granular manifests
           rm -f artifacts/*-dist-manifest.json
+          # studio-worker, hand-written: the manifest the host step wrote, not its artifact: the
+          # artifact listing a moment after the upload can miss it.
+          cp dist-manifest.json artifacts/dist-manifest.json
       - name: Create GitHub Release
         env:
           PRERELEASE_FLAG: "${{ fromJson(steps.host.outputs.manifest).announcement_is_prerelease && '--prerelease' || '' }}"

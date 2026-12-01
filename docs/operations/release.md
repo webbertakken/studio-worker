@@ -170,12 +170,15 @@ variant: `studio-worker 0.4.13 (cuda)`.
 ### After a cargo-dist upgrade
 
 `release.yml` is generated, and `allow-dirty = ["ci"]` lets it carry the one step cargo-dist cannot
-generate. After `dist init` or `dist generate`:
+generate, and one line `host`'s `Cleanup` adds. After `dist init` or `dist generate`:
 
 1. temporarily remove `allow-dirty` (dist refuses to regenerate with it), regenerate, restore it;
 2. re-add the `studio-worker` step and its `${{ steps.studio-worker.outputs.paths }}` upload path
    to `build-global-artifacts` (git shows them as removed);
-3. run `installer.yml` (it also checks the step is present) and fix any anchor `patch-installer.sh`
+3. re-add the `cp dist-manifest.json artifacts/dist-manifest.json` line to `host`'s `Cleanup`:
+   the artifact listing just after `artifacts-dist-manifest` is uploaded can miss it, and the
+   release then ships without the manifest;
+4. run `installer.yml` (it also checks the step is present) and fix any anchor `patch-installer.sh`
    reports.
 
 ## Follow-ups
