@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.44](https://github.com/webbertakken/studio-worker/compare/studio-worker-v0.4.43...studio-worker-v0.4.44) (2026-12-01)
+
+
+### Bug Fixes
+
+* **sa3:** provision sa3.cpp v0.2.7 ([#307](https://github.com/webbertakken/studio-worker/issues/307)) ([0a9fb57](https://github.com/webbertakken/studio-worker/commit/0a9fb5790bf033662378f01c63ebe4e5afd3e692))
+
 ## [0.4.43](https://github.com/webbertakken/studio-worker/compare/studio-worker-v0.4.42...studio-worker-v0.4.43) (2026-12-01)
 
 
