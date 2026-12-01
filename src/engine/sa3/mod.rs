@@ -164,7 +164,7 @@ impl Sa3Engine {
         let out = scratch.path().join("sound.wav");
         let generation = Generation {
             prompt: &params.prompt,
-            seconds: sound::seconds_to_make(&params),
+            seconds: args::whole_seconds(sound::seconds_to_make(&params)),
             seed,
             out: &out,
         };
@@ -202,6 +202,7 @@ impl Sa3Engine {
             sample_rate = shaped.spec.sample_rate,
             channels = shaped.spec.channels,
             peak_dbfs = shaped.peak_dbfs(),
+            quietest_tenth_dbfs = shaped.quietest_dbfs(0.1),
             "sound made"
         );
         Ok(TaskResult::Sound {
@@ -274,6 +275,9 @@ mod tests {
         /// Writes half of what was asked.
         WritesShort,
         Fails,
+        /// Like Stable Audio 3 (`docs/engines/sa3.md#whole-seconds`): a knock and then silence for a
+        /// whole `--duration`, steady noise for a fractional one.
+        LikeTheModel,
     }
 
     struct FakeRunner {
@@ -295,11 +299,44 @@ mod tests {
                 .collect();
             self.calls.lock().push(args.clone());
             let seconds: f32 = value_of(&args, "--duration").parse().unwrap();
+            if let Behaviour::LikeTheModel = self.behaviour {
+                let frames = (seconds * 44_100.0).round() as usize;
+                let whole = seconds.fract() == 0.0;
+                let samples = (0..frames * 2)
+                    .map(|i| {
+                        let n = i / 2;
+                        if whole {
+                            // A 50 ms knock, then silence.
+                            if n < 2_205 {
+                                0.5 * (n as f32 * 0.3).sin()
+                            } else {
+                                0.0
+                            }
+                        } else {
+                            // Hiss: a cheap pseudo-random sequence at about -12 dBFS.
+                            let h = (n as u32).wrapping_mul(2_654_435_761) >> 16;
+                            (h as f32 / 65_535.0 - 0.5) * 0.5
+                        }
+                    })
+                    .collect();
+                let sound = Sound {
+                    spec: hound::WavSpec {
+                        channels: 2,
+                        sample_rate: 44_100,
+                        bits_per_sample: 16,
+                        sample_format: hound::SampleFormat::Int,
+                    },
+                    samples,
+                };
+                std::fs::write(value_of(&args, "--out"), sound.to_wav()?)?;
+                return Ok(());
+            }
             let frames = match self.behaviour {
                 Behaviour::Writes => (seconds * 44_100.0).round() as usize,
                 Behaviour::WritesShort => (seconds * 22_050.0) as usize,
                 Behaviour::WritesNothing => return Ok(()),
                 Behaviour::Fails => anyhow::bail!(args::failure("exit 1", "error: out of memory")),
+                Behaviour::LikeTheModel => unreachable!("handled above"),
             };
             let sound = Sound {
                 spec: hound::WavSpec {
@@ -459,7 +496,8 @@ mod tests {
             .dispatch_with_source(MODEL, task(2.0, Some(1), true), &source(None))
             .unwrap();
         assert_eq!(sound_of(made).frames(), 88_200);
-        assert_eq!(value_of(&rig.calls.lock()[0], "--duration"), "2.5");
+        // 2 s plus a 0.5 s overlap, asked as whole seconds.
+        assert_eq!(value_of(&rig.calls.lock()[0], "--duration"), "3");
     }
 
     #[test]
@@ -507,6 +545,41 @@ mod tests {
         assert!(missing.to_string().contains("tokenizer"), "{missing}");
         assert!(rig.calls.lock().is_empty());
         assert_eq!(rig.tool_asked.load(Ordering::SeqCst), 0);
+    }
+
+    /// Stable Audio 3 was trained with `seconds_total` a whole number (the clip's length rounded
+    /// up); a fractional one makes steady noise.  The engine asks for whole seconds and cuts to the
+    /// asked length, so no length makes noise.
+    #[test]
+    fn a_fractional_length_never_makes_noise() {
+        for (seconds, looped) in [
+            (1.5, false),
+            (2.2, false),
+            (0.5, false),
+            (2.0, true),
+            (1.3, true),
+        ] {
+            let rig = rig(Behaviour::LikeTheModel);
+            let made = rig
+                .engine
+                .dispatch_with_source(MODEL, task(seconds, Some(1), looped), &source(None))
+                .unwrap();
+            let sound = sound_of(made);
+            assert_eq!(sound.frames(), sound.frames_in(seconds), "{seconds} s");
+            let quietest = sound.quietest_dbfs(0.1);
+            assert!(
+                quietest < -60.0,
+                "{seconds} s (loop {looped}): quietest tenth {quietest} dBFS is noise"
+            );
+            let asked: f32 = value_of(&rig.calls.lock()[0], "--duration")
+                .parse()
+                .unwrap();
+            assert_eq!(
+                asked.fract(),
+                0.0,
+                "{seconds} s asked the model for {asked} s"
+            );
+        }
     }
 
     #[test]

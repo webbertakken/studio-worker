@@ -42,8 +42,9 @@ pub fn seconds_to_make(params: &SoundParams) -> f32 {
     }
 }
 
-/// What was made, shaped into what was asked: cut to the asked length, or made to loop.  A sound
-/// more than a frame shorter than asked is refused.
+/// What was made, shaped into what was asked: cut to the asked length, or made to loop with the
+/// designed overlap ([`loop_overlap_seconds`]) however much more was made.  A sound more than a
+/// frame shorter than asked is refused.
 pub fn shape(made: Sound, params: &SoundParams) -> Result<Sound> {
     let asked = made.frames_in(params.seconds);
     if made.frames() + 1 < asked {
@@ -54,7 +55,8 @@ pub fn shape(made: Sound, params: &SoundParams) -> Result<Sound> {
         );
     }
     if params.looped {
-        made.looped(asked)
+        let overlap = made.frames_in(loop_overlap_seconds(params.seconds)).max(1);
+        made.cut(asked + overlap).looped(asked)
     } else {
         Ok(made.cut(asked))
     }
@@ -154,6 +156,28 @@ impl Sound {
     /// The frames `seconds` takes at this sound's sample rate.
     pub fn frames_in(&self, seconds: f32) -> usize {
         (f64::from(seconds) * f64::from(self.spec.sample_rate)).round() as usize
+    }
+
+    /// The level of the quietest `window_seconds` (RMS over every channel, in dBFS; negative
+    /// infinity for digital silence).  Steady noise never goes quiet; a sound with gaps does.  The
+    /// whole sound when it is shorter than one window.
+    pub fn quietest_dbfs(&self, window_seconds: f32) -> f32 {
+        let channels = usize::from(self.spec.channels);
+        let window = self.frames_in(window_seconds).max(1) * channels;
+        let rms_db = |chunk: &[f32]| {
+            let mean = chunk.iter().map(|s| s * s).sum::<f32>() / chunk.len() as f32;
+            10.0 * mean.log10()
+        };
+        if self.samples.is_empty() {
+            return f32::NEG_INFINITY;
+        }
+        if self.samples.len() <= window {
+            return rms_db(&self.samples);
+        }
+        self.samples
+            .chunks_exact(window)
+            .map(rms_db)
+            .fold(f32::INFINITY, f32::min)
     }
 
     /// The loudest sample in dBFS; negative infinity for silence.
@@ -400,6 +424,48 @@ mod tests {
         let looped = Sound::read(&synthetic(&params(2.0, true)).unwrap()).unwrap();
         assert_eq!(looped.frames(), 44_100);
         assert!(synthetic(&params(0.0, false)).is_err());
+    }
+
+    #[test]
+    fn the_quietest_window_finds_a_gap_and_steady_noise_has_none() {
+        let spec = spec(2, 32, SampleFormat::Float);
+        // 0.5 s at 100 Hz: loud, then a silent tenth, then loud again.
+        let mut gap = vec![0.5f32; 100];
+        gap[40..60].fill(0.0);
+        let gap = Sound { spec, samples: gap };
+        assert_eq!(gap.quietest_dbfs(0.1), f32::NEG_INFINITY);
+        let steady = Sound {
+            spec,
+            samples: vec![0.5; 100],
+        };
+        assert!((steady.quietest_dbfs(0.1) - -6.0206).abs() < 0.01);
+        let short = Sound {
+            spec,
+            samples: vec![0.5; 4],
+        };
+        assert!((short.quietest_dbfs(0.1) - -6.0206).abs() < 0.01);
+        let empty = Sound {
+            spec,
+            samples: vec![],
+        };
+        assert_eq!(empty.quietest_dbfs(0.1), f32::NEG_INFINITY);
+    }
+
+    #[test]
+    fn a_loop_keeps_its_designed_overlap_however_much_more_was_made() {
+        // 0.4 s asked at 100 Hz: overlap 0.1 s (10 frames), though 0.6 s more was made.
+        let made = ramp(100, 1);
+        let original = made.samples.clone();
+        let looped = shape(made, &params(0.4, true)).unwrap();
+        assert_eq!(looped.frames(), 40);
+        assert_ne!(
+            looped.samples[9], original[9],
+            "inside the overlap: crossfaded"
+        );
+        assert_eq!(
+            looped.samples[10], original[10],
+            "past the overlap: untouched"
+        );
     }
 
     #[test]

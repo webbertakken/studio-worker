@@ -84,7 +84,7 @@ when 0) and `maxSeconds` (the longest sound the model makes).
 
    ```
    sa3-generate --tok <f> --t5 <f> [--cond <f>] --dit <f> --same <f>
-     --prompt <words> --duration <seconds (+ overlap when looping)>
+     --prompt <words> --duration <whole seconds: the length (+ overlap when looping), rounded up>
      --seed <seed> --steps <steps> [--cfg-scale <scale>] --out <tmp>/sound.wav
    ```
 
@@ -92,15 +92,46 @@ when 0) and `maxSeconds` (the longest sound the model makes).
    the library path. A run that outlives `RUN_TIMEOUT` (10 minutes) is killed. A non-zero exit
    fails the job with the tool's last `error:` line.
 5. **Read back**: the WAV is parsed; one shorter than asked, or unreadable, fails the job. The job
-   log records the length, sample rate, channels and peak level (dBFS).
-6. **Loop** when asked (below), then the WAV is returned. The temporary directory is removed.
+   log records the length, sample rate, channels, peak level and the level of the quietest tenth
+   of a second (dBFS; steady noise never goes quiet).
+6. **Cut** to the asked length, or **loop** when asked (below); then the WAV is returned. The temporary directory is removed.
 
 ### Loop
 
 `sa3-generate` has no loop of its own. For `loop: true` the engine asks for `seconds + overlap`
-(overlap: a quarter of the length, at most 1 second), then crossfades the overlap at the end into
-the start with equal-power curves (`sin` in, `cos` out) and cuts the result to `seconds`. The last
-sample is followed, when the clip repeats, by the material that followed it in the generation.
+(overlap: a quarter of the length, at most 1 second), rounded up to whole seconds, then crossfades
+the overlap that follows the asked length into the start with equal-power curves (`sin` in, `cos`
+out) and cuts the result to `seconds`. The last sample is followed, when the clip repeats, by the
+material that followed it in the generation.
+
+### Whole seconds
+
+The engine asks the model for whole seconds only, the asked length (plus a loop's overlap) rounded
+up, and cuts the sound to the asked length afterwards. Any length, 0.5 s or 2.2 s, comes back
+clean.
+
+- **Why:** Stable Audio 3 is trained with `seconds_total` a whole number: its data pipeline
+  conditions every clip on `math.ceil(n_samples / sample_rate)` (`stable_audio_3/data/utils.py`,
+  Stability-AI/stable-audio-3). sa3.cpp, like the reference's inference, passes a requested
+  duration through unchanged, as Fourier features up to a frequency of 10 000 on
+  `seconds_total / 384`. A fractional length gives a conditioning the model never saw, and it
+  answers with steady noise.
+- **Measured** (RTX 4090, Vulkan, F16, "a single wooden knock on a door, then silence", seeds 1 to
+  3; the quietest tenth of a second, in dB):
+
+| Asked | Quietest tenth | |
+| --- | --- | --- |
+| `--duration` 2 | -48 to -64 | clean |
+| `--duration` 3 | -80 to -90 | clean |
+| `--duration` 1.5, 2.2, 2.5 | -16 to -40 | noise |
+| `--frames 22` (22 latent frames, conditioned on 2.043 s) | -14 to -37 | noise |
+| `--duration` 1.5, no peak normalisation or limiter | -22 to -24 | noise |
+
+  `--frames 22` and `--duration 2` share the latent length, the canvas and the schedule, with no
+  cut: only the conditioning differs, so neither the cut nor the normalisation makes the noise.
+- The test `a_fractional_length_never_makes_noise` runs the engine against a stand-in that makes
+  noise for a fractional `--duration`, as the model does, and asserts every length comes back with
+  a quiet tenth.
 
 ## Provisioning
 

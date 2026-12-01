@@ -43,6 +43,14 @@ impl Components {
     }
 }
 
+/// The length to ask the model for: whole seconds, rounded up.  Stable Audio 3 is trained with
+/// `seconds_total` a whole number (`math.ceil(n_samples / sample_rate)` in its data pipeline);
+/// conditioned on a fraction it makes steady noise (`docs/engines/sa3.md#whole-seconds`).  The
+/// sound is cut to the asked length afterwards, as a training clip was padded to its whole seconds.
+pub fn whole_seconds(seconds: f32) -> f32 {
+    seconds.ceil()
+}
+
 /// One run of `sa3-generate`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Generation<'a> {
@@ -136,6 +144,15 @@ mod tests {
         args.iter()
             .map(|a| a.to_string_lossy().into_owned())
             .collect()
+    }
+
+    #[test]
+    fn the_model_is_asked_whole_seconds_rounded_up() {
+        assert_eq!(whole_seconds(0.5), 1.0);
+        assert_eq!(whole_seconds(1.0), 1.0);
+        assert_eq!(whole_seconds(1.25), 2.0);
+        assert_eq!(whole_seconds(2.5), 3.0);
+        assert_eq!(whole_seconds(60.0), 60.0);
     }
 
     #[test]
