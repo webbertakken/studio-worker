@@ -129,6 +129,15 @@ clean.
 
   `--frames 22` and `--duration 2` share the latent length, the canvas and the schedule, with no
   cut: only the conditioning differs, so neither the cut nor the normalisation makes the noise.
+- **After the fix**, through the worker (same prompt and seeds; each 2.6 to 3.4 s):
+
+| Asked | Quietest tenth |
+| --- | --- |
+| 1.5 s (made as 2 s) | -48 to -64 |
+| 2.2 s, 2.5 s (made as 3 s) | -80 to -90 |
+| 2 s loop (made as 3 s) | -61, -64 |
+| 0.5 s (made as 1 s) | -64; -23 for seed 1, as a whole 1 s with seed 1 gives |
+
 - The test `a_fractional_length_never_makes_noise` runs the engine against a stand-in that makes
   noise for a fractional `--duration`, as the model does, and asserts every length comes back with
   a quiet tenth.
