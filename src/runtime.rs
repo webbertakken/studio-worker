@@ -2135,11 +2135,19 @@ mod tests {
         assert!(!wire.contains("sound"), "{wire}");
     }
 
-    /// Once the operator switches a sound model on, the next handshake or heartbeat announces
-    /// `sound` and the engines that serve it; a studio-mirrored entry alone does not.
+    /// The seed announces `sound` (its licence accepted on the operator's behalf); switched off it
+    /// does not, and switched back on the next handshake or heartbeat announces `sound` and the
+    /// engines that serve it; a studio-mirrored entry alone does not.
     #[test]
     fn capabilities_announce_sound_once_the_operator_switches_a_sound_model_on() {
         let mut catalog = crate::catalog::Catalog::seed();
+        assert!(announced(&catalog).kinds.contains(&TaskKind::Sound));
+        catalog
+            .models
+            .iter_mut()
+            .find(|m| m.id == "stable-audio-3-small-sfx")
+            .unwrap()
+            .enabled = false;
         let off = announced(&catalog);
         assert!(!off.kinds.contains(&TaskKind::Sound));
         assert!(off.switched_on.is_empty());
