@@ -129,10 +129,14 @@ clean.
 
 - **Why:** Stable Audio 3 is trained with `seconds_total` a whole number: its data pipeline
   conditions every clip on `math.ceil(n_samples / sample_rate)` (`stable_audio_3/data/utils.py`,
-  Stability-AI/stable-audio-3). sa3.cpp, like the reference's inference, passes a requested
-  duration through unchanged, as Fourier features up to a frequency of 10 000 on
+  Stability-AI/stable-audio-3). sa3.cpp before v0.2.7, like the reference's inference, passes a
+  requested duration through unchanged, as Fourier features up to a frequency of 10 000 on
   `seconds_total / 384`. A fractional length gives a conditioning the model never saw, and it
   answers with steady noise.
+- **Upstream:** reported as [sa3.cpp#108](https://github.com/betweentwomidnights/sa3.cpp/issues/108),
+  fixed in v0.2.7 ([#109](https://github.com/betweentwomidnights/sa3.cpp/pull/109)) the same way:
+  it conditions on the length rounded up and cuts. The worker provisions v0.2.7 and keeps its own
+  rounding, so an operator's older build (`STUDIO_WORKER_SA3_GENERATE`) stays clean too.
 - **Measured** (RTX 4090, Vulkan, F16, "a single wooden knock on a door, then silence", seeds 1 to
   3; the quietest tenth of a second, in dB):
 
@@ -170,7 +174,7 @@ clean.
    inside an archive kept, an entry that would leave the folder refused). The marker is written
    last.
 
-| Target | Archives (`sa3.cpp` v0.2.6) | Backend |
+| Target | Archives (`sa3.cpp` v0.2.7) | Backend |
 | --- | --- | --- |
 | Linux x64 | `linux-x64-core` + `linux-x64-vulkan` | Vulkan |
 | Linux arm64 | `linux-arm64-core` + `linux-arm64-vulkan` | Vulkan |

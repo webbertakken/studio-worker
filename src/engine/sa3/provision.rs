@@ -13,7 +13,7 @@ use crate::engine::download;
 const TRACE_TARGET: &str = "studio_worker::engine::sa3";
 
 /// The sa3.cpp release provisioned.  Bump with the pins below (its `SHA256SUMS*` files).
-pub const RELEASE_TAG: &str = "v0.2.6";
+pub const RELEASE_TAG: &str = "v0.2.7";
 const UPSTREAM: &str = "https://github.com/betweentwomidnights/sa3.cpp/releases/download";
 /// The operator's own `sa3-generate` (a CUDA build, say); provisioning is skipped.
 pub const TOOL_ENV: &str = "STUDIO_WORKER_SA3_GENERATE";
@@ -27,36 +27,36 @@ type Pin = (&'static str, &'static str);
 
 const LINUX_X64: &[Pin] = &[
     (
-        "sa3-v0.2.6-linux-x64-core.zip",
-        "eee9886946cbf3466496b58a89f20934d08c6cac2c9f4c97b2e41447a07af8c0",
+        "sa3-v0.2.7-linux-x64-core.zip",
+        "58d19b87e7da6e1863f464b8d3fa344326204295dc3fa6717da0619529e8f21b",
     ),
     (
-        "sa3-v0.2.6-linux-x64-vulkan.zip",
-        "26606f8659a006e620ae2382c8b2be93f47a5eb7c6e2d686fbe5d0938d7148b1",
+        "sa3-v0.2.7-linux-x64-vulkan.zip",
+        "dd5dff1a7775d67d42b4f1264544f9e314655f773dc430ca7e5fad04fcc60f56",
     ),
 ];
 const LINUX_ARM64: &[Pin] = &[
     (
-        "sa3-v0.2.6-linux-arm64-core.zip",
-        "fc06cd01b90d613eb3bad3e98849485fb11c8778736376509468bd74e6bb26b2",
+        "sa3-v0.2.7-linux-arm64-core.zip",
+        "64bb6d40133eeb249d8b5795a46eb8565b4c34ee0c221740b906a35a2cb763b5",
     ),
     (
-        "sa3-v0.2.6-linux-arm64-vulkan.zip",
-        "676fa676ff00c1195c9a931d607b0197aee98b1ac45d54a47bfab9bc0acadb15",
+        "sa3-v0.2.7-linux-arm64-vulkan.zip",
+        "34d0abd0887e0a84d0a214ea0eee5cfd09764c2aff233d1de4eafe522e26a286",
     ),
 ];
 const MACOS: &[Pin] = &[(
-    "sa3-v0.2.6-macos-universal.zip",
-    "ce58ec3c9367c0fe6ffc0953a2ccb455a68a129234e55126e86cb441c54ce81f",
+    "sa3-v0.2.7-macos-universal.zip",
+    "78d326d2712588407703cd56250258ad2238e58dc4120998a5b4f185e8c6bbb8",
 )];
 const WINDOWS_X64: &[Pin] = &[
     (
-        "sa3-v0.2.6-windows-x64-core.zip",
-        "a0d2770091f04f15dd3aa0edd42ad876b7a66ce5b9ce9fb229915e9c9a34583d",
+        "sa3-v0.2.7-windows-x64-core.zip",
+        "7a3836038cbc8715ce02800e48f1321741a19426b7d4dd424e771df74cd2575f",
     ),
     (
-        "sa3-v0.2.6-windows-x64-vulkan.zip",
-        "7a74a53a4cab27ca9b5041b594a6035f40e451d9e07e97c28e7815560daed6cb",
+        "sa3-v0.2.7-windows-x64-vulkan.zip",
+        "ddce24d132e0c1093b260ce31d0dc59827aa7ec860d4471507beddb648e856fc",
     ),
 ];
 
@@ -266,7 +266,7 @@ mod tests {
             assert_eq!(release.vulkan, vulkan, "{os} {arch}");
             for archive in &release.archives {
                 assert!(archive.url.starts_with(
-                    "https://github.com/betweentwomidnights/sa3.cpp/releases/download/v0.2.6/sa3-v0.2.6-"
+                    "https://github.com/betweentwomidnights/sa3.cpp/releases/download/v0.2.7/sa3-v0.2.7-"
                 ));
                 assert_eq!(archive.sha256.len(), 64);
                 assert!(archive.sha256.chars().all(|c| c.is_ascii_hexdigit()));
@@ -287,7 +287,7 @@ mod tests {
             Release::for_platform("linux", "x86_64", Some("https://m.invalid/sa3/")).unwrap();
         assert_eq!(
             mirror.archives[0].url,
-            "https://m.invalid/sa3/sa3-v0.2.6-linux-x64-core.zip"
+            "https://m.invalid/sa3/sa3-v0.2.7-linux-x64-core.zip"
         );
         assert_eq!(mirror.archives[0].sha256, upstream.archives[0].sha256);
         assert_ne!(mirror.marker(), upstream.marker());
