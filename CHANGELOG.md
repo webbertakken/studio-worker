@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.43](https://github.com/webbertakken/studio-worker/compare/studio-worker-v0.4.42...studio-worker-v0.4.43) (2026-12-01)
+
+
+### Features
+
+* accept the sound licence for the operator ([#305](https://github.com/webbertakken/studio-worker/issues/305)) ([58ef13f](https://github.com/webbertakken/studio-worker/commit/58ef13f2003b1c318c1aa431b826dcfd09ca4d56))
+
 ## [0.4.42](https://github.com/webbertakken/studio-worker/compare/studio-worker-v0.4.41...studio-worker-v0.4.42) (2026-12-01)
 
 
