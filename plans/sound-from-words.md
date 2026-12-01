@@ -26,7 +26,14 @@ Design: [`docs/engines/sa3.md`](../docs/engines/sa3.md). Decision: `DECISIONS.md
   with the documented one-liner; first 5 s sound 44.0 s with downloads and provisioning, then
   2.2 to 8.3 s; WAVs 16-bit stereo 44.1 kHz, exactly 5.000 s, peaks -0.3 and -1.6 dBFS; same seed,
   same bytes.
-- Next: the pull request, its checks and reviews; stop before merging.
+- PR #299 open (engine, route, seed switched off). Hiss at fractional seconds found and fixed
+  (09e8747): the model is trained on whole `seconds_total`; the worker asks whole seconds and cuts.
+  Proven on the 4090 (quietest tenth -48 to -90 dB, before -16 to -40).
+- Stacked `feat/sound-studio`: `sound` announced behind the operator's switch, reject code
+  `model_switched_off`, permanent failures `retryable: false`. Contract agreed with the minigames
+  session; held until the studio is deployed.
+- Proof worker kept up for Vehicle TD: PM2 `studio-worker-sound-proof-daemon`, loopback 47871.
+- Next: test and push `feat/sound-studio`; wait for the studio deploy and Webber's merges.
 - Scratch (not in the repository): `~/.cache/studio-worker-sound/` holds the unpacked sa3 v0.2.6
   (core + vulkan), the F16 weights in the worker's per-model layout, and the measuring scripts.
 
