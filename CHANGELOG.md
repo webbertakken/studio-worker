@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.42](https://github.com/webbertakken/studio-worker/compare/studio-worker-v0.4.41...studio-worker-v0.4.42) (2026-12-01)
+
+
+### Features
+
+* offer sound behind the operator switch ([#300](https://github.com/webbertakken/studio-worker/issues/300)) ([d1320e1](https://github.com/webbertakken/studio-worker/commit/d1320e10de611278e256bda6ee67018070983a3c))
+
 ## [0.4.41](https://github.com/webbertakken/studio-worker/compare/studio-worker-v0.4.40...studio-worker-v0.4.41) (2026-12-01)
 
 
