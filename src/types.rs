@@ -24,10 +24,13 @@ pub enum TaskKind {
     /// Converting a published classifier to ONNX and scoring it on a gate set (see
     /// `docs/engines/convert.md`).
     ModelConvert,
+    /// A sound effect made from words: a WAV (see `docs/engines/sa3.md`).  Local only until the
+    /// studio learns it.
+    Sound,
 }
 
 impl TaskKind {
-    pub const ALL: [TaskKind; 9] = [
+    pub const ALL: [TaskKind; 10] = [
         TaskKind::Image,
         TaskKind::Llm,
         TaskKind::AudioStt,
@@ -37,6 +40,7 @@ impl TaskKind {
         TaskKind::Vision,
         TaskKind::WakeWord,
         TaskKind::ModelConvert,
+        TaskKind::Sound,
     ];
 
     /// The kinds the studio offers as jobs: every kind but the local-only ones.
@@ -61,6 +65,7 @@ impl TaskKind {
             TaskKind::Vision => "vision",
             TaskKind::WakeWord => "wake_word",
             TaskKind::ModelConvert => "model_convert",
+            TaskKind::Sound => "sound",
         }
     }
 }
@@ -279,6 +284,32 @@ fn default_mesh_ext() -> String {
     "glb".into()
 }
 
+/// Words in, a sound effect out (`docs/engines/sa3.md`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SoundParams {
+    /// What the sound is, in words.
+    pub prompt: String,
+    /// Its length; [`DEFAULT_SOUND_SECONDS`] when absent.
+    #[serde(default = "default_sound_seconds")]
+    pub seconds: f32,
+    /// Makes the sound repeatable; the engine picks one when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seed: Option<u64>,
+    /// Whether the end runs into the start.  Wire-format key: `loop`.
+    #[serde(default, rename = "loop")]
+    pub looped: bool,
+    #[serde(default = "default_audio_ext")]
+    pub ext: String,
+}
+
+/// The length of a sound whose task names none.
+pub const DEFAULT_SOUND_SECONDS: f32 = 5.0;
+
+fn default_sound_seconds() -> f32 {
+    DEFAULT_SOUND_SECONDS
+}
+
 /// A published classifier converted to ONNX and scored on a gate set (`docs/engines/convert.md`;
 /// the studio's `docs/specs/015-studio/model-conversion.md`).  Every string is checked by the
 /// `convert` engine, so an unknown value fails the job rather than the offer.
@@ -340,6 +371,7 @@ pub enum Task {
     Video(VideoParams),
     Mesh(MeshParams),
     ModelConvert(ModelConvertParams),
+    Sound(SoundParams),
 }
 
 impl Task {
@@ -352,6 +384,7 @@ impl Task {
             Task::Video(_) => TaskKind::Video,
             Task::Mesh(_) => TaskKind::Mesh,
             Task::ModelConvert(_) => TaskKind::ModelConvert,
+            Task::Sound(_) => TaskKind::Sound,
         }
     }
 }
@@ -381,6 +414,8 @@ pub enum TaskResult {
         ext: String,
         report: serde_json::Value,
     },
+    /// A sound effect (wav).
+    Sound { bytes: Vec<u8>, ext: String },
 }
 
 impl TaskResult {
@@ -393,6 +428,7 @@ impl TaskResult {
             TaskResult::Video { .. } => TaskKind::Video,
             TaskResult::Mesh { .. } => TaskKind::Mesh,
             TaskResult::ModelConvert { .. } => TaskKind::ModelConvert,
+            TaskResult::Sound { .. } => TaskKind::Sound,
         }
     }
 }
@@ -538,6 +574,10 @@ pub enum ModelFileRole {
     Model,
     /// The class names of a vision model, by output index (see `engine::vision::labels`).
     Labels,
+    /// A text tokenizer's vocabulary.  Maps to `sa3-generate --tok`.
+    Tokenizer,
+    /// A sound model's conditioner (prompt padding, seconds).  Maps to `sa3-generate --cond`.
+    Conditioner,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -557,11 +597,13 @@ pub enum ModelEngine {
     Torch,
     /// Model conversion to ONNX in a child process per job (`engine::convert`), on the CPU.
     Convert,
+    /// sa3.cpp's `sa3-generate` per job (`engine::sa3`): sound effects from words.
+    Sa3Cpp,
     Synthetic,
 }
 
 impl ModelEngine {
-    pub const ALL: [ModelEngine; 8] = [
+    pub const ALL: [ModelEngine; 9] = [
         ModelEngine::SdCpp,
         ModelEngine::LlamaCpp,
         ModelEngine::Onnx,
@@ -569,6 +611,7 @@ impl ModelEngine {
         ModelEngine::OnnxVision,
         ModelEngine::Torch,
         ModelEngine::Convert,
+        ModelEngine::Sa3Cpp,
         ModelEngine::Synthetic,
     ];
 
@@ -583,6 +626,7 @@ impl ModelEngine {
             ModelEngine::OnnxVision => "onnx-vision",
             ModelEngine::Torch => "torch",
             ModelEngine::Convert => "convert",
+            ModelEngine::Sa3Cpp => "sa3",
             ModelEngine::Synthetic => "synthetic",
         }
     }
@@ -658,6 +702,9 @@ pub struct ModelCliDefaults {
     /// Keep a pipeline's stages on the CPU until each runs (lower peak device memory, slower).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub low_vram: Option<bool>,
+    /// The longest sound a sound model makes, in seconds; no limit of its own when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_seconds: Option<f32>,
     /// Triangles in a mesh model's GLB; `engine::torch::WEB_GLB_TRIANGLES` when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decimation_target: Option<u32>,
@@ -806,6 +853,32 @@ pub struct GithubReleaseAsset {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_sound_source_names_the_sa3_engine_its_roles_and_its_longest_sound() {
+        let source: ModelSource = serde_json::from_value(serde_json::json!({
+            "engine": "sa3-cpp",
+            "files": [
+                {"role": "tokenizer", "url": "https://x.invalid/v.gguf", "filename": "v.gguf"},
+                {"role": "conditioner", "url": "https://x.invalid/c.gguf", "filename": "c.gguf"}
+            ],
+            "cliDefaults": {"cfgScale": 1.0, "steps": 8, "width": 0, "height": 0, "maxSeconds": 60}
+        }))
+        .unwrap();
+        assert_eq!(source.engine, ModelEngine::Sa3Cpp);
+        assert_eq!(ModelEngine::Sa3Cpp.backend(), "sa3");
+        assert!(ModelEngine::ALL.contains(&ModelEngine::Sa3Cpp));
+        assert_eq!(source.files[0].role, ModelFileRole::Tokenizer);
+        assert_eq!(source.files[1].role, ModelFileRole::Conditioner);
+        assert_eq!(source.cli_defaults.max_seconds, Some(60.0));
+        let wire = serde_json::to_value(&source).unwrap();
+        assert_eq!(wire["engine"], "sa3-cpp");
+        assert_eq!(wire["cliDefaults"]["maxSeconds"], 60.0);
+        assert!(serde_json::to_value(ModelCliDefaults::default())
+            .unwrap()
+            .get("maxSeconds")
+            .is_none());
+    }
 
     #[test]
     fn cli_defaults_read_keep_warm_seconds_and_leave_it_out_when_absent() {

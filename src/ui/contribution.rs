@@ -76,6 +76,7 @@ pub fn kind_label(kind: TaskKind) -> &'static str {
         TaskKind::Vision => "Detections",
         TaskKind::WakeWord => "Wake words",
         TaskKind::ModelConvert => "Model conversions",
+        TaskKind::Sound => "Sounds",
     }
 }
 

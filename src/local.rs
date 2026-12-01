@@ -68,6 +68,9 @@ pub enum LocalError {
     NoDefaultModel,
     #[error("model '{0}' is not an image model")]
     NotImageModel(String),
+    /// Switching a model on is where its terms are accepted; one switched off never runs.
+    #[error("model '{0}' is switched off")]
+    Disabled(String),
     #[error("model '{id}' is a {got} model, not {want}")]
     WrongKind {
         id: String,
@@ -383,6 +386,9 @@ fn dispatch_and_record(
     prompt_preview: &str,
     task: Task,
 ) -> Result<TaskResult, LocalError> {
+    if !model.enabled {
+        return Err(LocalError::Disabled(model.id.clone()));
+    }
     // A transient job: admitted only next to the loaded models, as a studio offer is.
     let host = observers.model_host.lock().clone();
     if let Some(host) = host {
@@ -479,6 +485,48 @@ mod tests {
         assert_eq!(job.prompt, "a red fox");
         // The studio ring stays empty — local jobs are their own queue.
         assert!(observers.recent_jobs.lock().is_empty());
+    }
+
+    /// A model switched off never runs, named or not: switching a model on is where its terms are
+    /// accepted (`docs/engines/sa3.md`).
+    #[test]
+    fn a_model_switched_off_never_runs_even_when_named() {
+        let engine = CapturingEngine(parking_lot::Mutex::new(None));
+        let mut sound = synthetic_model("sfx", TaskKind::Sound);
+        sound.enabled = false;
+        let mut image = synthetic_model("img", TaskKind::Image);
+        image.enabled = false;
+        let catalog = catalog_with(vec![sound, image]);
+        let observers = WorkerObservers::default();
+        let task = Task::Sound(crate::types::SoundParams {
+            prompt: "a horn".into(),
+            seconds: 1.0,
+            seed: None,
+            looped: false,
+            ext: "wav".into(),
+        });
+
+        let err = run_kind(
+            &engine,
+            &catalog,
+            &observers,
+            TaskKind::Sound,
+            Some("sfx"),
+            "a horn",
+            task,
+        )
+        .unwrap_err();
+        assert!(matches!(err, LocalError::Disabled(_)), "{err}");
+        assert_eq!(err.to_string(), "model 'sfx' is switched off");
+        let req = LocalImageRequest {
+            prompt: "a fox".into(),
+            model: Some("img".into()),
+            ..Default::default()
+        };
+        let err = run_image(&engine, &catalog, &observers, &req).unwrap_err();
+        assert!(matches!(err, LocalError::Disabled(_)), "{err}");
+        assert!(engine.0.lock().is_none());
+        assert!(observers.local_jobs.lock().is_empty());
     }
 
     /// Records the task it was given and answers a tiny image.

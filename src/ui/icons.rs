@@ -23,10 +23,12 @@ pub enum Icon {
     Cube,
     Waveform,
     Pin,
+    /// A sound effect: rays bursting from a point.
+    Burst,
 }
 
 impl Icon {
-    pub const ALL: [Icon; 14] = [
+    pub const ALL: [Icon; 15] = [
         Icon::Jobs,
         Icon::Models,
         Icon::Worker,
@@ -41,6 +43,7 @@ impl Icon {
         Icon::Cube,
         Icon::Waveform,
         Icon::Pin,
+        Icon::Burst,
     ];
 
     /// The glyph of a job kind.
@@ -55,6 +58,7 @@ impl Icon {
             TaskKind::Vision => Icon::Eye,
             TaskKind::WakeWord => Icon::Waveform,
             TaskKind::ModelConvert => Icon::Models,
+            TaskKind::Sound => Icon::Burst,
         }
     }
 }
@@ -218,6 +222,17 @@ pub fn shapes(icon: Icon, rect: Rect, colour: Color32) -> Vec<Shape> {
             circle(p(12.0, 8.5), 5.0),
             dot(p(12.0, 8.5), 1.6),
             path(vec![p(8.5, 12.5), p(12.0, 21.5), p(15.5, 12.5)]),
+        ],
+        Icon::Burst => vec![
+            dot(p(12.0, 12.0), 2.2),
+            path(vec![p(12.0, 2.5), p(12.0, 7.0)]),
+            path(vec![p(12.0, 17.0), p(12.0, 21.5)]),
+            path(vec![p(2.5, 12.0), p(7.0, 12.0)]),
+            path(vec![p(17.0, 12.0), p(21.5, 12.0)]),
+            path(vec![p(5.3, 5.3), p(8.5, 8.5)]),
+            path(vec![p(15.5, 15.5), p(18.7, 18.7)]),
+            path(vec![p(18.7, 5.3), p(15.5, 8.5)]),
+            path(vec![p(8.5, 15.5), p(5.3, 18.7)]),
         ],
     }
 }

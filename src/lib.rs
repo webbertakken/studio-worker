@@ -57,6 +57,7 @@ pub mod runtime;
 pub mod secrets;
 pub mod self_install;
 pub mod setup;
+pub mod sound;
 pub mod stt_stream;
 pub mod sys;
 pub mod telemetry;

@@ -147,6 +147,50 @@ fn mesh_params_read_the_studios_wire_shape_with_defaults() {
 }
 
 #[test]
+fn sound_params_read_the_wire_shape_with_defaults() {
+    let task: Task = serde_json::from_value(serde_json::json!({
+        "kind": "sound",
+        "prompt": "a diesel truck engine idling",
+    }))
+    .unwrap();
+    let Task::Sound(p) = &task else {
+        panic!("expected sound")
+    };
+    assert_eq!(p.prompt, "a diesel truck engine idling");
+    assert_eq!(p.seconds, 5.0);
+    assert_eq!(p.seed, None);
+    assert!(!p.looped);
+    assert_eq!(p.ext, "wav");
+    assert_eq!(task.kind(), TaskKind::Sound);
+
+    let full: Task = serde_json::from_value(serde_json::json!({
+        "kind": "sound", "prompt": "a horn", "seconds": 2.5, "seed": 42, "loop": true, "ext": "wav",
+    }))
+    .unwrap();
+    let wire = serde_json::to_value(&full).unwrap();
+    assert_eq!(wire["kind"], "sound");
+    assert_eq!(wire["seconds"], 2.5);
+    assert_eq!(wire["seed"], 42);
+    assert_eq!(wire["loop"], true);
+}
+
+#[test]
+fn sound_is_a_local_kind_the_studio_does_not_offer() {
+    assert_eq!(TaskKind::Sound.as_str(), "sound");
+    assert_eq!(serde_json::to_value(TaskKind::Sound).unwrap(), "sound");
+    assert!(TaskKind::ALL.contains(&TaskKind::Sound));
+    assert!(!TaskKind::STUDIO.contains(&TaskKind::Sound));
+    assert_eq!(
+        TaskResult::Sound {
+            bytes: vec![1],
+            ext: "wav".into()
+        }
+        .kind(),
+        TaskKind::Sound
+    );
+}
+
+#[test]
 fn capabilities_flat_models_returns_all_kinds_flattened() {
     let engine = synth_engine();
     let caps = engine.capabilities();
@@ -158,8 +202,9 @@ fn capabilities_flat_models_returns_all_kinds_flattened() {
 #[test]
 fn capabilities_kinds_lists_each_advertised_kind() {
     let engine = synth_engine();
-    let kinds = engine.capabilities().kinds();
-    assert_eq!(kinds.len(), TaskKind::STUDIO.len());
+    let caps = engine.capabilities();
+    assert!(caps.kinds().contains(&TaskKind::Sound));
+    assert_eq!(caps.offered_by_studio().kinds(), TaskKind::STUDIO.to_vec());
 }
 
 #[test]

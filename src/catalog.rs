@@ -88,6 +88,7 @@ impl Catalog {
                 speciesnet_v4a(),
                 bird_species(),
                 clipiqa_plus(),
+                stable_audio_3_small_sfx(),
             ],
             dismissed_seeds: Vec::new(),
         }
@@ -291,6 +292,87 @@ fn hf_file(repo: &str, revision: &str, path: &str, bytes: u64, sha256: &str) -> 
         filename: path.rsplit('/').next().unwrap_or(path).to_string(),
         approx_bytes: Some(bytes),
         sha256: Some(sha256.into()),
+    }
+}
+
+/// Stable Audio 3 Small SFX (Stability AI) in sa3.cpp's GGUF conversion: sound effects and foley
+/// from words, 1 to 60 seconds at 44.1 kHz stereo (`docs/engines/sa3.md`).  F16, 1.71 GB.
+/// Seeded switched off: the operator's switch is where its licence is accepted.  Stability gates
+/// its own repository on those terms; this mirror is not gated and is bound by the same licence.
+fn stable_audio_3_small_sfx() -> CatalogModel {
+    const SFX: &str = "thepatch/stable-audio-3-small-sfx-GGUF";
+    const SFX_REV: &str = "fcbd756cde8f9cc4d0213433d868063593d6ca22";
+    const T5: &str = "thepatch/t5gemma-b-b-ul2-GGUF";
+    const T5_REV: &str = "26caadf5cb1b6523370caff61f6a32337f46625e";
+    let file = |role, repo, rev, path, bytes, sha256| ModelFile {
+        role,
+        ..hf_file(repo, rev, path, bytes, sha256)
+    };
+    CatalogModel {
+        id: "stable-audio-3-small-sfx".into(),
+        display_name: "Stable Audio 3 Small SFX (sound effects)".into(),
+        kind: TaskKind::Sound,
+        vram_gb_estimate: 3.0,
+        description: Some(
+            "Sound effects from words. Weights under the Stability AI Community License (free \
+             under 1M USD yearly revenue), text encoder under the Gemma terms; this GGUF mirror is \
+             bound by the same licence, and switching it on accepts it."
+                .into(),
+        ),
+        source: ModelSource {
+            engine: ModelEngine::Sa3Cpp,
+            files: vec![
+                file(
+                    ModelFileRole::Tokenizer,
+                    T5,
+                    T5_REV,
+                    "t5gemma-b-b-ul2-v1.0-vocab.gguf",
+                    13_838_496,
+                    "d58ef75568789d5d394a67231c853803bd24778d136aa0d1990210bcdd485d32",
+                ),
+                file(
+                    ModelFileRole::TextEncoder,
+                    T5,
+                    T5_REV,
+                    "t5gemma-b-b-ul2-encoder-0.3B-v1.0-F16.gguf",
+                    563_243_808,
+                    "26d7da5bdbe78b1bd11ac5e4b9b7a20ed43295bdd9eb3c1159b2cee004d9de43",
+                ),
+                file(
+                    ModelFileRole::Conditioner,
+                    SFX,
+                    SFX_REV,
+                    "stable-audio-3-small-sfx-conditioner-v1.0-F32.gguf",
+                    793_184,
+                    "c4f253c47d8feadb236619b2fe72a5df9c6a99751382738ed4b96be7ad1bc517",
+                ),
+                file(
+                    ModelFileRole::DiffusionModel,
+                    SFX,
+                    SFX_REV,
+                    "stable-audio-3-small-sfx-dit-0.5B-v1.0-F16.gguf",
+                    919_265_984,
+                    "5927385381d7d675839f27923705bb536638d45c95e344309136d88a93b30436",
+                ),
+                file(
+                    ModelFileRole::Vae,
+                    SFX,
+                    SFX_REV,
+                    "stable-audio-3-small-sfx-same-s-v1.0-F16.gguf",
+                    216_721_696,
+                    "e1854b7045a059f355639e0b92dd52a5f8701becb4a8a599035adb43124f4c89",
+                ),
+            ],
+            cli_defaults: ModelCliDefaults {
+                cfg_scale: 1.0,
+                steps: 8,
+                max_seconds: Some(60.0),
+                ..Default::default()
+            },
+        },
+        enabled: false,
+        origin: "local".into(),
+        exclusive_group: None,
     }
 }
 
@@ -770,8 +852,57 @@ mod tests {
                 "speciesnet-v4a",
                 "bird-species-efficientnet-b2",
                 "clipiqa-plus",
+                "stable-audio-3-small-sfx",
             ]
         );
+    }
+
+    /// Seeded switched off: switching it on accepts its licence, which the description names.
+    #[test]
+    fn the_sound_seed_is_switched_off_and_names_its_licence_and_files_by_role() {
+        let sfx = Catalog::seed()
+            .get("stable-audio-3-small-sfx")
+            .cloned()
+            .unwrap();
+        assert_eq!(sfx.kind, TaskKind::Sound);
+        assert!(!sfx.enabled);
+        let about = sfx.description.unwrap();
+        for words in [
+            "Stability AI Community License",
+            "Gemma",
+            "switching it on accepts",
+        ] {
+            assert!(about.contains(words), "{about}");
+        }
+        assert_eq!(sfx.source.engine, ModelEngine::Sa3Cpp);
+        assert_eq!(sfx.source.cli_defaults.max_seconds, Some(60.0));
+        assert_eq!(sfx.vram_gb_estimate, 3.0);
+        let roles: Vec<ModelFileRole> = sfx.source.files.iter().map(|f| f.role).collect();
+        assert_eq!(
+            roles,
+            [
+                ModelFileRole::Tokenizer,
+                ModelFileRole::TextEncoder,
+                ModelFileRole::Conditioner,
+                ModelFileRole::DiffusionModel,
+                ModelFileRole::Vae,
+            ]
+        );
+        let components = crate::engine::sa3::args::Components::from_files(
+            &sfx.source
+                .files
+                .iter()
+                .map(|f| (f.role, std::path::PathBuf::from(&f.filename)))
+                .collect::<Vec<_>>(),
+        )
+        .unwrap();
+        assert!(components
+            .diffusion_model
+            .ends_with("stable-audio-3-small-sfx-dit-0.5B-v1.0-F16.gguf"));
+        assert!(components
+            .autoencoder
+            .ends_with("stable-audio-3-small-sfx-same-s-v1.0-F16.gguf"));
+        assert!(Catalog::seed().default_model_for(TaskKind::Sound).is_none());
     }
 
     #[test]

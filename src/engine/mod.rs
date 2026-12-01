@@ -93,6 +93,14 @@ impl EngineCapabilities {
             .flat_map(|ms| ms.iter().cloned())
             .collect()
     }
+
+    /// Only the kinds the studio offers ([`TaskKind::STUDIO`]): what the studio handshake may name,
+    /// so a local-only kind never reaches a studio that cannot read it.
+    pub fn offered_by_studio(mut self) -> Self {
+        self.supported_models_per_kind
+            .retain(|kind, _| TaskKind::STUDIO.contains(kind));
+        self
+    }
 }
 
 #[cfg(feature = "image-candle")]
@@ -116,6 +124,7 @@ pub mod onnx;
 pub mod onnx_provision;
 #[cfg(feature = "stt-stream")]
 pub mod parakeet;
+pub mod sa3;
 pub mod sd_provision;
 pub mod sd_server;
 pub mod sdcpp;
@@ -212,6 +221,9 @@ pub fn build(cfg: &Config) -> Result<Box<dyn Engine>> {
         // Model conversion to ONNX in a child process per job, on the CPU.  Registers everywhere; it
         // advertises model_convert only on Linux x86_64.
         v.push(Box::new(convert::ConvertEngine::new(&cfg.models_root)));
+        // Sound effects from words: `sa3-generate` per job, provisioned on the first sound.  A local
+        // kind, so the studio handshake never names it.
+        v.push(Box::new(sa3::Sa3Engine::new(&cfg.models_root)));
         v.push(Box::new(SyntheticEngine::new()));
         v
     };
@@ -263,6 +275,7 @@ const DEFAULT_TTS_MODELS: &[&str] = &["synthetic", "synthetic-tts"];
 const DEFAULT_VIDEO_MODELS: &[&str] = &["synthetic", "synthetic-video"];
 const DEFAULT_MESH_MODELS: &[&str] = &["synthetic", "synthetic-mesh"];
 const DEFAULT_CONVERT_MODELS: &[&str] = &["synthetic", "synthetic-convert"];
+const DEFAULT_SOUND_MODELS: &[&str] = &["synthetic", "synthetic-sound"];
 
 fn models(list: &[&str]) -> Vec<String> {
     list.iter().map(|s| (*s).to_string()).collect()
@@ -282,6 +295,7 @@ impl Engine for SyntheticEngine {
         map.insert(TaskKind::Video, models(DEFAULT_VIDEO_MODELS));
         map.insert(TaskKind::Mesh, models(DEFAULT_MESH_MODELS));
         map.insert(TaskKind::ModelConvert, models(DEFAULT_CONVERT_MODELS));
+        map.insert(TaskKind::Sound, models(DEFAULT_SOUND_MODELS));
         EngineCapabilities {
             supported_models_per_kind: map,
         }
@@ -348,6 +362,10 @@ impl Engine for SyntheticEngine {
             // The network- and Python-free stand-in for a conversion: a tiny ONNX model and a report
             // of the real one's shape.
             Task::ModelConvert(p) => Ok(convert::synthetic::result(&p)),
+            Task::Sound(p) => crate::sound::synthetic(&p).map(|bytes| TaskResult::Sound {
+                bytes,
+                ext: "wav".into(),
+            }),
         };
         let elapsed_ms = started.elapsed().as_millis() as u64;
         match &result {
@@ -642,6 +660,29 @@ mod tests {
         assert_eq!(ext, "glb");
         assert_eq!(crate::glb::check(&bytes), Ok(()));
         assert_eq!(bytes, crate::glb::textured_cube([200, 100, 50]));
+    }
+
+    /// The GPU-free stand-in for a sound model: a WAV exactly as long as asked.
+    #[test]
+    fn synthetic_sound_answers_a_wav_of_the_asked_length() {
+        let engine = SyntheticEngine::new();
+        assert!(engine
+            .capabilities()
+            .supports(TaskKind::Sound, "synthetic-sound"));
+        let task = Task::Sound(crate::types::SoundParams {
+            prompt: "a horn".into(),
+            seconds: 1.5,
+            seed: Some(3),
+            looped: true,
+            ext: "wav".into(),
+        });
+        let TaskResult::Sound { bytes, ext } = engine.dispatch("synthetic-sound", task).unwrap()
+        else {
+            panic!("expected a sound")
+        };
+        assert_eq!(ext, "wav");
+        let sound = crate::sound::Sound::read(&bytes).unwrap();
+        assert_eq!(sound.frames(), sound.frames_in(1.5));
     }
 
     #[test]

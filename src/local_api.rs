@@ -52,6 +52,7 @@ use crate::types::{
 
 mod mesh;
 mod picture;
+mod sound;
 mod vision;
 mod voice_samples;
 mod wake_word;
@@ -564,6 +565,7 @@ impl LocalApi {
             (Method::Post, "/stt") => self.handle_stt(request),
             (Method::Post, "/video") => self.handle_video(request),
             (Method::Post, "/mesh") => self.handle_mesh(request),
+            (Method::Post, "/sound") => self.handle_sound(request),
             (Method::Get, "/models") => self.handle_list_models(request),
             (Method::Post, "/models") => self.handle_add_model(request),
             (Method::Get, "/jobs") => self.handle_jobs(request),
@@ -1685,6 +1687,7 @@ mod tests {
                 synthetic_model_of("stt", TaskKind::AudioStt),
                 synthetic_model_of("vid", TaskKind::Video),
                 synthetic_model_of("mesh", TaskKind::Mesh),
+                synthetic_model_of("sound", TaskKind::Sound),
             ],
             ..Default::default()
         }
@@ -2772,6 +2775,146 @@ mod tests {
             .post("/mesh")
             .header("content-type", "image/png")
             .body(tiny_png())
+            .send()
+            .unwrap();
+        assert_eq!(res.status(), 503);
+    }
+
+    #[test]
+    fn sound_answers_a_wav_of_the_asked_length_and_records_a_local_job() {
+        let h = Harness::start(multi_kind_catalog());
+        let res = h
+            .post("/sound")
+            .json(&serde_json::json!({
+                "prompt": "a diesel truck engine idling", "seconds": 2, "seed": 7,
+                "loop": true, "model": "sound", "format": "wav"
+            }))
+            .send()
+            .unwrap();
+        assert_eq!(res.status(), 200);
+        assert_eq!(res.headers()["content-type"], "audio/wav");
+        let sound = crate::sound::Sound::read(&res.bytes().unwrap()).unwrap();
+        assert_eq!(sound.frames(), sound.frames_in(2.0));
+        let jobs = h.observers.local_jobs.lock().clone();
+        let job = jobs.front().unwrap();
+        assert_eq!(job.kind, TaskKind::Sound);
+        assert_eq!(job.model, "sound");
+        assert_eq!(job.prompt, "a diesel truck engine idling");
+    }
+
+    #[test]
+    fn sound_takes_five_seconds_and_the_first_sound_model_by_default() {
+        let h = Harness::start(multi_kind_catalog());
+        let res = h
+            .post("/sound")
+            .json(&serde_json::json!({ "prompt": "a horn" }))
+            .send()
+            .unwrap();
+        assert_eq!(res.status(), 200);
+        let sound = crate::sound::Sound::read(&res.bytes().unwrap()).unwrap();
+        assert_eq!(sound.frames(), sound.frames_in(5.0));
+    }
+
+    #[test]
+    fn sound_refuses_what_it_cannot_make_before_running() {
+        let mut catalog = multi_kind_catalog();
+        let sound = catalog.models.iter_mut().find(|m| m.id == "sound").unwrap();
+        sound.source.cli_defaults.max_seconds = Some(10.0);
+        let h = Harness::start(catalog);
+        for (body, says) in [
+            (serde_json::json!({ "prompt": " " }), "blank"),
+            (
+                serde_json::json!({ "prompt": "a horn", "seconds": 0 }),
+                "above 0",
+            ),
+            (
+                serde_json::json!({ "prompt": "a horn", "seconds": 11 }),
+                "at most 10",
+            ),
+            (
+                serde_json::json!({ "prompt": "a horn", "format": "ogg" }),
+                "wav only",
+            ),
+            (
+                serde_json::json!({ "prompt": "a horn", "steps": 9 }),
+                "steps",
+            ),
+            (
+                serde_json::json!({ "prompt": "a horn", "seed": -1 }),
+                "expected u64",
+            ),
+            (
+                serde_json::json!({ "prompt": "a horn", "model": "mesh" }),
+                "not sound",
+            ),
+            (
+                serde_json::json!({ "prompt": "a horn", "model": "nope" }),
+                "unknown model",
+            ),
+        ] {
+            let res = h.post("/sound").json(&body).send().unwrap();
+            assert_eq!(res.status(), 400, "{body}");
+            let text = res.text().unwrap();
+            assert!(text.contains(says), "{body}: {text}");
+        }
+        assert!(h.observers.local_jobs.lock().is_empty(), "nothing ran");
+    }
+
+    #[test]
+    fn sound_never_runs_a_model_that_is_switched_off() {
+        let mut catalog = multi_kind_catalog();
+        catalog
+            .models
+            .iter_mut()
+            .find(|m| m.id == "sound")
+            .unwrap()
+            .enabled = false;
+        let h = Harness::start(catalog);
+        let named = h
+            .post("/sound")
+            .json(&serde_json::json!({ "prompt": "a horn", "model": "sound" }))
+            .send()
+            .unwrap();
+        assert_eq!(named.status(), 400);
+        assert!(named.text().unwrap().contains("switched off"));
+        let default = h
+            .post("/sound")
+            .json(&serde_json::json!({ "prompt": "a horn" }))
+            .send()
+            .unwrap();
+        assert_eq!(default.status(), 400);
+        assert!(default.text().unwrap().contains("no sound model"));
+        assert!(h.observers.local_jobs.lock().is_empty(), "nothing ran");
+    }
+
+    #[test]
+    fn a_sound_that_does_not_fit_next_to_the_loaded_models_is_a_409() {
+        let mut catalog = multi_kind_catalog();
+        catalog
+            .models
+            .iter_mut()
+            .find(|m| m.id == "sound")
+            .unwrap()
+            .vram_gb_estimate = 8.0;
+        let h = Harness::start_with_free(catalog, 4.0);
+        // Transient jobs are admitted through the host the observers hold.
+        *h.observers.model_host.lock() = Some(h.host.clone());
+        let res = h
+            .post("/sound")
+            .json(&serde_json::json!({ "prompt": "a horn" }))
+            .send()
+            .unwrap();
+        assert_eq!(res.status(), 409);
+    }
+
+    #[test]
+    fn sound_respects_the_busy_gate() {
+        let gate = JobGate::new();
+        let h = Harness::start_with_gate(multi_kind_catalog(), gate.clone());
+        let _held = gate.try_reserve().unwrap();
+        let res = h
+            .post("/sound")
+            .json(&serde_json::json!({ "prompt": "a horn" }))
             .send()
             .unwrap();
         assert_eq!(res.status(), 503);
