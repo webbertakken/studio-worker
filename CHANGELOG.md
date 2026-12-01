@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.45](https://github.com/webbertakken/studio-worker/compare/studio-worker-v0.4.44...studio-worker-v0.4.45) (2026-12-01)
+
+
+### Bug Fixes
+
+* **release:** always attach dist-manifest.json ([#309](https://github.com/webbertakken/studio-worker/issues/309)) ([49e4f9f](https://github.com/webbertakken/studio-worker/commit/49e4f9f08b3acb18177080dd3550f83ab331dced))
+
 ## [0.4.44](https://github.com/webbertakken/studio-worker/compare/studio-worker-v0.4.43...studio-worker-v0.4.44) (2026-12-01)
 
 
