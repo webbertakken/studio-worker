@@ -1101,7 +1101,14 @@ fn sound_offer(job_id: &str) -> Message {
 #[tokio::test]
 async fn ws_session_announces_and_runs_sound_only_once_the_operator_switches_it_on() {
     let observers = WorkerObservers::default();
-    *observers.catalog.lock() = studio_worker::catalog::Catalog::seed();
+    let mut switched_off = studio_worker::catalog::Catalog::seed();
+    switched_off
+        .models
+        .iter_mut()
+        .find(|m| m.id == "stable-audio-3-small-sfx")
+        .unwrap()
+        .enabled = false;
+    *observers.catalog.lock() = switched_off;
     let catalog = observers.catalog.clone();
 
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();

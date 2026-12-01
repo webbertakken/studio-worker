@@ -32,7 +32,8 @@ Decision and licences: `DECISIONS.md`, "Sound from words".
   announces it only while the operator has a sound model switched on in the local catalogue
   (`origin: "local"`, `enabled: true`): then `taskKinds` names `sound`, `modelEngines` names
   `sa3-cpp`, and `supportedModels` and `supportedModelsPerKind.sound` name the switched-on model
-  ids beside `sa3-cpp:*`. Heartbeats carry every flip of the switch.
+  ids beside `sa3-cpp:*`. Heartbeats carry every flip of the switch. The seed arrives switched on
+  ([below](#stable-audio-3-small-sfx-in-the-catalogue)), so the switch is how the operator opts out.
 - **A studio offer runs only a model switched on here.** An offer whose model the operator has not
   switched on (or switched off, or that exists only as a studio mirror) is answered `reject` with
   code `model_switched_off`: the studio requeues it for another worker and counts no attempt. For
@@ -64,7 +65,7 @@ when 0) and `maxSeconds` (the longest sound the model makes).
 
 ### Stable Audio 3 Small SFX in the catalogue
 
-- Seeded as `stable-audio-3-small-sfx`, kind `sound`, **switched off** (`enabled: false`).
+- Seeded as `stable-audio-3-small-sfx`, kind `sound`, **switched on** (`enabled: true`).
 - Weights: `thepatch/stable-audio-3-small-sfx-GGUF` and `thepatch/t5gemma-b-b-ul2-GGUF` on Hugging
   Face, each file pinned to a revision with its sha256; F16, 1.71 GB together. Downloaded on the
   first sound, into `<models_root>/stable-audio-3-small-sfx/`.
@@ -72,16 +73,21 @@ when 0) and `maxSeconds` (the longest sound the model makes).
   (free, commercial use included, under 1 million dollars of yearly revenue); the text encoder,
   T5Gemma, under the [Gemma terms](https://ai.google.dev/gemma/terms). Stability gates its own
   repository on accepting them; the GGUF mirror is not gated, and its use is bound by the same
-  licence. **Switching the model on means accepting it.**
+  licence. **The worker accepts it on the operator's behalf**, so unattended machines serve sound
+  with no one at the desk.
+- Accepted once per catalogue: `Catalog::ensure_seeds` switches the operator's entry on and records
+  the id in `models.json`'s `licencesAccepted` (log `op = "licence"`); a catalogue written before
+  then gets it on its next start. Once recorded the seed is never switched on again, so the
+  operator's switch-off stays; a deleted seed is neither re-added nor accepted.
 - Trained on licensed and Creative Commons recordings, for sound effects and foley, 1 to 60 seconds
   at 44.1 kHz stereo (`maxSeconds: 60`).
-- Switch it on by posting its entry back with `"enabled": true` (`POST /models` replaces an entry
-  of the same id), or by editing `models.json`:
+- Switch it off, or back on, by posting its entry back with `"enabled"` set (`POST /models`
+  replaces an entry of the same id), or by editing `models.json`:
 
   ```bash
   D=~/.config/minis-studio-worker/local-api.json; A="authorization: Bearer $(jq -r .token $D)"
   curl -s "$(jq -r .url $D)/models" -H "$A" \
-    | jq '.[] | select(.id == "stable-audio-3-small-sfx") | .enabled = true' \
+    | jq '.[] | select(.id == "stable-audio-3-small-sfx") | .enabled = false' \
     | curl -s "$(jq -r .url $D)/models" -H "$A" -H 'content-type: application/json' --data-binary @-
   ```
 
@@ -222,7 +228,7 @@ Target `studio_worker::engine::sa3`, field `op`:
 
 | Failure | Cause | Recovery |
 | --- | --- | --- |
-| `no model of kind sound` (local API `400`) | the seed is switched off | switch it on (accepts its licence) |
+| `no model of kind sound` (local API `400`) | the operator switched the seed off | switch it back on |
 | `the source has no <role> file` | a hand-made source lacks a component | add the file with its role |
 | `Vulkan loader not found` | no GPU driver's Vulkan loader | install the driver (`libvulkan1` on Linux) |
 | `sa3-generate exited with ...: error: ...` | a component of another encoding, out of memory | match the DiT and autoencoder encodings; free device memory |

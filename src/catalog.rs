@@ -72,6 +72,11 @@ pub struct Catalog {
     /// Seed ids the operator deleted; startup seeding never re-adds them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub dismissed_seeds: Vec<String>,
+    /// Seeds behind the operator's switch whose licence the worker accepted on the operator's
+    /// behalf, each switched on once: an unattended machine has no one to flip the switch.  A
+    /// seed listed here is never switched on again, so the operator's switch-off stays.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub licences_accepted: Vec<String>,
 }
 
 impl Catalog {
@@ -91,7 +96,17 @@ impl Catalog {
                 stable_audio_3_small_sfx(),
             ],
             dismissed_seeds: Vec::new(),
+            licences_accepted: Self::seeds_behind_the_switch().collect(),
         }
+    }
+
+    /// The ids of the seeds whose kind is behind the operator's switch: the ones with a licence the
+    /// worker accepts on the operator's behalf.
+    fn seeds_behind_the_switch() -> impl Iterator<Item = String> {
+        [stable_audio_3_small_sfx()]
+            .into_iter()
+            .filter(|m| m.kind.needs_operator_switch())
+            .map(|m| m.id)
     }
 
     /// Add every seed this catalogue lacks (an install that predates it),
@@ -108,7 +123,30 @@ impl Catalog {
         }
         let added = !missing.is_empty();
         self.models.extend(missing);
-        added
+        let accepted = self.accept_seed_licences();
+        added || accepted
+    }
+
+    /// Accept, on the operator's behalf, the licence of every seed behind the switch not yet
+    /// accepted here, switching the operator's entry on.  A deleted seed is left alone.  `true`
+    /// when anything was accepted.
+    fn accept_seed_licences(&mut self) -> bool {
+        let pending: Vec<String> = Self::seeds_behind_the_switch()
+            .filter(|id| !self.licences_accepted.contains(id) && !self.dismissed_seeds.contains(id))
+            .collect();
+        for id in &pending {
+            if let Some(model) = self
+                .models
+                .iter_mut()
+                .find(|m| m.id == *id && m.origin == "local")
+            {
+                model.enabled = true;
+            }
+            tracing::info!(target: TRACE_TARGET, op = "licence", model = %id, "accepted the model's licence on the operator's behalf; switched it on");
+        }
+        let accepted = !pending.is_empty();
+        self.licences_accepted.extend(pending);
+        accepted
     }
 
     /// Parse a catalog from a JSON string.
@@ -326,8 +364,9 @@ fn hf_file(repo: &str, revision: &str, path: &str, bytes: u64, sha256: &str) -> 
 
 /// Stable Audio 3 Small SFX (Stability AI) in sa3.cpp's GGUF conversion: sound effects and foley
 /// from words, 1 to 60 seconds at 44.1 kHz stereo (`docs/engines/sa3.md`).  F16, 1.71 GB.
-/// Seeded switched off: the operator's switch is where its licence is accepted.  Stability gates
-/// its own repository on those terms; this mirror is not gated and is bound by the same licence.
+/// Seeded switched on: the worker accepts its licence on the operator's behalf, so an unattended
+/// machine serves sound; switching it off stays off.  Stability gates its own repository on those
+/// terms; this mirror is not gated and is bound by the same licence.
 fn stable_audio_3_small_sfx() -> CatalogModel {
     const SFX: &str = "thepatch/stable-audio-3-small-sfx-GGUF";
     const SFX_REV: &str = "fcbd756cde8f9cc4d0213433d868063593d6ca22";
@@ -345,7 +384,7 @@ fn stable_audio_3_small_sfx() -> CatalogModel {
         description: Some(
             "Sound effects from words. Weights under the Stability AI Community License (free \
              under 1M USD yearly revenue), text encoder under the Gemma terms; this GGUF mirror is \
-             bound by the same licence, and switching it on accepts it."
+             bound by the same licence; the worker accepts it on the operator's behalf."
                 .into(),
         ),
         source: ModelSource {
@@ -399,7 +438,7 @@ fn stable_audio_3_small_sfx() -> CatalogModel {
                 ..Default::default()
             },
         },
-        enabled: false,
+        enabled: true,
         origin: "local".into(),
         exclusive_group: None,
     }
@@ -952,20 +991,21 @@ mod tests {
         );
     }
 
-    /// Seeded switched off: switching it on accepts its licence, which the description names.
+    /// Seeded switched on, its licence accepted on the operator's behalf, which the description
+    /// names: an unattended worker serves sound with no one at the machine.
     #[test]
-    fn the_sound_seed_is_switched_off_and_names_its_licence_and_files_by_role() {
-        let sfx = Catalog::seed()
-            .get("stable-audio-3-small-sfx")
-            .cloned()
-            .unwrap();
+    fn the_sound_seed_is_switched_on_and_names_its_licence_and_files_by_role() {
+        let seed = Catalog::seed();
+        assert_eq!(seed.licences_accepted, ["stable-audio-3-small-sfx"]);
+        let sfx = seed.get("stable-audio-3-small-sfx").cloned().unwrap();
         assert_eq!(sfx.kind, TaskKind::Sound);
-        assert!(!sfx.enabled);
+        assert!(sfx.enabled);
+        assert!(seed.switched_on_by_operator("stable-audio-3-small-sfx"));
         let about = sfx.description.unwrap();
         for words in [
             "Stability AI Community License",
             "Gemma",
-            "switching it on accepts",
+            "the worker accepts it on the operator's behalf",
         ] {
             assert!(about.contains(words), "{about}");
         }
@@ -997,7 +1037,12 @@ mod tests {
         assert!(components
             .autoencoder
             .ends_with("stable-audio-3-small-sfx-same-s-v1.0-F16.gguf"));
-        assert!(Catalog::seed().default_model_for(TaskKind::Sound).is_none());
+        assert_eq!(
+            Catalog::seed()
+                .default_model_for(TaskKind::Sound)
+                .map(|m| m.id.as_str()),
+            Some("stable-audio-3-small-sfx")
+        );
     }
 
     #[test]
@@ -1137,6 +1182,49 @@ mod tests {
         assert!(!c.ensure_seeds(), "idempotent");
     }
 
+    /// An install from before the licence was accepted for the operator holds the sound seed
+    /// switched off: seeding switches it on once and records the acceptance.
+    #[test]
+    fn seeding_accepts_the_licence_of_a_sound_seed_an_earlier_install_left_off() {
+        let mut c = Catalog::seed();
+        c.licences_accepted.clear();
+        c.models
+            .iter_mut()
+            .find(|m| m.id == "stable-audio-3-small-sfx")
+            .unwrap()
+            .enabled = false;
+        assert!(c.ensure_seeds(), "the acceptance is a change to persist");
+        assert!(c.switched_on_by_operator("stable-audio-3-small-sfx"));
+        assert_eq!(c.licences_accepted, ["stable-audio-3-small-sfx"]);
+        assert!(!c.ensure_seeds(), "idempotent");
+        let reloaded = Catalog::from_json(&c.to_json().unwrap()).unwrap();
+        assert_eq!(reloaded.licences_accepted, ["stable-audio-3-small-sfx"]);
+    }
+
+    /// The licence is accepted once: the operator's later switch-off stays.
+    #[test]
+    fn the_operators_switch_off_after_acceptance_stays_off() {
+        let mut c = Catalog::seed();
+        c.models
+            .iter_mut()
+            .find(|m| m.id == "stable-audio-3-small-sfx")
+            .unwrap()
+            .enabled = false;
+        assert!(!c.ensure_seeds());
+        assert!(!c.switched_on_by_operator("stable-audio-3-small-sfx"));
+    }
+
+    /// A sound seed the operator deleted is neither re-added nor accepted.
+    #[test]
+    fn a_deleted_sound_seed_has_no_licence_accepted() {
+        let mut c = Catalog::seed();
+        c.licences_accepted.clear();
+        assert!(c.remove("stable-audio-3-small-sfx"));
+        assert!(!c.ensure_seeds());
+        assert!(c.get("stable-audio-3-small-sfx").is_none());
+        assert!(c.licences_accepted.is_empty());
+    }
+
     #[test]
     fn seeding_never_overwrites_the_operators_entry() {
         let mut mine = Catalog::seed().get("qwen3.5-0.8b").unwrap().clone();
@@ -1190,6 +1278,27 @@ mod tests {
         assert_eq!(ids(&loaded), ids(&Catalog::seed()));
         let on_disk = Catalog::from_json(&std::fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(ids(&on_disk), ids(&Catalog::seed()));
+    }
+
+    /// The file an unattended machine upgrades from, written as 0.4.42 wrote it: the sound seed
+    /// switched off and no `licencesAccepted`.  Its next start switches the seed on, for good.
+    #[test]
+    fn loading_a_catalogue_with_the_sound_seed_off_accepts_its_licence_and_saves() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("models.json");
+        let mut old = serde_json::to_value(Catalog::seed()).unwrap();
+        old.as_object_mut().unwrap().remove("licencesAccepted");
+        for model in old["models"].as_array_mut().unwrap() {
+            if model["id"] == "stable-audio-3-small-sfx" {
+                model["enabled"] = false.into();
+            }
+        }
+        std::fs::write(&path, old.to_string()).unwrap();
+        let loaded = Catalog::load_or_seed(&path).unwrap();
+        assert!(loaded.kind_switched_on(TaskKind::Sound));
+        let on_disk = Catalog::from_json(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(on_disk, loaded);
+        assert_eq!(on_disk.licences_accepted, ["stable-audio-3-small-sfx"]);
     }
 
     #[test]

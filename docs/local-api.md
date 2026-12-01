@@ -585,9 +585,9 @@ Any other field is refused (`400`), so a misspelt option never goes unnoticed. I
 transient job (one at a time, admitted next to the loaded models, in the Local queue); its first
 job downloads the model's files and the `sa3-generate` tool, so give the client a long timeout.
 
-Stable Audio 3 Small SFX is seeded **switched off**: switching it on accepts its licence
-([the sa3 engine](engines/sa3.md#stable-audio-3-small-sfx-in-the-catalogue)). Until then
-`POST /sound` answers `400 no sound model configured`, and naming it answers
+Stable Audio 3 Small SFX is seeded **switched on**: the worker accepts its licence on the
+operator's behalf ([the sa3 engine](engines/sa3.md#stable-audio-3-small-sfx-in-the-catalogue)).
+Switched off, `POST /sound` answers `400 no sound model configured`, and naming it answers
 `400 model 'stable-audio-3-small-sfx' is switched off`.
 
 ```bash
