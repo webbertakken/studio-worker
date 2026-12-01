@@ -31,7 +31,8 @@ impl Components {
                 .map(|(_, p)| p.clone())
         };
         let need = |role: ModelFileRole, name: &str| {
-            find(role).ok_or_else(|| anyhow::anyhow!("the source has no {name} file"))
+            find(role)
+                .ok_or_else(|| crate::sound::Refusal(format!("the source has no {name} file")))
         };
         Ok(Self {
             tokenizer: need(ModelFileRole::Tokenizer, "tokenizer")?,

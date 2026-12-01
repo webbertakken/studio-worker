@@ -1515,6 +1515,7 @@ pub fn is_permanent_failure(e: &anyhow::Error) -> bool {
             || cause
                 .downcast_ref::<crate::vision::ImageRefusal>()
                 .is_some()
+            || cause.downcast_ref::<crate::sound::Refusal>().is_some()
             || cause
                 .downcast_ref::<crate::engine::torch::TorchError>()
                 .is_some_and(crate::engine::torch::TorchError::is_permanent)
@@ -1535,19 +1536,68 @@ pub fn build_capabilities(cfg: &Config, engine: &dyn Engine) -> WorkerCapabiliti
     build_capabilities_with(cfg, engine, true, None)
 }
 
+/// What this worker announces to the studio beyond its engines: which kinds, and the models the
+/// operator switched on for the kinds behind the switch.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Announced {
+    /// The studio's kinds, less any kind behind the operator's switch
+    /// ([`TaskKind::needs_operator_switch`]) with none of its models switched on.
+    pub kinds: Vec<TaskKind>,
+    /// The ids of the models switched on for those kinds, by kind: announced beside the engine's
+    /// own model names, so a flip of the switch changes what the studio sees at once.
+    pub switched_on: Vec<(TaskKind, String)>,
+}
+
+/// [`Announced`] from the operator's catalogue.
+pub fn announced(catalog: &crate::catalog::Catalog) -> Announced {
+    let switched_on: Vec<(TaskKind, String)> = catalog
+        .list()
+        .iter()
+        .filter(|m| m.kind.needs_operator_switch() && catalog.switched_on_by_operator(&m.id))
+        .map(|m| (m.kind, m.id.clone()))
+        .collect();
+    let kinds = TaskKind::STUDIO
+        .into_iter()
+        .filter(|k| !k.needs_operator_switch() || switched_on.iter().any(|(on, _)| on == k))
+        .collect();
+    Announced { kinds, switched_on }
+}
+
 /// Same as [`build_capabilities`] but lets the caller drive
 /// `auto_enabled` from a runtime pause flag (the UI's Pause/Resume
 /// button).  The persisted [`Config`] no longer carries that bit —
 /// it's an in-process toggle.  `presence` is the latest
-/// [`crate::presence`] sample (`None` while unknown).
+/// [`crate::presence`] sample (`None` while unknown).  Announces no kind behind the operator's
+/// switch: the session uses [`build_capabilities_announcing`] with the live catalogue.
 pub fn build_capabilities_with(
     cfg: &Config,
     engine: &dyn Engine,
     auto_enabled: bool,
     presence: Option<crate::presence::UserPresence>,
 ) -> WorkerCapabilities {
+    let announcing = announced(&crate::catalog::Catalog::default());
+    build_capabilities_announcing(cfg, engine, auto_enabled, presence, &announcing)
+}
+
+/// [`build_capabilities_with`] announcing only `announcing.kinds` and the engines serving them, with
+/// the switched-on models beside each kind's own.
+pub fn build_capabilities_announcing(
+    cfg: &Config,
+    engine: &dyn Engine,
+    auto_enabled: bool,
+    presence: Option<crate::presence::UserPresence>,
+    announcing: &Announced,
+) -> WorkerCapabilities {
     let vram = sys::detect_vram_gb().unwrap_or(0.0);
-    let caps = engine.capabilities().offered_by_studio();
+    let kinds = announcing.kinds.as_slice();
+    let mut caps = engine.capabilities().only(kinds);
+    for (kind, id) in &announcing.switched_on {
+        if let Some(models) = caps.supported_models_per_kind.get_mut(kind) {
+            if !models.contains(id) {
+                models.push(id.clone());
+            }
+        }
+    }
     let supported_models_per_kind = caps.supported_models_per_kind.clone();
     let task_kinds = caps.kinds();
     // Legacy `supported_models` is a flat list across all kinds so the
@@ -1578,7 +1628,7 @@ pub fn build_capabilities_with(
         supported_models,
         task_kinds,
         supported_models_per_kind,
-        model_engines: engine.model_engines(),
+        model_engines: engine.model_engines_serving(kinds),
         machine_id: crate::machine_id::machine_id(),
     }
 }
@@ -2057,17 +2107,19 @@ mod tests {
         let engine = SyntheticEngine::new();
         let cap = build_capabilities(&cfg, &engine);
         assert_eq!(cap.engine, "synthetic");
-        assert_eq!(cap.task_kinds.len(), TaskKind::STUDIO.len());
+        let kinds = announced(&crate::catalog::Catalog::default()).kinds;
+        assert_eq!(cap.task_kinds, kinds);
         assert!(cap.auto_enabled, "default capability snapshot is unpaused");
-        for kind in TaskKind::STUDIO {
+        for kind in kinds {
             assert!(cap.supported_models_per_kind.contains_key(&kind));
         }
     }
 
-    /// A kind the studio does not offer (here `sound`, served by the synthetic engine) never
-    /// reaches the handshake: not as a kind, not as models, not in the flat model list.
+    /// A kind behind the operator's switch (`sound`, served by the synthetic engine) is not
+    /// announced while no model of it is switched on: not as a kind, not as models, not in the
+    /// flat model list.
     #[test]
-    fn capabilities_name_only_the_kinds_the_studio_offers() {
+    fn capabilities_leave_out_a_kind_the_operator_has_not_switched_on() {
         let engine = SyntheticEngine::new();
         assert!(engine
             .capabilities()
@@ -2081,6 +2133,49 @@ mod tests {
             .contains(&"synthetic-sound".to_string()));
         let wire = serde_json::to_string(&cap).unwrap();
         assert!(!wire.contains("sound"), "{wire}");
+    }
+
+    /// Once the operator switches a sound model on, the next handshake or heartbeat announces
+    /// `sound` and the engines that serve it; a studio-mirrored entry alone does not.
+    #[test]
+    fn capabilities_announce_sound_once_the_operator_switches_a_sound_model_on() {
+        let mut catalog = crate::catalog::Catalog::seed();
+        let off = announced(&catalog);
+        assert!(!off.kinds.contains(&TaskKind::Sound));
+        assert!(off.switched_on.is_empty());
+        catalog
+            .models
+            .iter_mut()
+            .find(|m| m.id == "stable-audio-3-small-sfx")
+            .unwrap()
+            .enabled = true;
+        let on = announced(&catalog);
+        assert_eq!(on.kinds, TaskKind::STUDIO.to_vec());
+        assert_eq!(
+            on.switched_on,
+            vec![(TaskKind::Sound, "stable-audio-3-small-sfx".to_string())]
+        );
+        let engine = SyntheticEngine::new();
+        let cap = build_capabilities_announcing(&Config::default(), &engine, true, None, &on);
+        assert!(cap.task_kinds.contains(&TaskKind::Sound));
+        assert!(cap
+            .supported_models
+            .contains(&"synthetic-sound".to_string()));
+        // The switched-on model is named, so a flip of the switch changes what the studio sees.
+        assert!(cap
+            .supported_models
+            .contains(&"stable-audio-3-small-sfx".to_string()));
+        assert!(cap.supported_models_per_kind[&TaskKind::Sound]
+            .contains(&"stable-audio-3-small-sfx".to_string()));
+        let none = build_capabilities_announcing(
+            &Config::default(),
+            &engine,
+            true,
+            None,
+            &Announced::default(),
+        );
+        assert!(none.task_kinds.is_empty());
+        assert!(none.model_engines.is_empty());
     }
 
     #[test]

@@ -10,27 +10,32 @@ use sha2::{Digest, Sha256};
 
 use crate::types::SoundParams;
 
+/// A sound that can never be made as asked, however often it is tried: a permanent failure, so a
+/// studio job ends `retryable: false` (`runtime::is_permanent_failure`).
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("{0}")]
+pub struct Refusal(pub String);
+
 /// Refuse what no engine can make, before anything is downloaded or run: blank words, a format
 /// other than wav, a length not above 0, or one past the model's `max_seconds`.
-pub fn check(params: &SoundParams, max_seconds: Option<f32>) -> Result<()> {
+pub fn check(params: &SoundParams, max_seconds: Option<f32>) -> Result<(), Refusal> {
+    let refuse = |why: String| Err(Refusal(why));
     if params.prompt.trim().is_empty() {
-        bail!("a sound needs words: the prompt is blank");
+        return refuse("a sound needs words: the prompt is blank".into());
     }
     if params.ext != "wav" {
-        bail!("a sound is made as wav only, not {}", params.ext);
+        return refuse(format!("a sound is made as wav only, not {}", params.ext));
     }
     if !params.seconds.is_finite() || params.seconds <= 0.0 {
-        bail!("seconds must be above 0, not {}", params.seconds);
+        return refuse(format!("seconds must be above 0, not {}", params.seconds));
     }
-    if let Some(max) = max_seconds {
-        if params.seconds > max {
-            bail!(
-                "this model makes sounds of at most {max} seconds, not {}",
-                params.seconds
-            );
-        }
+    match max_seconds {
+        Some(max) if params.seconds > max => refuse(format!(
+            "this model makes sounds of at most {max} seconds, not {}",
+            params.seconds
+        )),
+        _ => Ok(()),
     }
-    Ok(())
 }
 
 /// The seconds an engine makes for `params`: its length, plus the overlap of a loop.

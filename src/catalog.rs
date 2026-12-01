@@ -268,6 +268,35 @@ impl Catalog {
     pub fn default_model_for(&self, kind: TaskKind) -> Option<&CatalogModel> {
         self.models.iter().find(|m| m.enabled && m.kind == kind)
     }
+
+    /// Whether the operator switched `id` on: an operator-owned entry (`origin: "local"`) that is
+    /// enabled.  A studio-mirrored entry never counts: it is enabled by the offer, not by the
+    /// operator.
+    pub fn switched_on_by_operator(&self, id: &str) -> bool {
+        self.get(id)
+            .is_some_and(|m| m.origin == "local" && m.enabled)
+    }
+
+    /// Whether the operator switched on any model of `kind`.
+    pub fn kind_switched_on(&self, kind: TaskKind) -> bool {
+        self.models
+            .iter()
+            .any(|m| m.kind == kind && self.switched_on_by_operator(&m.id))
+    }
+
+    /// Why a studio offer of `id` for `kind` must not run here, if it must not: a kind behind the
+    /// operator's switch runs only a model the operator switched on; any other kind runs unless the
+    /// operator switched that model off.
+    pub fn switch_refusal(&self, id: &str, kind: TaskKind) -> Option<String> {
+        if kind.needs_operator_switch() {
+            return (!self.switched_on_by_operator(id)).then(|| {
+                format!("model {id} is not switched on here; switching it on accepts its licence")
+            });
+        }
+        self.get(id)
+            .filter(|m| m.origin == "local" && !m.enabled)
+            .map(|_| format!("model {id} is switched off here"))
+    }
 }
 
 /// Where a corrupt catalog gets parked: `<name>.corrupt-<unix-ts>`,
@@ -854,6 +883,72 @@ mod tests {
                 "clipiqa-plus",
                 "stable-audio-3-small-sfx",
             ]
+        );
+    }
+
+    fn sound_model(id: &str, origin: &str, enabled: bool) -> CatalogModel {
+        CatalogModel {
+            id: id.into(),
+            origin: origin.into(),
+            enabled,
+            ..stable_audio_3_small_sfx()
+        }
+    }
+
+    #[test]
+    fn only_the_operators_own_switch_turns_a_model_on() {
+        let catalog = Catalog {
+            models: vec![
+                sound_model("off", "local", false),
+                sound_model("mirrored", "studio", true),
+            ],
+            ..Default::default()
+        };
+        assert!(!catalog.switched_on_by_operator("off"));
+        assert!(!catalog.switched_on_by_operator("mirrored"));
+        assert!(!catalog.switched_on_by_operator("absent"));
+        assert!(!catalog.kind_switched_on(TaskKind::Sound));
+        let on = Catalog {
+            models: vec![sound_model("on", "local", true)],
+            ..Default::default()
+        };
+        assert!(on.switched_on_by_operator("on"));
+        assert!(on.kind_switched_on(TaskKind::Sound));
+        assert!(!on.kind_switched_on(TaskKind::Image));
+    }
+
+    #[test]
+    fn a_sound_offer_runs_only_a_model_the_operator_switched_on() {
+        let catalog = Catalog {
+            models: vec![
+                sound_model("on", "local", true),
+                sound_model("off", "local", false),
+                sound_model("mirrored", "studio", true),
+            ],
+            ..Default::default()
+        };
+        assert_eq!(catalog.switch_refusal("on", TaskKind::Sound), None);
+        for id in ["off", "mirrored", "absent"] {
+            let why = catalog.switch_refusal(id, TaskKind::Sound).unwrap();
+            assert!(why.contains("accepts its licence"), "{why}");
+        }
+    }
+
+    #[test]
+    fn other_offers_run_unless_the_operator_switched_that_model_off() {
+        let mut image_off = zimage_turbo();
+        image_off.enabled = false;
+        let catalog = Catalog {
+            models: vec![image_off],
+            ..Default::default()
+        };
+        let why = catalog
+            .switch_refusal("z-image-turbo-q4_k_m.gguf", TaskKind::Image)
+            .unwrap();
+        assert!(why.contains("switched off"), "{why}");
+        assert_eq!(
+            catalog.switch_refusal("studio-only-model", TaskKind::Image),
+            None
         );
     }
 

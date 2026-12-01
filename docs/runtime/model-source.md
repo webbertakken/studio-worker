@@ -47,7 +47,7 @@ Mesh models (`engine: "torch"`) read the fields of [the torch engine](../engines
 `pipeline` and `maxVramGib` (both required), `resolution`, `lowVram`, `decimationTarget` and
 `textureSize`; they carry no `files`, their pipeline fetches its own weights.
 
-Sound models (`engine: "sa3-cpp"`, local only for now) read `steps`, `cfgScale` and `maxSeconds`;
+Sound models (`engine: "sa3-cpp"`) read `steps`, `cfgScale` and `maxSeconds`;
 their files map onto `sa3-generate` flags by role ([the sa3 engine](../engines/sa3.md#the-model-source)):
 `tokenizer`, `text-encoder`, `conditioner`, `diffusion-model` and `vae` (the autoencoder).
 

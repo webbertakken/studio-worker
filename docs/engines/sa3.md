@@ -28,10 +28,21 @@ Decision and licences: `DECISIONS.md`, "Sound from words".
   - `ext`: `wav`, the only format.
 - The result is `TaskResult::Sound { bytes, ext: "wav" }`, delivered like every binary result
   (the multipart `/complete` upload for a studio job, the response body for a local one).
-- **Local only for now.** The studio does not know the kind: `sound` is not in
-  `TaskKind::STUDIO`, the studio handshake carries only studio kinds, and an engine that serves
-  no studio kind (this one) is not named in its `modelEngines`. Teaching the studio the kind is a
-  studio change first; on the worker it is then one line, `sound` added to `TaskKind::STUDIO`.
+- **Behind the operator's switch.** `sound` is a studio kind (`TaskKind::STUDIO`), but the worker
+  announces it only while the operator has a sound model switched on in the local catalogue
+  (`origin: "local"`, `enabled: true`): then `taskKinds` names `sound`, `modelEngines` names
+  `sa3-cpp`, and `supportedModels` and `supportedModelsPerKind.sound` name the switched-on model
+  ids beside `sa3-cpp:*`. Heartbeats carry every flip of the switch.
+- **A studio offer runs only a model switched on here.** An offer whose model the operator has not
+  switched on (or switched off, or that exists only as a studio mirror) is answered `reject` with
+  code `model_switched_off`: the studio requeues it for another worker and counts no attempt. For
+  every other kind, an offer is refused this way only if the operator switched that model off.
+- **What can never be made fails for good.** A blank prompt, a format other than wav, `seconds`
+  not above 0 or above `maxSeconds`, or a source missing a role is a `sound::Refusal`: a studio job
+  ends `fail` with `retryable: false`, so it is not queued again.
+- Order of releases: the studio learns `sound`, `sa3-cpp`, the roles `tokenizer` and `conditioner`,
+  `maxSeconds` and the reject code `model_switched_off` and is deployed first; then the worker
+  release that announces `sound`.
 
 ## The model source
 

@@ -445,10 +445,6 @@ mod tests {
         assert_eq!(rig.engine.name(), "sa3");
         let caps = rig.engine.capabilities();
         assert_eq!(caps.kinds(), vec![TaskKind::Sound]);
-        assert!(caps
-            .offered_by_studio()
-            .supported_models_per_kind
-            .is_empty());
         let image = Task::Image(Default::default());
         let err = rig
             .engine
@@ -580,6 +576,46 @@ mod tests {
                 "{seconds} s asked the model for {asked} s"
             );
         }
+    }
+
+    /// A request the engine can never make fails `retryable: false`, so the studio does not queue it
+    /// again; a failed run may succeed on another try or another worker.
+    #[test]
+    fn what_can_never_be_made_is_a_permanent_failure_and_a_failed_run_is_not() {
+        let writes = rig(Behaviour::Writes);
+        let too_long = writes
+            .engine
+            .dispatch_with_source(MODEL, task(61.0, None, false), &source(Some(60.0)))
+            .unwrap_err();
+        assert!(
+            crate::runtime::is_permanent_failure(&too_long),
+            "{too_long}"
+        );
+        let mut no_vae = source(None);
+        no_vae.files.retain(|f| f.role != ModelFileRole::Vae);
+        let missing = writes
+            .engine
+            .dispatch_with_source(MODEL, task(1.0, None, false), &no_vae)
+            .unwrap_err();
+        assert!(crate::runtime::is_permanent_failure(&missing), "{missing}");
+        let blank = Task::Sound(SoundParams {
+            prompt: " ".into(),
+            seconds: 1.0,
+            seed: None,
+            looped: false,
+            ext: "wav".into(),
+        });
+        let blank = writes
+            .engine
+            .dispatch_with_source(MODEL, blank, &source(None))
+            .unwrap_err();
+        assert!(crate::runtime::is_permanent_failure(&blank), "{blank}");
+
+        let failed = rig(Behaviour::Fails)
+            .engine
+            .dispatch_with_source(MODEL, task(1.0, None, false), &source(None))
+            .unwrap_err();
+        assert!(!crate::runtime::is_permanent_failure(&failed), "{failed}");
     }
 
     #[test]

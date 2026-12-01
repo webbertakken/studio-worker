@@ -1074,3 +1074,105 @@ async fn ws_session_turns_offers_away_while_an_update_waits() {
         .await
         .expect("session loop timed out");
 }
+
+fn sound_offer(job_id: &str) -> Message {
+    Message::Text(
+        json!({
+            "type": "offer",
+            "claim": {
+                "jobId": job_id, "gameId": "vehicle-td", "assetName": "truck-idle",
+                "model": "stable-audio-3-small-sfx", "vramGbEstimate": 0.0,
+                "task": {"kind": "sound", "prompt": "a diesel truck engine idling", "seconds": 5},
+                "modelSource": {
+                    "engine": "synthetic", "files": [],
+                    "cliDefaults": {"cfgScale": 1.0, "steps": 8, "width": 0, "height": 0}
+                }
+            }
+        })
+        .to_string()
+        .into(),
+    )
+}
+
+/// A kind behind the operator's switch (docs/engines/sa3.md): the hello leaves `sound` out while
+/// no sound model is switched on, an offer that arrives anyway is rejected `model_switched_off`
+/// (requeued, no attempt counted), and once the operator switches the model on the next heartbeat
+/// announces `sound`.
+#[tokio::test]
+async fn ws_session_announces_and_runs_sound_only_once_the_operator_switches_it_on() {
+    let observers = WorkerObservers::default();
+    *observers.catalog.lock() = studio_worker::catalog::Catalog::seed();
+    let catalog = observers.catalog.clone();
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let ws_addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await?;
+        let mut ws = tokio_tungstenite::accept_hdr_async(stream, echo_subprotocol).await?;
+        let frames = collect_frames(&mut ws, &["hello"]).await?;
+        let kinds = frames["hello"]["capabilities"]["taskKinds"].clone();
+        assert!(!kinds.to_string().contains("sound"), "{kinds}");
+        ws.send(Message::Text(
+            json!({"type":"welcome","workerId":"w-test","serverTime":"now"})
+                .to_string()
+                .into(),
+        ))
+        .await?;
+
+        ws.send(sound_offer("job-sound")).await?;
+        let frames = collect_frames(&mut ws, &["reject"]).await?;
+        assert_eq!(frames["reject"]["jobId"], "job-sound");
+        assert_eq!(frames["reject"]["code"], "model_switched_off");
+        let reason = frames["reject"]["reason"].as_str().unwrap_or_default();
+        assert!(reason.contains("accepts its licence"), "{reason}");
+
+        catalog
+            .lock()
+            .models
+            .iter_mut()
+            .find(|m| m.id == "stable-audio-3-small-sfx")
+            .unwrap()
+            .enabled = true;
+        let announced = loop {
+            let frames = collect_frames(&mut ws, &["heartbeat"]).await?;
+            let capabilities = frames["heartbeat"]["capabilities"].clone();
+            if capabilities["taskKinds"].to_string().contains("sound") {
+                break capabilities;
+            }
+        };
+        let models = announced["supportedModels"].to_string();
+        assert!(models.contains("stable-audio-3-small-sfx"), "{models}");
+
+        ws.close(None).await?;
+        Ok::<_, anyhow::Error>(())
+    });
+
+    let cfg = Config {
+        api_base_url: format!("http://{ws_addr}"),
+        worker_id: Some("w-test".into()),
+        auth_token: Some("tok-test".into()),
+        auto_update_enabled: false,
+        ws_reconnect_attempts: Some(1),
+        ..Config::default()
+    };
+    let stop = Arc::new(AtomicBool::new(false));
+    let session = tokio::spawn(spawn_ws_session(
+        config::shared(cfg),
+        stop.clone(),
+        Arc::new(Mutex::new(Vec::<LogEntry>::new())),
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(AtomicBool::new(false)),
+        observers,
+        SessionSchedule::fast_for_tests(),
+    ));
+
+    tokio::time::timeout(TIMEOUT, server)
+        .await
+        .expect("server timed out")
+        .expect("server task panicked")
+        .expect("server returned err");
+    stop.store(true, std::sync::atomic::Ordering::SeqCst);
+    let _ = tokio::time::timeout(Duration::from_secs(5), session)
+        .await
+        .expect("session loop timed out");
+}
