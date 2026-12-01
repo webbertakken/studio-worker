@@ -622,6 +622,22 @@ fn _unused_helper_touch(c: &JobClaim) -> &str {
 }
 
 #[test]
+fn inbound_reject_carries_the_model_switched_off_code() {
+    let json = json!({
+        "type": "reject", "jobId": "j", "reason": "not switched on", "code": "model_switched_off",
+    });
+    let parsed: WorkerInbound = serde_json::from_value(json.clone()).unwrap();
+    match parsed {
+        WorkerInbound::Reject { code, .. } => assert_eq!(
+            code,
+            Some(studio_worker::ws::types::RejectCode::ModelSwitchedOff)
+        ),
+        ref other => panic!("expected Reject, got {other:?}"),
+    }
+    assert_eq!(serde_json::to_value(&parsed).unwrap(), json);
+}
+
+#[test]
 fn inbound_reject_carries_the_insufficient_memory_code() {
     let json = json!({
         "type": "reject", "jobId": "j", "reason": "insufficient memory", "code": "insufficient_memory",

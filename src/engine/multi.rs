@@ -86,19 +86,20 @@ impl Engine for MultiEngine {
     }
 
     /// Every engine an offer can route to: one whose backend is among this worker's engines and
-    /// serves a kind the studio offers (an engine of local kinds only is never named to it).
+    /// serves a kind the studio offers.
     fn model_engines(&self) -> Vec<ModelEngine> {
+        self.model_engines_serving(&TaskKind::STUDIO)
+    }
+
+    /// The engines of [`Engine::model_engines`] that serve one of `kinds`: an engine of kinds this
+    /// worker does not announce is never named to the studio.
+    fn model_engines_serving(&self, kinds: &[TaskKind]) -> Vec<ModelEngine> {
         ModelEngine::ALL
             .into_iter()
             .filter(|engine| {
-                self.engines.iter().any(|e| {
-                    e.model_engines().contains(engine)
-                        && !e
-                            .capabilities()
-                            .offered_by_studio()
-                            .supported_models_per_kind
-                            .is_empty()
-                })
+                self.engines
+                    .iter()
+                    .any(|e| e.model_engines_serving(kinds).contains(engine))
             })
             .collect()
     }
@@ -369,17 +370,24 @@ mod tests {
         }
     }
 
-    /// An engine that serves only local kinds (sa3: `sound`) is never named to the studio, so a
-    /// studio that does not know it never reads its name.
+    /// An engine that serves only kinds the worker does not announce (sa3, while no sound model is
+    /// switched on) is never named to the studio.
     #[test]
-    fn model_engines_leave_out_an_engine_that_serves_no_studio_kind() {
+    fn model_engines_serving_leave_out_an_engine_of_kinds_not_announced() {
         let sound_only = Box::new(StubEngine {
             name: "sa3",
             kinds: vec![TaskKind::Sound],
             models: vec!["sa3-cpp:*".into()],
         });
         let multi = MultiEngine::new(vec![sound_only, stub("sdcpp")]);
-        assert_eq!(multi.model_engines(), vec![ModelEngine::SdCpp]);
+        assert_eq!(
+            multi.model_engines_serving(&[TaskKind::Image]),
+            vec![ModelEngine::SdCpp]
+        );
+        assert_eq!(
+            multi.model_engines_serving(&[TaskKind::Image, TaskKind::Sound]),
+            vec![ModelEngine::SdCpp, ModelEngine::Sa3Cpp]
+        );
     }
 
     #[test]

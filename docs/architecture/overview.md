@@ -324,12 +324,12 @@ Each `register-request` carries a full
 - `userPresence` (`idle` / `active`, absent while unknown; see [user presence](../runtime/user-presence.md))
 - `supportedModels` (flat list across all task kinds)
 - `taskKinds` (image / llm / audio_stt / audio_tts / video / mesh / model_convert): only the
-  kinds the studio offers (`TaskKind::STUDIO`); a local-only kind such as `sound` never appears
+  kinds the studio offers (`TaskKind::STUDIO`), less a kind behind the operator's switch (`sound`)
+  while none of its models is switched on; switched-on sound model ids are added to the model lists
 - `supportedModelsPerKind` (per-kind breakdown)
 - `modelEngines` (the model-source engines an offer can route to, in the studio's spelling:
   `sd-cpp`, `llama-cpp`, ...; `ModelEngine::backend` names the compiled-in backend each one needs);
-  an engine that serves no studio kind (`sa3-cpp`) is left out, so a studio never reads a name it
-  does not know
+  an engine that serves no announced kind (`sa3-cpp` while no sound model is switched on) is left out
 
 The operator sees all of this in the dashboard's Pending Workers row
 before deciding.
@@ -445,7 +445,7 @@ pub trait Engine: Send + Sync {
 - `AudioTts { bytes, ext }` (wav)
 - `Video { bytes, ext }` (animated webp from synthetic, gif from the `video` feature)
 - `Mesh { bytes, ext }` (glb: a cube from synthetic, a model from the `torch` engine)
-- `Sound { bytes, ext }` (wav: a tone from synthetic, a sound effect from the `sa3` engine; local only)
+- `Sound { bytes, ext }` (wav: a tone from synthetic, a sound effect from the `sa3` engine)
 
 Engines are no longer config-selectable.  `engine::build()` always
 returns a `MultiEngine` populated with every backend compiled into
@@ -469,7 +469,8 @@ Built-in:
   defaults from the source.  Image kind only today.  Deep dive in
   [`docs/engines/sdcpp.md`](../engines/sdcpp.md).
 - **`sa3`** — sound effects from words via `sa3.cpp`'s `sa3-generate` as a subprocess per job
-  (Stable Audio 3 Small SFX).  Local only until the studio learns the `sound` kind.  Deep dive in
+  (Stable Audio 3 Small SFX).  Announced to the studio only while the operator has a sound model
+  switched on.  Deep dive in
   [`docs/engines/sa3.md`](../engines/sa3.md).
 - **`torch`** — PyTorch models with custom CUDA extensions, one child process per job:
   image to 3D (`mesh`) with Pixal3D, TRELLIS.2 and Hunyuan3D 2.1.  Advertised on Linux x86_64

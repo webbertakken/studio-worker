@@ -94,11 +94,11 @@ impl EngineCapabilities {
             .collect()
     }
 
-    /// Only the kinds the studio offers ([`TaskKind::STUDIO`]): what the studio handshake may name,
-    /// so a local-only kind never reaches a studio that cannot read it.
-    pub fn offered_by_studio(mut self) -> Self {
+    /// Only `kinds`: what the studio handshake names is the kinds this worker announces, so a
+    /// kind the studio cannot read, or one the operator has not switched on, never reaches it.
+    pub fn only(mut self, kinds: &[TaskKind]) -> Self {
         self.supported_models_per_kind
-            .retain(|kind, _| TaskKind::STUDIO.contains(kind));
+            .retain(|kind, _| kinds.contains(kind));
         self
     }
 }
@@ -146,6 +146,19 @@ pub trait Engine: Send + Sync {
             .into_iter()
             .filter(|engine| engine.backend() == self.name())
             .collect()
+    }
+    /// [`Engine::model_engines`] when this engine serves any of `kinds`, else none.
+    fn model_engines_serving(&self, kinds: &[TaskKind]) -> Vec<crate::types::ModelEngine> {
+        let serves = self
+            .capabilities()
+            .kinds()
+            .iter()
+            .any(|k| kinds.contains(k));
+        if serves {
+            self.model_engines()
+        } else {
+            Vec::new()
+        }
     }
     fn capabilities(&self) -> EngineCapabilities;
     fn dispatch(&self, model: &str, task: Task) -> Result<TaskResult>;

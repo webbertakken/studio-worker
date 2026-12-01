@@ -175,11 +175,15 @@ fn sound_params_read_the_wire_shape_with_defaults() {
 }
 
 #[test]
-fn sound_is_a_local_kind_the_studio_does_not_offer() {
+fn sound_is_a_studio_kind_behind_the_operators_switch() {
     assert_eq!(TaskKind::Sound.as_str(), "sound");
     assert_eq!(serde_json::to_value(TaskKind::Sound).unwrap(), "sound");
     assert!(TaskKind::ALL.contains(&TaskKind::Sound));
-    assert!(!TaskKind::STUDIO.contains(&TaskKind::Sound));
+    assert!(TaskKind::STUDIO.contains(&TaskKind::Sound));
+    assert!(TaskKind::Sound.needs_operator_switch());
+    assert!(TaskKind::STUDIO
+        .iter()
+        .all(|k| *k == TaskKind::Sound || !k.needs_operator_switch()));
     assert_eq!(
         TaskResult::Sound {
             bytes: vec![1],
@@ -204,7 +208,10 @@ fn capabilities_kinds_lists_each_advertised_kind() {
     let engine = synth_engine();
     let caps = engine.capabilities();
     assert!(caps.kinds().contains(&TaskKind::Sound));
-    assert_eq!(caps.offered_by_studio().kinds(), TaskKind::STUDIO.to_vec());
+    assert_eq!(
+        caps.only(&TaskKind::STUDIO).kinds(),
+        TaskKind::STUDIO.to_vec()
+    );
 }
 
 #[test]

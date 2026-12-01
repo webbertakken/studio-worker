@@ -33,6 +33,9 @@ pub enum RejectCode {
     Paused,
     /// The job does not fit in device memory next to the models the worker holds loaded.
     InsufficientMemory,
+    /// The operator has not switched the job's model on here (or switched it off): switching a
+    /// model on is where its licence is accepted.  Requeue for another worker, no attempt counted.
+    ModelSwitchedOff,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

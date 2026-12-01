@@ -466,11 +466,13 @@ async fn run_one_session(
 
     // Send hello with the current capabilities.
     let engine = crate::engine::build(&cfg.lock())?;
-    let capabilities = crate::runtime::build_capabilities_with(
+    let announcing = crate::runtime::announced(&observers.catalog.lock());
+    let capabilities = crate::runtime::build_capabilities_announcing(
         &cfg.lock(),
         &*engine,
         !paused.load(Ordering::SeqCst),
         *observers.user_presence.lock(),
+        &announcing,
     );
     // Record exactly what we're about to advertise so the worker's logs
     // (and the studio's shipped-log view) show the offered kinds /
@@ -796,6 +798,33 @@ fn handle_offer(ctx: &SessionContext, claim: JobOfferClaim) {
             job_id,
             "only when idle: the person is using this computer",
             crate::ws::types::RejectCode::Paused,
+        );
+        return;
+    }
+    // The operator's switch: a sound model runs only once switched on here (where its licence is
+    // accepted); any model the operator switched off never runs.  The studio gives the job to
+    // another worker, with no attempt counted.
+    let switched_off = ctx
+        .observers
+        .catalog
+        .lock()
+        .switch_refusal(&claim.model, claim.task.kind());
+    if let Some(why) = switched_off {
+        push_log_with_observers(
+            &ctx.logs,
+            Some(&ctx.observers),
+            "warn",
+            "ws",
+            &format!("rejecting offer {job_id}: {why}"),
+            Some(job_id.clone()),
+        );
+        spawn_reject_offer(
+            ctx.sender.clone(),
+            ctx.logs.clone(),
+            ctx.observers.clone(),
+            job_id,
+            why,
+            crate::ws::types::RejectCode::ModelSwitchedOff,
         );
         return;
     }
@@ -1282,11 +1311,14 @@ fn spawn_heartbeat_pump(
             // edits (VRAM threshold, auto-start) propagate on the
             // next tick instead of on the next reconnect.
             let presence = *observers.user_presence.lock();
-            let caps = crate::runtime::build_capabilities_with(
+            // The operator's switches too: switching a sound model on announces `sound`.
+            let announcing = crate::runtime::announced(&observers.catalog.lock());
+            let caps = crate::runtime::build_capabilities_announcing(
                 &cfg.lock(),
                 &*engine,
                 !now_paused,
                 presence,
+                &announcing,
             );
             let current_job_id = heartbeat_current_job_id(&observers);
             if let Err(e) = sender

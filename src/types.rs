@@ -24,8 +24,8 @@ pub enum TaskKind {
     /// Converting a published classifier to ONNX and scoring it on a gate set (see
     /// `docs/engines/convert.md`).
     ModelConvert,
-    /// A sound effect made from words: a WAV (see `docs/engines/sa3.md`).  Local only until the
-    /// studio learns it.
+    /// A sound effect made from words: a WAV (see `docs/engines/sa3.md`).  Offered by the studio
+    /// only to a worker whose operator switched a sound model on.
     Sound,
 }
 
@@ -44,7 +44,7 @@ impl TaskKind {
     ];
 
     /// The kinds the studio offers as jobs: every kind but the local-only ones.
-    pub const STUDIO: [TaskKind; 7] = [
+    pub const STUDIO: [TaskKind; 8] = [
         TaskKind::Image,
         TaskKind::Llm,
         TaskKind::AudioStt,
@@ -52,7 +52,14 @@ impl TaskKind {
         TaskKind::Video,
         TaskKind::Mesh,
         TaskKind::ModelConvert,
+        TaskKind::Sound,
     ];
+
+    /// Whether the kind is offered only once the operator has switched one of its models on (in
+    /// the local catalogue): switching a model on is where its licence is accepted.
+    pub fn needs_operator_switch(&self) -> bool {
+        matches!(self, TaskKind::Sound)
+    }
 
     pub fn as_str(&self) -> &'static str {
         match self {
