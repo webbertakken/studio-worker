@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.4.41](https://github.com/webbertakken/studio-worker/compare/studio-worker-v0.4.40...studio-worker-v0.4.41) (2026-12-01)
+
+
+### Features
+
+* sound effects from words (sa3 engine) ([#299](https://github.com/webbertakken/studio-worker/issues/299)) ([9df0ecc](https://github.com/webbertakken/studio-worker/commit/9df0ecc1d9968059bdef0f3627da3558d045215c))
+
+
+### Bug Fixes
+
+* **deps:** sha2 0.11.3, 0.11.2 is yanked ([#303](https://github.com/webbertakken/studio-worker/issues/303)) ([8e9b806](https://github.com/webbertakken/studio-worker/commit/8e9b8067c6d1fc1ea16d27f1eb1f844866e4db2c))
+
 ## [0.4.40](https://github.com/webbertakken/studio-worker/compare/studio-worker-v0.4.39...studio-worker-v0.4.40) (2026-11-22)
 
 
