@@ -50,8 +50,8 @@ https://unlimited-svg.github.io/ when we want to make svg shapes from images"; r
 - [x] Recipe `UNLIMITED_SVG`; `Pipeline::UnlimitedSvg` (every run already sets expandable segments).
 - [x] `python/pipelines/unlimited_svg.py` (+ pure crop and sanitise helpers with Python tests if the repo has them).
 - [x] Torch engine `svg` job: result checked (an `<svg>` root, size cap), logged like a mesh job.
-- [ ] `/complete` delivery `ext: svg`; Jobs page glyph; local API `POST /svg` only if cheap (else skip, note).
-- [ ] fmt, clippy (headless, default, all), tests.
+- [x] `/complete` delivery `ext: svg` (`mime_for_ext`); Jobs page glyph `Curve`; contribution label. Local API `POST /svg`: not built (the route chosen is the studio queue).
+- [x] fmt, clippy (headless, default), tests (1338 + 293 headless). Clippy `--features all` still to run.
 
 ## Phase 3: studio (minigames worktree)
 

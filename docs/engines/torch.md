@@ -7,7 +7,7 @@ which no native engine can: the image-to-3D models of the `mesh` kind and the im
 
 | Model | Pipeline | Environment | Licence |
 | --- | --- | --- | --- |
-| Unlimited-SVG (`baidu/Unlimited-SVG`) | `unlimited-svg` | `unlimited-svg` | MIT |
+| Unlimited-SVG (`baidu/Unlimited-SVG`) | `unlimited_svg` | `unlimited-svg` | MIT |
 | Pixal3D (`TencentARC/Pixal3D`) | `pixal3d` | `trellis` | MIT; the card disallows the EU |
 | TRELLIS.2 (`microsoft/TRELLIS.2-4B`) | `trellis2` | `trellis` | MIT |
 | Hunyuan3D 2.1 (`tencent/Hunyuan3D-2.1`) | `hunyuan3d` | `hunyuan3d` | Tencent's; not in the EU, UK or South Korea; personal use only |
@@ -138,8 +138,8 @@ A job provisions what its pipeline lacks, in this order, logging each step (`op=
 
 Unlimited-SVG pins transformers 4.46.3 and tokenizers 0.20.3 (its remote code), which neither 3D environment
 holds; it builds nothing, so its environment has no `CUDA_HOME`.
-Its run sets `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True`: without it a 13 GiB cap runs out of memory on
-fragmentation (the encoder asks one 6 GiB block).
+Every run sets `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True` (`runner::run_env`); Unlimited-SVG depends on
+it: without it a 13 GiB cap runs out of memory on fragmentation (the encoder asks one 6 GiB block).
 
 Hunyuan3D 2.1 pins numpy 1.24, transformers 4.46 and diffusers 0.30, which the `trellis`
 environment (numpy 2, transformers 4.57, diffusers 0.37) cannot hold, hence two environments. Its
@@ -209,7 +209,7 @@ environment (numpy 2, transformers 4.57, diffusers 0.37) cannot hold, hence two 
 | `pixal3d` | 15 GiB (estimate 15.5) | `lowVram`, 1024 cascade | 107 to 232 s a run; 14.2 GiB peak on every test picture; 2.0 to 2.4 MB |
 | `trellis2` | 8 GiB (estimate 9) | `lowVram`, 512 | 100 to 154 s a run; 2.6 to 4.0 GiB peak; 2.0 to 2.3 MB |
 | `hunyuan3d` | 14.5 GiB (estimate 15) | no offload, 6 views of 512 px | 74 to 186 s a run; 13.0 GiB peak; 3.8 to 4.2 MB |
-| `unlimited-svg` | 13.5 GiB (estimate 14) | greedy, 2048 px, expandable segments | 29 s (icon) to 190 s (photo); 12.6 GiB peak on every picture; 6 to 40 kB |
+| `unlimited_svg` | 13.5 GiB (estimate 14) | greedy, 2048 px, expandable segments | 29 s (icon) to 190 s (photo); 12.6 GiB peak on every picture; 6 to 40 kB |
 
 - A run's first job also loads its weights from disk (about 50 to 90 s) and, for Pixal3D, autotunes
   FlexGEMM once (cached in `<torch>/cache`).
