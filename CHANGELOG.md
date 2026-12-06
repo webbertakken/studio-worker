@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.4.45](https://github.com/webbertakken/studio-worker/compare/studio-worker-v0.4.44...studio-worker-v0.4.45) (2026-12-06)
+
+
+### Features
+
+* **torch:** pictures to SVG with Unlimited-SVG ([#311](https://github.com/webbertakken/studio-worker/issues/311)) ([d97367e](https://github.com/webbertakken/studio-worker/commit/d97367e645a5614cfc8db5f37b459b455a10d7d5))
+
+
+### Bug Fixes
+
+* **deps:** move off yanked pin-project-lite 0.2.18 ([#312](https://github.com/webbertakken/studio-worker/issues/312)) ([317c47a](https://github.com/webbertakken/studio-worker/commit/317c47a333313376e31aabcb7e88e25c99ae33bd))
+* **release:** always attach dist-manifest.json ([#309](https://github.com/webbertakken/studio-worker/issues/309)) ([49e4f9f](https://github.com/webbertakken/studio-worker/commit/49e4f9f08b3acb18177080dd3550f83ab331dced))
+
 ## [0.4.44](https://github.com/webbertakken/studio-worker/compare/studio-worker-v0.4.43...studio-worker-v0.4.44) (2026-12-01)
 
 
