@@ -61,7 +61,7 @@ https://unlimited-svg.github.io/ when we want to make svg shapes from images"; r
 - [x] `python/pipelines/unlimited_svg.py` (+ pure crop and sanitise helpers with Python tests if the repo has them).
 - [x] Torch engine `svg` job: result checked (an `<svg>` root, size cap), logged like a mesh job.
 - [x] `/complete` delivery `ext: svg` (`mime_for_ext`); Jobs page glyph `Curve`; contribution label. Local API `POST /svg`: not built (the route chosen is the studio queue).
-- [x] fmt, clippy (headless, default), tests (1338 + 293 headless). Clippy `--features all` still to run.
+- [x] fmt, clippy (headless, default, `--features all`), tests (1338 + 293 headless).
 
 ## Phase 3: studio (minigames worktree)
 
@@ -71,13 +71,13 @@ https://unlimited-svg.github.io/ when we want to make svg shapes from images"; r
 - [x] Migration: `studioPlaygroundSvgs` and the `unlimited-svg` model seed.
 - [x] Playground SVG routes, repository, dependencies (3D and SVG share `pictureRuns.ts`); telemetry.
 - [x] CLI `playground svg make|get|list` (help budget +90 tokens, the test's own rule).
-- [ ] e2e synthetic worker answers an SVG (`tools/scripts/dev/studio-worker-e2e.ts`, as sound and model_convert do).
+- [x] e2e synthetic worker answers an SVG (`tools/scripts/dev/studio-worker-e2e.ts`, as sound and model_convert do).
 - [x] Release note `docs/operations/release-notes/2026-12-06-studio-svg-runs.md`.
-- [ ] `yarn format:check`, `yarn lint`, `yarn typecheck`, related tests; `/feature-completion-checks`.
+- [x] `yarn format:check`, `yarn lint`, `yarn typecheck`, related tests (12 files, 290); `/feature-completion-checks`.
 
 ## Phase 4: prove and ship
 
-- [ ] Real run: isolated worker daemon against a local studio (`wrangler dev`), one picture end to end.
+- [x] Real run: isolated worker daemon against a local studio (`wrangler dev`): icon 31 s, OG card; CLI saved both.
 - [ ] Studio PR merged and deployed first; then the worker PR merged and released.
 - [ ] `software-factory/tools/image-to-svg` and its README line; prove it against production.
 - [ ] Fold-back: docs match what shipped; the spike folder removed; worktrees removed.
