@@ -13,7 +13,7 @@ use super::stream::{self, Ended, Pipe};
 use super::TRACE_TARGET;
 
 /// The runner's Python files, embedded so a worker carries the version it was built with.
-pub const FILES: [(&str, &str); 6] = [
+pub const FILES: [(&str, &str); 8] = [
     ("runner.py", include_str!("../../../python/runner.py")),
     (
         "pipelines/__init__.py",
@@ -34,6 +34,14 @@ pub const FILES: [(&str, &str); 6] = [
     (
         "pipelines/hunyuan3d.py",
         include_str!("../../../python/pipelines/hunyuan3d.py"),
+    ),
+    (
+        "pipelines/svg_drawing.py",
+        include_str!("../../../python/pipelines/svg_drawing.py"),
+    ),
+    (
+        "pipelines/unlimited_svg.py",
+        include_str!("../../../python/pipelines/unlimited_svg.py"),
     ),
 ];
 
@@ -56,6 +64,8 @@ pub struct RunRequest {
     pub low_vram: bool,
     pub decimation_target: u32,
     pub texture_size: u32,
+    /// Sampling temperature of a drawing; greedy when absent.
+    pub temperature: Option<f32>,
     pub budget_gib: f32,
     /// Every source of the environment: its name and checkout.
     pub sources: BTreeMap<String, PathBuf>,
@@ -83,8 +93,12 @@ pub enum Event {
     Stage {
         name: String,
     },
+    /// `triangles` from a mesh pipeline, `tokens` from a drawing one.
     Done {
-        triangles: u64,
+        #[serde(default)]
+        triangles: Option<u64>,
+        #[serde(default)]
+        tokens: Option<u64>,
         bytes: u64,
         vram_peak_gib: f32,
         seconds: f32,
@@ -98,7 +112,8 @@ pub enum Event {
 /// What a finished run reports.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Report {
-    pub triangles: u64,
+    pub triangles: Option<u64>,
+    pub tokens: Option<u64>,
     pub bytes: u64,
     pub vram_peak_gib: f32,
     pub seconds: f32,
@@ -248,6 +263,7 @@ pub fn run(
                 Pipe::Stdout,
                 Ok(Event::Done {
                     triangles,
+                    tokens,
                     bytes,
                     vram_peak_gib,
                     seconds,
@@ -255,6 +271,7 @@ pub fn run(
             ) => {
                 done = Some(Report {
                     triangles,
+                    tokens,
                     bytes,
                     vram_peak_gib,
                     seconds,
@@ -286,7 +303,8 @@ mod tests {
 
     fn report() -> Report {
         Report {
-            triangles: 40_000,
+            triangles: Some(40_000),
+            tokens: None,
             bytes: 4_000_000,
             vram_peak_gib: 12.5,
             seconds: 90.0,
@@ -307,10 +325,24 @@ mod tests {
             )
             .unwrap(),
             Event::Done {
-                triangles: 40_000,
+                triangles: Some(40_000),
+                tokens: None,
                 bytes: 4_000_000,
                 vram_peak_gib: 12.5,
                 seconds: 90.0
+            }
+        );
+        assert_eq!(
+            serde_json::from_str::<Event>(
+                r#"{"event":"done","tokens":5270,"bytes":12117,"vramPeakGib":12.58,"seconds":45.2}"#
+            )
+            .unwrap(),
+            Event::Done {
+                triangles: None,
+                tokens: Some(5270),
+                bytes: 12_117,
+                vram_peak_gib: 12.58,
+                seconds: 45.2
             }
         );
         assert_eq!(
@@ -449,6 +481,7 @@ mod tests {
             low_vram: true,
             decimation_target: 40_000,
             texture_size: 1024,
+            temperature: None,
             budget_gib: 8.0,
             sources: BTreeMap::new(),
             pipelines_dir: dir.path().join("models/torch/models"),
@@ -469,7 +502,8 @@ echo '{"event":"done","triangles":40000,"bytes":3000000,"vramPeakGib":12.5,"seco
             Duration::from_secs(10),
         )
         .unwrap();
-        assert_eq!(done.triangles, 40_000);
+        assert_eq!(done.triangles, Some(40_000));
+        assert_eq!(done.tokens, None);
         assert_eq!(done.seconds, 95.5);
         let bad = fake_run(
             r#"echo '{"event":"failed","class":"bad_input","message":"the picture is 10x10"}'
@@ -520,6 +554,7 @@ echo '{"event":"stage","name":"export"}'"#,
             low_vram: true,
             decimation_target: 40_000,
             texture_size: 1024,
+            temperature: Some(0.6),
             budget_gib: 16.5,
             sources: BTreeMap::from([("Pixal3D".to_string(), PathBuf::from("/s/p"))]),
             pipelines_dir: "/m/torch/models".into(),
@@ -529,5 +564,6 @@ echo '{"event":"stage","name":"export"}'"#,
         assert_eq!(json["lowVram"], true);
         assert_eq!(json["sources"]["Pixal3D"], "/s/p");
         assert_eq!(json["pipelinesDir"], "/m/torch/models");
+        assert_eq!(json["temperature"].as_f64().map(|t| t as f32), Some(0.6));
     }
 }

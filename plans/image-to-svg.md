@@ -46,10 +46,10 @@ https://unlimited-svg.github.io/ when we want to make svg shapes from images"; r
 
 - [x] `TaskKind::Svg`, `SvgParams`, `TaskResult::Svg`; wire tests against the TS contract.
 - [x] Synthetic engine serves `synthetic-svg`: a small SVG in the picture's colour.
-- [ ] Runner: `done` reports what the pipeline measured (`triangles` or `tokens`); `temperature` in the request.
-- [ ] Recipe `UNLIMITED_SVG`; `Pipeline::UnlimitedSvg`; per-pipeline allocator setting.
-- [ ] `python/pipelines/unlimited_svg.py` (+ pure crop and sanitise helpers with Python tests if the repo has them).
-- [ ] Torch engine `svg` job: result checked (an `<svg>` root, size cap), logged like a mesh job.
+- [x] Runner: `done` reports what the pipeline measured (`triangles` or `tokens`); `temperature` in the request.
+- [x] Recipe `UNLIMITED_SVG`; `Pipeline::UnlimitedSvg` (every run already sets expandable segments).
+- [x] `python/pipelines/unlimited_svg.py` (+ pure crop and sanitise helpers with Python tests if the repo has them).
+- [x] Torch engine `svg` job: result checked (an `<svg>` root, size cap), logged like a mesh job.
 - [ ] `/complete` delivery `ext: svg`; Jobs page glyph; local API `POST /svg` only if cheap (else skip, note).
 - [ ] fmt, clippy (headless, default, all), tests.
 

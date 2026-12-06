@@ -9,6 +9,8 @@ import os
 
 from . import common
 
+MEASURE = "triangles"
+
 TRELLIS2 = ("microsoft/TRELLIS.2-4B", "af44b45f2e35a493886929c6d786e563ec68364d")
 TRELLIS_IMAGE_LARGE = ("microsoft/TRELLIS-image-large", "25e0d31ffbebe4b5a97464dd851910efc3002d96")
 SS_DECODER = "ckpts/ss_dec_conv3d_16l8_fp16"

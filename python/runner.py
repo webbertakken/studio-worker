@@ -88,11 +88,11 @@ def main(argv):
         pipeline = importlib.import_module(f"pipelines.{request['pipeline']}")
         emit("stage", name="prepare")
         pipeline.prepare(request)
-        triangles = pipeline.run(request, lambda name: emit("stage", name=name))
+        measured = pipeline.run(request, lambda name: emit("stage", name=name))
         size = os.path.getsize(request["output"])
         emit(
             "done",
-            triangles=int(triangles),
+            **{pipeline.MEASURE: int(measured)},
             bytes=size,
             vramPeakGib=round(torch.cuda.max_memory_allocated() / GIB, 2),
             seconds=round(time.monotonic() - started, 1),

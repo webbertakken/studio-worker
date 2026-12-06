@@ -28,6 +28,7 @@ mod real_candle_image;
 mod real_convert;
 mod real_llama;
 mod real_torch_mesh;
+mod real_torch_svg;
 mod real_vision;
 mod real_whisper;
 mod register_reset;
