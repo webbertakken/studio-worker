@@ -1496,6 +1496,8 @@ pub fn prompt_for(task: &Task) -> String {
         // A mesh job has no words: its picture is the input, and its URL (a capability, or a
         // data URL of megabytes) is never a prompt.
         Task::Mesh(_) => String::new(),
+        // An svg job has no words either: its picture is its input.
+        Task::Svg(_) => String::new(),
         // A conversion names what it converts.
         Task::ModelConvert(p) => format!("{} {}", p.source, p.file),
         Task::Sound(p) => p.prompt.clone(),

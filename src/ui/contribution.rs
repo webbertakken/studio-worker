@@ -73,6 +73,7 @@ pub fn kind_label(kind: TaskKind) -> &'static str {
         TaskKind::AudioTts => "Speech",
         TaskKind::Video => "Videos",
         TaskKind::Mesh => "3D models",
+        TaskKind::Svg => "SVG drawings",
         TaskKind::Vision => "Detections",
         TaskKind::WakeWord => "Wake words",
         TaskKind::ModelConvert => "Model conversions",

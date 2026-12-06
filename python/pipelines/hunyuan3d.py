@@ -18,6 +18,8 @@ import types
 
 from . import common
 
+MEASURE = "triangles"
+
 HUNYUAN3D = ("tencent/Hunyuan3D-2.1", "0b94677654c57bb9a6b6845cd7b704ccf551d327")
 DINOV2_GIANT = ("facebook/dinov2-giant", "611a9d42f2335e0f921f1e313ad3c1b7178d206d")
 REALESRGAN = (

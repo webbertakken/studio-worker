@@ -38,6 +38,7 @@ worker HTTP routes (`heartbeat`, `claim`, `complete-json`, `fail`,
 | Audio TTS   | `audio_tts`   | real WAV (sine wave keyed by hash(text))     | `tts-piper`               |
 | Video       | `video`       | real WebP image (single-frame stand-in)      | `video-ffmpeg`            |
 | 3D model    | `mesh`        | real GLB (a textured cube in the picture's colour) | `torch` (Pixal3D, TRELLIS.2, Hunyuan3D 2.1) |
+| SVG drawing | `svg`         | real SVG (a square in the picture's colour)      | `torch` (Unlimited-SVG) |
 | Model conversion | `model_convert` | a tiny ONNX model and a report of the real one's shape | `convert` (tf2onnx, CPU) |
 
 The synthetic engine is the default and exercises the full pipeline

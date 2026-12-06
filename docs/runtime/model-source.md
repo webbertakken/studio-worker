@@ -46,6 +46,7 @@ JSON-serialised on the WS Offer, mirrored on both sides:
 Mesh models (`engine: "torch"`) read the fields of [the torch engine](../engines/torch.md#model-source):
 `pipeline` and `maxVramGib` (both required), `resolution`, `lowVram`, `decimationTarget` and
 `textureSize`; they carry no `files`, their pipeline fetches its own weights.
+SVG models (`engine: "torch"`, kind `svg`) read `pipeline` and `maxVramGib` only, and carry no `files` either.
 
 Sound models (`engine: "sa3-cpp"`) read `steps`, `cfgScale` and `maxSeconds`;
 their files map onto `sa3-generate` flags by role ([the sa3 engine](../engines/sa3.md#the-model-source)):

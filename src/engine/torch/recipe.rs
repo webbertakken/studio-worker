@@ -334,6 +334,41 @@ pub const HUNYUAN3D: Recipe = Recipe {
     ],
 };
 
+/// Unlimited-SVG: upstream's tested pins (torch 2.6.0, transformers 4.46.3 and tokenizers 0.20.3 for its
+/// remote code), which neither 3D environment holds; Python 3.12 as upstream runs it.  Builds
+/// nothing, so no toolkit.
+pub const UNLIMITED_SVG: Recipe = Recipe {
+    name: "unlimited-svg",
+    python: "3.12.15",
+    cuda: None,
+    torch: &["torch==2.6.0", "torchvision==0.21.0"],
+    torch_index: CU124_INDEX,
+    packages: &[
+        "transformers==4.46.3",
+        "tokenizers==0.20.3",
+        "safetensors==0.8.0",
+        "huggingface-hub==0.36.0",
+        "accelerate==1.16.0",
+        "pillow==13.0.0",
+        "einops==0.8.2",
+        "addict==2.4.0",
+        "easydict==1.14",
+        "requests==2.34.2",
+    ],
+    no_deps: &[],
+    sources: &[],
+    builds: &[],
+    imports: &[
+        "torch",
+        "transformers",
+        "safetensors",
+        "PIL",
+        "einops",
+        "addict",
+        "easydict",
+    ],
+};
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -375,7 +410,7 @@ mod tests {
 
     #[test]
     fn every_pin_is_exact() {
-        for recipe in [TRELLIS, HUNYUAN3D] {
+        for recipe in [TRELLIS, HUNYUAN3D, UNLIMITED_SVG] {
             for requirement in recipe.torch.iter().chain(recipe.packages) {
                 assert!(
                     requirement.contains("=="),
@@ -396,7 +431,7 @@ mod tests {
 
     #[test]
     fn every_build_names_a_source_of_its_recipe() {
-        for recipe in [TRELLIS, HUNYUAN3D] {
+        for recipe in [TRELLIS, HUNYUAN3D, UNLIMITED_SVG] {
             for build in recipe.builds {
                 let source = match build.how {
                     BuildHow::Source { source, .. } | BuildHow::Script { source, .. } => source,

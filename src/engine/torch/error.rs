@@ -9,8 +9,15 @@ pub enum TorchError {
     #[error("the torch engine needs `{field}` in the model's cliDefaults")]
     MissingDefault { field: &'static str },
     /// The model names a pipeline this worker does not have.
-    #[error("unknown torch pipeline `{0}` (this worker has: pixal3d, trellis2, hunyuan3d)")]
+    #[error("unknown torch pipeline `{0}` (this worker has: pixal3d, trellis2, hunyuan3d, unlimited_svg)")]
     UnknownPipeline(String),
+    /// The model's pipeline makes another kind than the job asks (an svg job on a mesh pipeline).
+    #[error("the torch pipeline `{pipeline}` makes {makes} jobs, not {asked}")]
+    WrongPipeline {
+        pipeline: &'static str,
+        makes: &'static str,
+        asked: &'static str,
+    },
     /// A tool provisioning needs is not on the `PATH`.
     #[error("provisioning needs `{tool}` on the PATH: {remedy}")]
     MissingTool {
@@ -43,6 +50,9 @@ pub enum TorchError {
     /// The runner said it was done, but its output is not a GLB.
     #[error("the runner's output is not a GLB: {0}")]
     InvalidGlb(String),
+    /// The runner said it was done, but its output is not a passive SVG drawing.
+    #[error("the runner's output is not a passive SVG: {0}")]
+    InvalidSvg(String),
 }
 
 fn tail_block(tail: &str) -> String {
@@ -55,13 +65,16 @@ fn tail_block(tail: &str) -> String {
 
 impl TorchError {
     /// Whether the same job would fail the same way on any worker: a model configured wrongly, a
-    /// picture that cannot be used, or a run that does not fit its budget.  Provisioning,
-    /// crashes, timeouts and broken output may be the machine's, so those are retried.
+    /// picture that cannot be used, a drawing still active after sanitising, or a run that does not
+    /// fit its budget.  Provisioning, crashes, timeouts and a broken GLB may be the machine's, so
+    /// those are retried.
     pub fn is_permanent(&self) -> bool {
         matches!(
             self,
             TorchError::MissingDefault { .. }
                 | TorchError::UnknownPipeline(_)
+                | TorchError::WrongPipeline { .. }
+                | TorchError::InvalidSvg(_)
                 | TorchError::BadInput(_)
                 | TorchError::OutOfMemory { .. }
         )
@@ -84,6 +97,13 @@ mod tests {
     fn configuration_input_and_budget_failures_are_permanent() {
         assert!(TorchError::MissingDefault { field: "pipeline" }.is_permanent());
         assert!(TorchError::UnknownPipeline("x".into()).is_permanent());
+        assert!(TorchError::WrongPipeline {
+            pipeline: "pixal3d",
+            makes: "mesh",
+            asked: "svg"
+        }
+        .is_permanent());
+        assert!(TorchError::InvalidSvg("x".into()).is_permanent());
         assert!(TorchError::BadInput("x".into()).is_permanent());
         assert!(TorchError::OutOfMemory {
             budget_gib: 16.0,
