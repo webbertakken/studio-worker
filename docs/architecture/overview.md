@@ -209,7 +209,7 @@ src/
 │   ├── candle_image.rs (feature `image-candle`) candle-transformers SD pipeline.
 │   ├── video.rs      (feature `video`) animated-GIF video stand-in (no ffmpeg).
 │   ├── tts.rs        (feature `tts`) pure-Rust formant-synth TTS stand-in.
-│   └── torch/        PyTorch models in a child process per job (mesh: image to 3D);
+│   └── torch/        PyTorch models in a child process per job (mesh: image to 3D, svg);
 │                     provisions uv, CUDA, environments and weights under models_root.
 │
 ├── ws/               Replaces the four old polling loops with one WS session.
@@ -323,7 +323,7 @@ Each `register-request` carries a full
 - `autoEnabled`, `autoStart`, `autoUpdate`, `startMinimised`, `onlyWhenIdle` (operator toggles)
 - `userPresence` (`idle` / `active`, absent while unknown; see [user presence](../runtime/user-presence.md))
 - `supportedModels` (flat list across all task kinds)
-- `taskKinds` (image / llm / audio_stt / audio_tts / video / mesh / model_convert): only the
+- `taskKinds` (image / llm / audio_stt / audio_tts / video / mesh / svg / model_convert / sound): only the
   kinds the studio offers (`TaskKind::STUDIO`), less a kind behind the operator's switch (`sound`)
   while none of its models is switched on; switched-on sound model ids are added to the model lists
 - `supportedModelsPerKind` (per-kind breakdown)
@@ -445,6 +445,7 @@ pub trait Engine: Send + Sync {
 - `AudioTts { bytes, ext }` (wav)
 - `Video { bytes, ext }` (animated webp from synthetic, gif from the `video` feature)
 - `Mesh { bytes, ext }` (glb: a cube from synthetic, a model from the `torch` engine)
+- `Svg { bytes, ext }` (svg: a square from synthetic, a drawing from the `torch` engine)
 - `Sound { bytes, ext }` (wav: a tone from synthetic, a sound effect from the `sa3` engine)
 
 Engines are no longer config-selectable.  `engine::build()` always
@@ -473,7 +474,8 @@ Built-in:
   switched on.  Deep dive in
   [`docs/engines/sa3.md`](../engines/sa3.md).
 - **`torch`** — PyTorch models with custom CUDA extensions, one child process per job:
-  image to 3D (`mesh`) with Pixal3D, TRELLIS.2 and Hunyuan3D 2.1.  Advertised on Linux x86_64
+  image to 3D (`mesh`) with Pixal3D, TRELLIS.2 and Hunyuan3D 2.1, and image to SVG (`svg`) with
+  Unlimited-SVG.  Advertised on Linux x86_64
   with an NVIDIA GPU of compute capability 8.0 or more.  Deep dive in
   [`docs/engines/torch.md`](../engines/torch.md).
 

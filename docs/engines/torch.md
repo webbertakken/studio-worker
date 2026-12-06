@@ -2,10 +2,12 @@
 
 Implemented in [`src/engine/torch/`](../../src/engine/torch/) and [`python/`](../../python/).
 The `torch` engine (`ModelEngine::Torch`) runs PyTorch models that need custom CUDA extensions,
-which no native engine can: today the image-to-3D models of the `mesh` kind.
+which no native engine can: the image-to-3D models of the `mesh` kind and the image-to-SVG model of the
+`svg` kind.
 
 | Model | Pipeline | Environment | Licence |
 | --- | --- | --- | --- |
+| Unlimited-SVG (`baidu/Unlimited-SVG`) | `unlimited-svg` | `unlimited-svg` | MIT |
 | Pixal3D (`TencentARC/Pixal3D`) | `pixal3d` | `trellis` | MIT; the card disallows the EU |
 | TRELLIS.2 (`microsoft/TRELLIS.2-4B`) | `trellis2` | `trellis` | MIT |
 | Hunyuan3D 2.1 (`tencent/Hunyuan3D-2.1`) | `hunyuan3d` | `hunyuan3d` | Tencent's; not in the EU, UK or South Korea; personal use only |
@@ -34,6 +36,22 @@ Decisions and licences: `DECISIONS.md`, "Image to 3D".
   `cliDefaults` say otherwise.
 - The synthetic engine serves `synthetic-mesh`: a textured cube, so CI runs a mesh job end to end.
 
+## The svg kind
+
+- An `svg` task is a picture in and an SVG out: `{ "kind": "svg", "imageUrl", "temperature"?, "ext": "svg" }`.
+- `temperature` is 0 (greedy) when absent, at most `MAX_SVG_TEMPERATURE` (1.0); upstream advises 0 to 0.3 for
+  diagrams and flat art, 0.5 to 0.8 for photos.
+- The pipeline pads the picture to 2048 x 2048 on grey (transparent pixels on white first), as upstream does, and
+  generates at most `SVG_MAX_NEW_TOKENS` (30 000) tokens.
+- The model draws in the padded square's coordinates (1024 units a side): the pipeline crops the `viewBox` back to
+  the picture's own area and sets `width` and `height` to the picture's pixels.
+- An SVG is active content, so the pipeline sanitises it: it drops `script` and `foreignObject` elements, every
+  `on*` attribute and every `href` that is not a `#fragment`; a picture whose output holds no `<svg>` root fails as
+  bad input ("no SVG in the output").
+- The result is `TaskResult::Svg { bytes, ext: "svg" }`, at most `MAX_SVG_BYTES` (5 MiB), checked to start with
+  an `<svg` root, uploaded through the multipart `/complete` route.
+- The synthetic engine serves `synthetic-svg`: a square in the picture's average colour.
+
 ## Model source
 
 ```jsonc
@@ -56,7 +74,7 @@ Decisions and licences: `DECISIONS.md`, "Image to 3D".
 
 ## Platform
 
-- The engine registers on every build. It advertises the `mesh` kind only on Linux x86_64 with an
+- The engine registers on every build. It advertises the `mesh` and `svg` kinds only on Linux x86_64 with an
   NVIDIA GPU of compute capability 8.0 or more (`nvidia-smi --query-gpu=compute_cap`), and logs
   `op="platform"` either way, with the reason when it does not.
 - No system CUDA toolkit, no root: everything it builds and downloads lives under `models_root`.
@@ -116,6 +134,12 @@ A job provisions what its pipeline lacks, in this order, logging each step (`op=
 | --- | --- | --- | --- | --- | --- |
 | `trellis` | 3.10 | 2.6.0 + cu124 | 12.4.1 | nvdiffrast, CuMesh, FlexGEMM, o-voxel, NATTEN; flash-attn (wheel) | TRELLIS.2, Pixal3D, NAF |
 | `hunyuan3d` | 3.10 | 2.5.1 + cu124 | 12.4.1 | custom_rasterizer, mesh_inpaint_processor | Hunyuan3D-2.1 |
+| `unlimited-svg` | 3.12 | 2.6.0 + cu124 | none | none | none (the model's own code, `trust_remote_code`) |
+
+Unlimited-SVG pins transformers 4.46.3 and tokenizers 0.20.3 (its remote code), which neither 3D environment
+holds; it builds nothing, so its environment has no `CUDA_HOME`.
+Its run sets `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True`: without it a 13 GiB cap runs out of memory on
+fragmentation (the encoder asks one 6 GiB block).
 
 Hunyuan3D 2.1 pins numpy 1.24, transformers 4.46 and diffusers 0.30, which the `trellis`
 environment (numpy 2, transformers 4.57, diffusers 0.37) cannot hold, hence two environments. Its
@@ -158,7 +182,7 @@ environment (numpy 2, transformers 4.57, diffusers 0.37) cannot hold, hence two 
 | Event | Fields |
 | --- | --- |
 | `stage` | `name` (`prepare`, `load`, `preprocess`, `generate`, `export`) |
-| `done` | `triangles`, `bytes`, `vramPeakGib`, `seconds` |
+| `done` | `bytes`, `vramPeakGib`, `seconds`; `triangles` (mesh) or `tokens` (svg) |
 | `failed` | `class` (`out_of_memory`, `bad_input`, `internal`), `message` |
 
 - Exit codes: 0 done, 2 out of memory, 3 bad input, 1 anything else.
@@ -185,6 +209,7 @@ environment (numpy 2, transformers 4.57, diffusers 0.37) cannot hold, hence two 
 | `pixal3d` | 15 GiB (estimate 15.5) | `lowVram`, 1024 cascade | 107 to 232 s a run; 14.2 GiB peak on every test picture; 2.0 to 2.4 MB |
 | `trellis2` | 8 GiB (estimate 9) | `lowVram`, 512 | 100 to 154 s a run; 2.6 to 4.0 GiB peak; 2.0 to 2.3 MB |
 | `hunyuan3d` | 14.5 GiB (estimate 15) | no offload, 6 views of 512 px | 74 to 186 s a run; 13.0 GiB peak; 3.8 to 4.2 MB |
+| `unlimited-svg` | 13.5 GiB (estimate 14) | greedy, 2048 px, expandable segments | 29 s (icon) to 190 s (photo); 12.6 GiB peak on every picture; 6 to 40 kB |
 
 - A run's first job also loads its weights from disk (about 50 to 90 s) and, for Pixal3D, autotunes
   FlexGEMM once (cached in `<torch>/cache`).
@@ -208,10 +233,10 @@ All under target `studio_worker::engine::torch`.
 
 | `op` | When |
 | --- | --- |
-| `platform` | at start: mesh advertised or not, and why |
+| `platform` | at start: mesh and svg advertised or not, and why |
 | `provision` | each provisioning step: started, done (seconds), failed (tail) |
 | `runner` | each line the runner prints (stderr at info, events parsed) |
-| `run` | the run started, finished (seconds, triangles, bytes, peak memory) or failed |
+| `run` | the run started, finished (seconds, triangles or tokens, bytes, peak memory) or failed |
 
 ## Constants
 
@@ -219,6 +244,9 @@ All under target `studio_worker::engine::torch`.
 | --- | --- | --- | --- |
 | `WEB_GLB_TRIANGLES` | 40 000 | Webber, 2026-10-20: web-sized GLB, 3 to 8 MB | 10 000 to 1 000 000 |
 | `WEB_GLB_TEXTURE_PX` | 1024 | Webber, 2026-10-20 | 512 to 4096 |
+| `MAX_SVG_TEMPERATURE` | 1.0 | upstream advises at most 0.8 for photos | 0 to 2 |
+| `SVG_MAX_NEW_TOKENS` | 30 000 | upstream's own limit; a photo measured 17 900 | 10 000 to 32 000 |
+| `MAX_SVG_BYTES` | 5 MiB | a photo measured 40 kB; the studio's upload cap is 25 MiB | 1 to 25 MiB |
 | `RUN_TIMEOUT` | 30 min | a Pixal3D run is about 3 min; Hunyuan with offload is slower | 10 to 55 min |
 | `MIN_COMPUTE_CAPABILITY` | 8.0 | the extensions' kernels (bf16, NATTEN) | 8.0 and up |
 | `UV_VERSION` | 0.13.3 | latest on 2026-10-20 | any release with `python install` |
