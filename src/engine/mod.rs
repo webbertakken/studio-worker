@@ -287,6 +287,7 @@ const DEFAULT_STT_MODELS: &[&str] = &["synthetic", "synthetic-stt"];
 const DEFAULT_TTS_MODELS: &[&str] = &["synthetic", "synthetic-tts"];
 const DEFAULT_VIDEO_MODELS: &[&str] = &["synthetic", "synthetic-video"];
 const DEFAULT_MESH_MODELS: &[&str] = &["synthetic", "synthetic-mesh"];
+const DEFAULT_SVG_MODELS: &[&str] = &["synthetic", "synthetic-svg"];
 const DEFAULT_CONVERT_MODELS: &[&str] = &["synthetic", "synthetic-convert"];
 const DEFAULT_SOUND_MODELS: &[&str] = &["synthetic", "synthetic-sound"];
 
@@ -307,6 +308,7 @@ impl Engine for SyntheticEngine {
         map.insert(TaskKind::AudioTts, models(DEFAULT_TTS_MODELS));
         map.insert(TaskKind::Video, models(DEFAULT_VIDEO_MODELS));
         map.insert(TaskKind::Mesh, models(DEFAULT_MESH_MODELS));
+        map.insert(TaskKind::Svg, models(DEFAULT_SVG_MODELS));
         map.insert(TaskKind::ModelConvert, models(DEFAULT_CONVERT_MODELS));
         map.insert(TaskKind::Sound, models(DEFAULT_SOUND_MODELS));
         EngineCapabilities {
@@ -369,6 +371,20 @@ impl Engine for SyntheticEngine {
                     TaskResult::Mesh {
                         bytes: crate::glb::textured_cube(average_colour(&images[0])),
                         ext: "glb".into(),
+                    }
+                })
+            }
+            // The GPU-free stand-in for an image-to-SVG model: a square in the picture's average
+            // colour, on a canvas of the picture's size.
+            Task::Svg(p) => {
+                crate::vision::load_all(std::slice::from_ref(&p.image_url)).map(|images| {
+                    TaskResult::Svg {
+                        bytes: crate::svg::square(
+                            average_colour(&images[0]),
+                            images[0].width,
+                            images[0].height,
+                        ),
+                        ext: "svg".into(),
                     }
                 })
             }
@@ -673,6 +689,45 @@ mod tests {
         assert_eq!(ext, "glb");
         assert_eq!(crate::glb::check(&bytes), Ok(()));
         assert_eq!(bytes, crate::glb::textured_cube([200, 100, 50]));
+    }
+
+    /// The GPU-free stand-in for an image-to-SVG model: it reads the picture and answers a passive
+    /// drawing of its size, a square in its average colour.
+    #[test]
+    fn synthetic_svg_reads_the_picture_and_answers_a_drawing_of_its_size() {
+        use base64::Engine as _;
+        let picture = image::RgbImage::from_pixel(40, 20, image::Rgb([200, 100, 50]));
+        let mut png = Cursor::new(Vec::new());
+        picture.write_to(&mut png, image::ImageFormat::Png).unwrap();
+        let engine = SyntheticEngine::new();
+        assert!(engine
+            .capabilities()
+            .supports(TaskKind::Svg, "synthetic-svg"));
+        let task = Task::Svg(crate::types::SvgParams {
+            image_url: format!(
+                "data:image/png;base64,{}",
+                base64::engine::general_purpose::STANDARD.encode(png.into_inner())
+            ),
+            temperature: None,
+            ext: "svg".into(),
+        });
+        let TaskResult::Svg { bytes, ext } = engine.dispatch("synthetic-svg", task).unwrap() else {
+            panic!("expected an svg")
+        };
+        assert_eq!(ext, "svg");
+        assert_eq!(bytes, crate::svg::square([200, 100, 50], 40, 20));
+    }
+
+    #[test]
+    fn synthetic_svg_fails_on_a_picture_it_cannot_read() {
+        let task = Task::Svg(crate::types::SvgParams {
+            image_url: "data:image/png;base64,AAAA".into(),
+            ..Default::default()
+        });
+        let err = SyntheticEngine::new()
+            .dispatch("synthetic-svg", task)
+            .unwrap_err();
+        assert!(format!("{err:#}").contains("input image 1 of 1"), "{err:#}");
     }
 
     /// The GPU-free stand-in for a sound model: a WAV exactly as long as asked.

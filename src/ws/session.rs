@@ -1095,6 +1095,7 @@ fn delivery_of(result: TaskResult, prompt: &str) -> Delivery {
         | TaskResult::AudioTts { bytes, ext }
         | TaskResult::Video { bytes, ext }
         | TaskResult::Mesh { bytes, ext }
+        | TaskResult::Svg { bytes, ext }
         | TaskResult::Sound { bytes, ext } => Delivery::Upload(JobOutput::new(ext, prompt, bytes)),
         // The conversion report rides as `generationMeta` (the studio's model-conversion spec).
         TaskResult::ModelConvert { bytes, ext, report } => Delivery::Upload(JobOutput {

@@ -44,8 +44,8 @@ https://unlimited-svg.github.io/ when we want to make svg shapes from images"; r
 
 ## Phase 2: worker build (TDD)
 
-- [ ] `TaskKind::Svg`, `SvgParams`, `TaskResult::Svg`; wire tests against the TS contract.
-- [ ] Synthetic engine serves `synthetic-svg`: a small SVG in the picture's colour.
+- [x] `TaskKind::Svg`, `SvgParams`, `TaskResult::Svg`; wire tests against the TS contract.
+- [x] Synthetic engine serves `synthetic-svg`: a small SVG in the picture's colour.
 - [ ] Runner: `done` reports what the pipeline measured (`triangles` or `tokens`); `temperature` in the request.
 - [ ] Recipe `UNLIMITED_SVG`; `Pipeline::UnlimitedSvg`; per-pipeline allocator setting.
 - [ ] `python/pipelines/unlimited_svg.py` (+ pure crop and sanitise helpers with Python tests if the repo has them).

@@ -147,6 +147,43 @@ fn mesh_params_read_the_studios_wire_shape_with_defaults() {
 }
 
 #[test]
+fn svg_params_read_the_studios_wire_shape_with_defaults() {
+    let task: Task = serde_json::from_value(serde_json::json!({
+        "kind": "svg",
+        "imageUrl": "https://studio.invalid/playground/api/run-input/r-2/picture",
+    }))
+    .unwrap();
+    let Task::Svg(p) = &task else {
+        panic!("expected svg")
+    };
+    assert_eq!(
+        p.image_url,
+        "https://studio.invalid/playground/api/run-input/r-2/picture"
+    );
+    assert_eq!(p.temperature, None);
+    assert_eq!(p.ext, "svg");
+    assert_eq!(task.kind(), TaskKind::Svg);
+    let wire = serde_json::to_value(&task).unwrap();
+    assert_eq!(wire["kind"], "svg");
+    assert_eq!(wire["imageUrl"], p.image_url.as_str());
+}
+
+#[test]
+fn svg_params_read_a_temperature() {
+    let task: Task = serde_json::from_value(serde_json::json!({
+        "kind": "svg",
+        "imageUrl": "data:,",
+        "temperature": 0.6,
+        "ext": "svg",
+    }))
+    .unwrap();
+    let Task::Svg(p) = task else {
+        panic!("expected svg")
+    };
+    assert_eq!(p.temperature, Some(0.6));
+}
+
+#[test]
 fn sound_params_read_the_wire_shape_with_defaults() {
     let task: Task = serde_json::from_value(serde_json::json!({
         "kind": "sound",
@@ -350,6 +387,13 @@ fn task_result_kind_matches_for_every_variant() {
             TaskKind::Mesh,
         ),
         (
+            TaskResult::Svg {
+                bytes: vec![1],
+                ext: "svg".into(),
+            },
+            TaskKind::Svg,
+        ),
+        (
             TaskResult::ModelConvert {
                 bytes: vec![1],
                 ext: "onnx".into(),
@@ -371,6 +415,9 @@ fn task_kind_as_str_round_trips_with_serde() {
     assert_eq!(TaskKind::AudioTts.as_str(), "audio_tts");
     assert_eq!(TaskKind::Video.as_str(), "video");
     assert_eq!(TaskKind::Mesh.as_str(), "mesh");
+    assert_eq!(TaskKind::Svg.as_str(), "svg");
+    assert!(TaskKind::STUDIO.contains(&TaskKind::Svg));
+    assert!(!TaskKind::Svg.needs_operator_switch());
     assert_eq!(TaskKind::ModelConvert.as_str(), "model_convert");
     assert_eq!(
         serde_json::to_value(TaskKind::ModelConvert).unwrap(),

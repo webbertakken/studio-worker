@@ -16,6 +16,8 @@ pub enum TaskKind {
     Video,
     /// A 3D model made from a picture: a GLB (see `docs/engines/torch.md`).
     Mesh,
+    /// A structured drawing made from a picture: an SVG (see `docs/engines/torch.md`).
+    Svg,
     /// Detection and classification on a picture (see `docs/engines/vision.md`).  Local only:
     /// served by the local API, never offered by the studio.
     Vision,
@@ -30,13 +32,14 @@ pub enum TaskKind {
 }
 
 impl TaskKind {
-    pub const ALL: [TaskKind; 10] = [
+    pub const ALL: [TaskKind; 11] = [
         TaskKind::Image,
         TaskKind::Llm,
         TaskKind::AudioStt,
         TaskKind::AudioTts,
         TaskKind::Video,
         TaskKind::Mesh,
+        TaskKind::Svg,
         TaskKind::Vision,
         TaskKind::WakeWord,
         TaskKind::ModelConvert,
@@ -44,13 +47,14 @@ impl TaskKind {
     ];
 
     /// The kinds the studio offers as jobs: every kind but the local-only ones.
-    pub const STUDIO: [TaskKind; 8] = [
+    pub const STUDIO: [TaskKind; 9] = [
         TaskKind::Image,
         TaskKind::Llm,
         TaskKind::AudioStt,
         TaskKind::AudioTts,
         TaskKind::Video,
         TaskKind::Mesh,
+        TaskKind::Svg,
         TaskKind::ModelConvert,
         TaskKind::Sound,
     ];
@@ -69,6 +73,7 @@ impl TaskKind {
             TaskKind::AudioTts => "audio_tts",
             TaskKind::Video => "video",
             TaskKind::Mesh => "mesh",
+            TaskKind::Svg => "svg",
             TaskKind::Vision => "vision",
             TaskKind::WakeWord => "wake_word",
             TaskKind::ModelConvert => "model_convert",
@@ -291,6 +296,24 @@ fn default_mesh_ext() -> String {
     "glb".into()
 }
 
+/// A picture in, a structured drawing out (`docs/engines/torch.md`, "The svg kind").
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SvgParams {
+    /// The picture: the studio's job-input URL, or a `data:image/...;base64,` URL.  Wire-format
+    /// key: `imageUrl`.
+    pub image_url: String,
+    /// Sampling temperature; greedy (0) when absent.
+    #[serde(default)]
+    pub temperature: Option<f32>,
+    #[serde(default = "default_svg_ext")]
+    pub ext: String,
+}
+
+fn default_svg_ext() -> String {
+    "svg".into()
+}
+
 /// Words in, a sound effect out (`docs/engines/sa3.md`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -377,6 +400,7 @@ pub enum Task {
     AudioTts(AudioTtsParams),
     Video(VideoParams),
     Mesh(MeshParams),
+    Svg(SvgParams),
     ModelConvert(ModelConvertParams),
     Sound(SoundParams),
 }
@@ -390,6 +414,7 @@ impl Task {
             Task::AudioTts(_) => TaskKind::AudioTts,
             Task::Video(_) => TaskKind::Video,
             Task::Mesh(_) => TaskKind::Mesh,
+            Task::Svg(_) => TaskKind::Svg,
             Task::ModelConvert(_) => TaskKind::ModelConvert,
             Task::Sound(_) => TaskKind::Sound,
         }
@@ -414,6 +439,8 @@ pub enum TaskResult {
     Video { bytes: Vec<u8>, ext: String },
     /// Binary 3D model (glb).
     Mesh { bytes: Vec<u8>, ext: String },
+    /// A structured drawing (svg), checked passive by `crate::svg::check`.
+    Svg { bytes: Vec<u8>, ext: String },
     /// A converted model (`onnx`) and its conversion report, which the multipart `/complete`
     /// upload carries as `generationMeta`.
     ModelConvert {
@@ -434,6 +461,7 @@ impl TaskResult {
             TaskResult::AudioTts { .. } => TaskKind::AudioTts,
             TaskResult::Video { .. } => TaskKind::Video,
             TaskResult::Mesh { .. } => TaskKind::Mesh,
+            TaskResult::Svg { .. } => TaskKind::Svg,
             TaskResult::ModelConvert { .. } => TaskKind::ModelConvert,
             TaskResult::Sound { .. } => TaskKind::Sound,
         }
