@@ -24,6 +24,16 @@ https://unlimited-svg.github.io/ when we want to make svg shapes from images"; r
 - Verified (read): studio kinds touch `WORKER_TASK_KINDS`, payload, capabilities, decoders, `TORCH_PIPELINES`,
   `queueJobStore`, `buildVerificationTask`, `/complete`, the CLI and the e2e synthetic worker.
 
+## Where things stand
+
+- Worker: worktree `~/Repositories/studio-worker-svg`, branch `feat/svg-kind` (not pushed), 5 commits on origin/main.
+- Worker proved (run, 4090): `real_torch_svg` through the engine: provisioning, 3 pictures, 12.58 GiB peak in a
+  13.5 GiB budget, 46 s / 48 s / 183 s, cropped `viewBox` right (yacht `0 243 1024 537.5`, 1200 x 630).
+- Studio: worktree `~/Repositories/minigames-svg`, branch `feat/studio-svg-kind` (not pushed), 6 commits.
+- Cargo: use `PATH=~/.cargo/bin:$PATH` (the mise shim has no default Rust).
+- Pipeline name is `unlimited_svg` (the runner imports `pipelines.<name>`); environment `unlimited-svg`.
+- Order: the studio must be deployed (migration 0089 applied) before a worker announcing `svg` is released.
+
 ## Design
 
 - Kind `svg`; task `{ kind: "svg", imageUrl, temperature?, ext: "svg" }`; result the SVG bytes, `ext: svg`.
@@ -55,13 +65,15 @@ https://unlimited-svg.github.io/ when we want to make svg shapes from images"; r
 
 ## Phase 3: studio (minigames worktree)
 
-- [ ] Spec: playground.md "SVG", models-and-profiles.md svg model, generation-queue.md results, agent-access CLI.
-- [ ] Types, capabilities, decoders, `TORCH_PIPELINES`, queue store, verification task.
-- [ ] `/complete`: `svg` stored as `application/octet-stream` after the active-content check.
-- [ ] Migration: `studioPlaygroundSvgs` and the `unlimited-svg` model seed.
-- [ ] Playground SVG routes, repository, dependencies; telemetry.
-- [ ] CLI `svg make` and `svg get`; e2e synthetic worker answers an SVG.
-- [ ] format, lint, typecheck, related tests; release note.
+- [x] Spec: playground.md "SVG", models-and-profiles.md svg model, generation-queue.md results, agent-access CLI.
+- [x] Types, capabilities, decoders, `TORCH_PIPELINES`, queue store, verification task.
+- [x] `/complete`: `svg` stored as `application/octet-stream` after the active-content check.
+- [x] Migration: `studioPlaygroundSvgs` and the `unlimited-svg` model seed.
+- [x] Playground SVG routes, repository, dependencies (3D and SVG share `pictureRuns.ts`); telemetry.
+- [x] CLI `playground svg make|get|list` (help budget +90 tokens, the test's own rule).
+- [ ] e2e synthetic worker answers an SVG (`tools/scripts/dev/studio-worker-e2e.ts`, as sound and model_convert do).
+- [x] Release note `docs/operations/release-notes/2026-12-06-studio-svg-runs.md`.
+- [ ] `yarn format:check`, `yarn lint`, `yarn typecheck`, related tests; `/feature-completion-checks`.
 
 ## Phase 4: prove and ship
 
