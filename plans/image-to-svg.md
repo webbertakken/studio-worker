@@ -3,7 +3,7 @@
 The worker learns a new task kind, `svg`: a picture in, a structured SVG out, made by Baidu's
 Unlimited-SVG (`baidu/Unlimited-SVG`) on the torch engine.
 The studio queues it (minigames worktree `~/Repositories/minigames-svg`, branch `feat/studio-svg-kind`),
-its CLI makes one (`yarn studio svg`), and software-factory wraps that CLI as a tool (`tools/image-to-svg`).
+its CLI makes one (`yarn studio playground svg make`), and software-factory wraps that CLI as a tool (`tools/image-to-svg`).
 
 Asked by Webber (6 December 2026): "create a wrapper tool in software factory that would call minis studio to run
 https://unlimited-svg.github.io/ when we want to make svg shapes from images"; route chosen: the studio queue.
@@ -26,13 +26,14 @@ https://unlimited-svg.github.io/ when we want to make svg shapes from images"; r
 
 ## Where things stand
 
-- Worker: worktree `~/Repositories/studio-worker-svg`, branch `feat/svg-kind` (not pushed), 5 commits on origin/main.
-- Worker proved (run, 4090): `real_torch_svg` through the engine: provisioning, 3 pictures, 12.58 GiB peak in a
-  13.5 GiB budget, 46 s / 48 s / 183 s, cropped `viewBox` right (yacht `0 243 1024 537.5`, 1200 x 630).
-- Studio: worktree `~/Repositories/minigames-svg`, branch `feat/studio-svg-kind` (not pushed), 6 commits.
-- Cargo: use `PATH=~/.cargo/bin:$PATH` (the mise shim has no default Rust).
-- Pipeline name is `unlimited_svg` (the runner imports `pipelines.<name>`); environment `unlimited-svg`.
-- Order: the studio must be deployed (migration 0089 applied) before a worker announcing `svg` is released.
+Shipped (6 December 2026):
+
+- Studio: minis #5579, released at 5c145c5df with migration 0089.
+- Worker: studio-worker #311 (and #312, a yanked dependency), released as 0.4.45; the tray worker auto-updated.
+- Tool: software-factory `tools/image-to-svg`; production: the minis icon in 40.5 s, the same bytes as the local run.
+- Proved (run, 4090): 12.58 GiB peak in a 13.5 GiB budget on every picture; icon 31 s, card 48 s, photo 183 s.
+- Greedy decoding is deterministic: the icon drew the same bytes through the engine, a local studio and production.
+- Model trait: it read the OG card's thin rainbow borders as a rainbow background; flat art and icons come out faithful.
 
 ## Design
 
@@ -43,7 +44,7 @@ https://unlimited-svg.github.io/ when we want to make svg shapes from images"; r
 - Sanitise: drop `script`, `foreignObject`, `on*` attributes, any href that is not `#fragment`; refuse if none left.
 - Studio stores the SVG as `application/octet-stream` (never rendered from the asset domain), after its own check.
 - Studio: playground SVG runs, owner-only (`studioPlaygroundSvgs`), routes `/playground/api/svgs`.
-- CLI: `yarn studio svg make <picture> [--temperature t] [--wait [s]] [--out file]`, `svg get <id> [--out]`.
+- CLI: `yarn studio playground svg make <picture> [--temperature t] [--wait [s]] [--out file]`, `svg get|list`.
 - Tool: `software-factory/tools/image-to-svg <picture> [--out] [--temperature]` calls the CLI and waits.
 
 ## Phase 1: worker spec
@@ -78,6 +79,6 @@ https://unlimited-svg.github.io/ when we want to make svg shapes from images"; r
 ## Phase 4: prove and ship
 
 - [x] Real run: isolated worker daemon against a local studio (`wrangler dev`): icon 31 s, OG card; CLI saved both.
-- [ ] Studio PR merged and deployed first; then the worker PR merged and released.
-- [ ] `software-factory/tools/image-to-svg` and its README line; prove it against production.
-- [ ] Fold-back: docs match what shipped; the spike folder removed; worktrees removed.
+- [x] Studio PR merged and deployed first; then the worker PR merged and released.
+- [x] `software-factory/tools/image-to-svg` and its README line; prove it against production.
+- [x] Fold-back: docs match what shipped; the spike folder removed; worktrees removed.
