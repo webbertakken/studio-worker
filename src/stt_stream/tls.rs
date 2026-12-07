@@ -80,14 +80,13 @@ impl StreamCertificate {
     /// A TLS server configuration presenting this certificate (ring, TLS 1.2
     /// and 1.3, no client certificates).
     pub fn server_config(&self) -> anyhow::Result<Arc<rustls::ServerConfig>> {
-        let config = rustls::ServerConfig::builder_with_provider(Arc::new(
-            rustls::crypto::ring::default_provider(),
-        ))
-        .with_safe_default_protocol_versions()
-        .context("stream tls protocol versions")?
-        .with_no_client_auth()
-        .with_single_cert(vec![self.cert_der.clone()], self.key_der.clone_key())
-        .context("stream certificate and key do not form a usable pair")?;
+        let config =
+            rustls::ServerConfig::builder_with_provider(Arc::new(crate::net::ring_provider()))
+                .with_safe_default_protocol_versions()
+                .context("stream tls protocol versions")?
+                .with_no_client_auth()
+                .with_single_cert(vec![self.cert_der.clone()], self.key_der.clone_key())
+                .context("stream certificate and key do not form a usable pair")?;
         Ok(Arc::new(config))
     }
 
@@ -181,7 +180,7 @@ mod tests {
         roots.add(cert.der().clone()).unwrap();
         let verifier = rustls::client::WebPkiServerVerifier::builder_with_provider(
             Arc::new(roots),
-            Arc::new(rustls::crypto::ring::default_provider()),
+            Arc::new(crate::net::ring_provider()),
         )
         .build()
         .unwrap();

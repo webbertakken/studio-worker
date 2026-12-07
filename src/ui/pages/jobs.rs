@@ -744,7 +744,7 @@ fn paint_tile(
     ui.painter().rect_filled(tile, radius, p.neutral_soft);
     match texture {
         Some(texture) => {
-            let size = fit(texture.size_vec2(), tile.size(), 8.0);
+            let size = fit(texture.resolution_vec2(), tile.size(), 8.0);
             let image_rect = egui::Rect::from_center_size(tile.center(), size);
             egui::Image::new(texture)
                 .corner_radius(radius)
@@ -872,7 +872,7 @@ fn detail_image(
         DETAIL_IMAGE_MAX.min(ui.available_width() * 0.5),
         DETAIL_IMAGE_MAX,
     );
-    let size = fit(texture.size_vec2(), max, 4.0);
+    let size = fit(texture.resolution_vec2(), max, 4.0);
     let response = ui
         .add(
             egui::Image::new(texture)
@@ -967,7 +967,7 @@ fn render_lightbox(
     let modal = egui::Modal::new(egui::Id::unique("job-lightbox"))
         .frame(widgets::card_frame(p))
         .show(ui.ctx(), |ui| {
-            let size = fit(texture.size_vec2(), max, 3.0);
+            let size = fit(texture.resolution_vec2(), max, 3.0);
             ui.add(
                 egui::Image::new(&texture)
                     .fit_to_exact_size(size)
@@ -1224,7 +1224,7 @@ mod tests {
     #[test]
     fn a_thumbnail_decodes_and_garbage_does_not() {
         let image = decode_thumbnail(&png()).expect("decodes");
-        assert_eq!(image.size, [4, 2]);
+        assert_eq!(image.resolution(), [4, 2]);
         assert!(decode_thumbnail(b"nope").is_none());
     }
 

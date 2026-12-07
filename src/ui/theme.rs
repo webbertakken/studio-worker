@@ -262,7 +262,7 @@ pub fn visuals(p: &Palette) -> egui::Visuals {
     v.extreme_bg_color = p.inset;
     v.text_edit_bg_color = Some(p.inset);
     v.faint_bg_color = p.card_hover;
-    v.code_bg_color = p.inset;
+    v.code.bg_color = p.inset;
     v.hyperlink_color = p.info;
     v.warn_fg_color = p.accent;
     v.error_fg_color = p.bad;
