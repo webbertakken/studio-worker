@@ -40,7 +40,7 @@ fn main() -> Result<()> {
     // `install_default` is a one-shot; we ignore the Err that would
     // come back from a redundant install on a hypothetical second
     // invocation.
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = studio_worker::net::ring_provider().install_default();
 
     // Initialise Sentry.  When no `SENTRY_DSN` is set this is a no-op
     // and `_sentry_guard` is `None`.  Kept in a binding so the guard's

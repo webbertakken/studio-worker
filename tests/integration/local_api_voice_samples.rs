@@ -185,7 +185,7 @@ impl rustls::client::danger::ServerCertVerifier for Pin {
 }
 
 fn provider() -> rustls::crypto::CryptoProvider {
-    rustls::crypto::ring::default_provider()
+    studio_worker::net::ring_provider()
 }
 
 /// `PUT` a take as the grant says: its path under the grant's path, its token, its pinned certificate.
