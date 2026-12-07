@@ -616,7 +616,7 @@ mod tests {
     struct Pin(String);
 
     fn provider() -> rustls::crypto::CryptoProvider {
-        rustls::crypto::ring::default_provider()
+        crate::net::ring_provider()
     }
 
     impl rustls::client::danger::ServerCertVerifier for Pin {

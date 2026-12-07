@@ -19,6 +19,14 @@ pub fn http_client() -> reqwest::blocking::ClientBuilder {
     reqwest::blocking::Client::builder().tls_certs_only(baked_roots().iter().cloned())
 }
 
+/// The *ring* crypto provider, the one place the worker names it.  rustls 0.23.48
+/// deprecated it for lacking post-quantum key exchange; the worker stays on ring so a
+/// source build needs no aws-lc (cmake, NASM) toolchain.
+#[allow(deprecated)]
+pub fn ring_provider() -> rustls::crypto::CryptoProvider {
+    rustls::crypto::ring::default_provider()
+}
+
 fn baked_roots() -> &'static [reqwest::Certificate] {
     static ROOTS: OnceLock<Vec<reqwest::Certificate>> = OnceLock::new();
     ROOTS.get_or_init(|| {
