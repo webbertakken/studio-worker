@@ -2,12 +2,13 @@
 
 Implemented in [`src/engine/torch/`](../../src/engine/torch/) and [`python/`](../../python/).
 The `torch` engine (`ModelEngine::Torch`) runs PyTorch models that need custom CUDA extensions,
-which no native engine can: the image-to-3D models of the `mesh` kind and the image-to-SVG model of the
-`svg` kind.
+which no native engine can: the image-to-3D models of the `mesh` kind, the image-to-SVG model of the
+`svg` kind and the PyTorch-only image model of the `image` kind.
 
 | Model | Pipeline | Environment | Licence |
 | --- | --- | --- | --- |
 | Unlimited-SVG (`baidu/Unlimited-SVG`) | `unlimited_svg` | `unlimited-svg` | MIT |
+| Ideogram 4.6 dev (`ideogram-ai/Ideogram-4.6-dev-fp8`) | `ideogram46` | `ideogram46` | Ideogram 4.6 Non-Commercial; commercial under US$1M revenue; gated |
 | Pixal3D (`TencentARC/Pixal3D`) | `pixal3d` | `trellis` | MIT; the card disallows the EU |
 | TRELLIS.2 (`microsoft/TRELLIS.2-4B`) | `trellis2` | `trellis` | MIT |
 | Hunyuan3D 2.1 (`tencent/Hunyuan3D-2.1`) | `hunyuan3d` | `hunyuan3d` | Tencent's; not in the EU, UK or South Korea; personal use only |
@@ -52,6 +53,39 @@ Decisions and licences: `DECISIONS.md`, "Image to 3D".
   an `<svg` root, uploaded through the multipart `/complete` route.
 - The synthetic engine serves `synthetic-svg`: a square in the picture's average colour.
 
+## The image kind
+
+- An `image` task on the torch engine is words in, and optionally a reference picture, and a picture out:
+  `{ "kind": "image", "prompt", "refImageUrl"?, "width", "height", "seed"?, "ext" }`.
+- Without `refImageUrl` it draws the words; with it, it edits the reference by them (an instruction edit, no mask).
+- It refuses for good, before provisioning: an empty prompt, a `maskUrl`, an `initImageUrl`, a reference that is
+  not a PNG, JPEG or WebP picture, and a size the model cannot make.
+- The model's own `steps` apply; it runs without guidance, so `cfgScale` is unused, as are `negativePrompt`,
+  `samplingMethod` and `denoise`.
+- The picture comes back at the task's `width` x `height`, as `ext` (`png`, `jpg`, else `webp` at quality 95),
+  checked to decode at that size (`TorchError::InvalidImage` otherwise, retried).
+
+### Ideogram 4.6 dev (`ideogram46`)
+
+- Weights: `ideogram-ai/Ideogram-4.6-dev-fp8` at a pinned revision (21 GB: the FP8 transformer and text
+  encoder, the VAE and the magic-prompt LoRA), through upstream's inference package `ideogram-4-6` at a pinned
+  commit.
+- The weights are gated: the worker's operator accepts Ideogram's licence on Hugging Face and keeps a read
+  token at `<models_root>/hf-cache/token` (`HF_HOME`'s token file); without it the job fails, retried, naming
+  both.
+- Each side is floored to 16 pixels to generate (at least 256, at most 4096 x 4096 pixels, 6:1 at most), then
+  resized to the task's size.
+- An edit resizes the reference to the output size first, so upstream's snapback restores the pixels the edit
+  left alone.
+- Every prompt goes through the model's magic prompt first: the LoRA on its own text encoder turns the words
+  into the structured caption the model is trained on (logged as `caption:`), seeded by the job's seed.
+- Upstream builds each part in float32 on the CPU (37 GB for the transformer) and keeps all of them on the GPU.
+  The pipeline builds each part on the meta device and loads it straight from its FP8 checkpoint, and holds one
+  large part on the GPU at a time: the text encoder (magic prompt, then encoding), then the transformer.
+- Hive safety screening, upstream's optional prompt and picture moderation, is not run.
+- Licence: Ideogram 4.6 Non-Commercial; commercial use is allowed while the user's annual revenue is under
+  US$1M, and never as a hosted model service.
+
 ## Model source
 
 ```jsonc
@@ -59,7 +93,7 @@ Decisions and licences: `DECISIONS.md`, "Image to 3D".
   "engine": "torch",
   "files": [],                    // weights are the pipeline's own (below)
   "cliDefaults": {
-    "pipeline": "pixal3d",        // pixal3d | trellis2 | hunyuan3d
+    "pipeline": "pixal3d",        // pixal3d | trellis2 | hunyuan3d | unlimited_svg | ideogram46
     "maxVramGib": 15.0,           // the budget; required
     "steps": 12,                  // flow sampling steps per stage
     "cfgScale": 7.5,              // guidance of the shape stage
@@ -135,6 +169,7 @@ A job provisions what its pipeline lacks, in this order, logging each step (`op=
 | `trellis` | 3.10 | 2.6.0 + cu124 | 12.4.1 | nvdiffrast, CuMesh, FlexGEMM, o-voxel, NATTEN; flash-attn (wheel) | TRELLIS.2, Pixal3D, NAF |
 | `hunyuan3d` | 3.10 | 2.5.1 + cu124 | 12.4.1 | custom_rasterizer, mesh_inpaint_processor | Hunyuan3D-2.1 |
 | `unlimited-svg` | 3.12 | 2.6.0 + cu124 | none | none | none (the model's own code, `trust_remote_code`) |
+| `ideogram46` | 3.12 | 2.14.1 + cu126 | none | none | none (upstream's `ideogram-4-6` package, no-deps, at a pinned commit) |
 
 Unlimited-SVG pins transformers 4.46.3 and tokenizers 0.20.3 (its remote code), which neither 3D environment
 holds; it builds nothing, so its environment has no `CUDA_HOME`.
@@ -181,8 +216,8 @@ environment (numpy 2, transformers 4.57, diffusers 0.37) cannot hold, hence two 
 
 | Event | Fields |
 | --- | --- |
-| `stage` | `name` (`prepare`, `load`, `preprocess`, `generate`, `export`) |
-| `done` | `bytes`, `vramPeakGib`, `seconds`; `triangles` (mesh) or `tokens` (svg) |
+| `stage` | `name` (`prepare`, `load`, `preprocess`, `prompt`, `encode`, `generate`, `export`) |
+| `done` | `bytes`, `vramPeakGib`, `seconds`; `triangles` (mesh), `tokens` (svg) or `pixels` (image) |
 | `failed` | `class` (`out_of_memory`, `bad_input`, `internal`), `message` |
 
 - Exit codes: 0 done, 2 out of memory, 3 bad input, 1 anything else.
@@ -196,11 +231,12 @@ environment (numpy 2, transformers 4.57, diffusers 0.37) cannot hold, hence two 
 | --- | --- | --- |
 | `UnsupportedTask` | no mesh support on this machine | no |
 | `TorchError::Provision` | a provisioning step failed | yes |
-| `TorchError::BadInput` | the picture cannot be read, or the pipeline refuses it | no |
+| `TorchError::BadInput` | the picture cannot be read, an image job asks what the model cannot do, or the pipeline refuses it | no |
 | `TorchError::OutOfMemory` | the run passed its budget | no |
 | `TorchError::Runner` | the runner failed otherwise (exit code, last lines) | yes |
 | `TorchError::Timeout` | `RUN_TIMEOUT` passed | yes |
 | `TorchError::InvalidGlb` | the output is missing or not a GLB | yes |
+| `TorchError::InvalidImage` | the output is not a picture of the size asked | yes |
 
 ## Budgets (measured on an RTX 4090)
 

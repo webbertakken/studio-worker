@@ -9,7 +9,7 @@ pub enum TorchError {
     #[error("the torch engine needs `{field}` in the model's cliDefaults")]
     MissingDefault { field: &'static str },
     /// The model names a pipeline this worker does not have.
-    #[error("unknown torch pipeline `{0}` (this worker has: pixal3d, trellis2, hunyuan3d, unlimited_svg)")]
+    #[error("unknown torch pipeline `{0}` (this worker has: pixal3d, trellis2, hunyuan3d, unlimited_svg, ideogram46)")]
     UnknownPipeline(String),
     /// The model's pipeline makes another kind than the job asks (an svg job on a mesh pipeline).
     #[error("the torch pipeline `{pipeline}` makes {makes} jobs, not {asked}")]
@@ -31,8 +31,9 @@ pub enum TorchError {
         message: String,
         tail: String,
     },
-    /// The picture cannot be used: not a picture, or the pipeline refuses it.
-    #[error("the picture cannot be used: {0}")]
+    /// The job's input cannot be used: not a picture, an empty prompt, a size the model cannot
+    /// make, or the pipeline refuses it.
+    #[error("the job's input cannot be used: {0}")]
     BadInput(String),
     /// The run needed more device memory than its budget.
     #[error("out of device memory within the {budget_gib} GiB budget: {message}")]
@@ -53,6 +54,9 @@ pub enum TorchError {
     /// The runner said it was done, but its output is not a passive SVG drawing.
     #[error("the runner's output is not a passive SVG: {0}")]
     InvalidSvg(String),
+    /// The runner said it was done, but its output is not the picture asked for.
+    #[error("the runner's output is not the picture asked for: {0}")]
+    InvalidImage(String),
 }
 
 fn tail_block(tail: &str) -> String {
@@ -117,6 +121,7 @@ mod tests {
         assert!(!TorchError::provision("uv", "offline").is_permanent());
         assert!(!TorchError::Timeout(Duration::from_secs(60)).is_permanent());
         assert!(!TorchError::InvalidGlb("x".into()).is_permanent());
+        assert!(!TorchError::InvalidImage("x".into()).is_permanent());
         assert!(!TorchError::MissingTool {
             tool: "git",
             remedy: "install git"

@@ -1,7 +1,8 @@
 //! The torch engine: PyTorch models with custom CUDA extensions, one child process per job
 //! (`docs/engines/torch.md`).  It serves the `mesh` kind (a picture in, a GLB out, with Pixal3D,
-//! TRELLIS.2 and Hunyuan3D 2.1) and the `svg` kind (a picture in, a drawing out, with
-//! Unlimited-SVG).
+//! TRELLIS.2 and Hunyuan3D 2.1), the `svg` kind (a picture in, a drawing out, with
+//! Unlimited-SVG) and the `image` kind (words and a reference picture in, a picture out, with
+//! Ideogram 4.6 dev).
 //!
 //! It provisions everything it runs under `models_root` (`uv`, CUDA, an environment per recipe,
 //! the weights), caps each run at the model's device-memory budget and never unloads a model it
@@ -25,7 +26,9 @@ use anyhow::{bail, Context as _, Result};
 pub use error::TorchError;
 
 use super::{Engine, EngineCapabilities, UnsupportedTask};
-use crate::types::{MeshParams, ModelEngine, ModelSource, SvgParams, Task, TaskKind, TaskResult};
+use crate::types::{
+    ImageParams, MeshParams, ModelEngine, ModelSource, SvgParams, Task, TaskKind, TaskResult,
+};
 use layout::Layout;
 use platform::Platform;
 use provision::{CudaSource, Provisioner, UvSource};
@@ -54,7 +57,7 @@ pub const RUN_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 /// names, by pipeline.
 pub const MODEL_SENTINEL: &str = "torch:*";
 /// The kinds the engine serves where it can run.
-const KINDS: [TaskKind; 2] = [TaskKind::Mesh, TaskKind::Svg];
+const KINDS: [TaskKind; 3] = [TaskKind::Mesh, TaskKind::Svg, TaskKind::Image];
 
 /// A model's adapter in `python/pipelines/`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -63,6 +66,7 @@ pub enum Pipeline {
     Trellis2,
     Hunyuan3d,
     UnlimitedSvg,
+    Ideogram46,
 }
 
 impl Pipeline {
@@ -72,6 +76,7 @@ impl Pipeline {
             "trellis2" => Ok(Pipeline::Trellis2),
             "hunyuan3d" => Ok(Pipeline::Hunyuan3d),
             "unlimited_svg" => Ok(Pipeline::UnlimitedSvg),
+            "ideogram46" => Ok(Pipeline::Ideogram46),
             other => Err(TorchError::UnknownPipeline(other.to_string())),
         }
     }
@@ -82,6 +87,7 @@ impl Pipeline {
             Pipeline::Trellis2 => "trellis2",
             Pipeline::Hunyuan3d => "hunyuan3d",
             Pipeline::UnlimitedSvg => "unlimited_svg",
+            Pipeline::Ideogram46 => "ideogram46",
         }
     }
 
@@ -90,6 +96,7 @@ impl Pipeline {
         match self {
             Pipeline::Pixal3d | Pipeline::Trellis2 | Pipeline::Hunyuan3d => TaskKind::Mesh,
             Pipeline::UnlimitedSvg => TaskKind::Svg,
+            Pipeline::Ideogram46 => TaskKind::Image,
         }
     }
 
@@ -99,6 +106,7 @@ impl Pipeline {
             Pipeline::Pixal3d | Pipeline::Trellis2 => &recipe::TRELLIS,
             Pipeline::Hunyuan3d => &recipe::HUNYUAN3D,
             Pipeline::UnlimitedSvg => &recipe::UNLIMITED_SVG,
+            Pipeline::Ideogram46 => &recipe::IDEOGRAM46,
         }
     }
 }
@@ -192,16 +200,14 @@ impl TorchEngine {
         Ok(settings)
     }
 
-    /// Run `settings`' pipeline on the picture at `image_url`: fetch and check the picture,
+    /// Run `settings`' pipeline on `inputs`: fetch and check the job's picture when it has one,
     /// provision, run.  Answers the output's bytes and the runner's report.
-    fn run_picture_job(
+    fn run_job(
         &self,
         model: &str,
         kind: TaskKind,
         settings: &Settings,
-        image_url: &str,
-        seed: u64,
-        temperature: Option<f32>,
+        inputs: JobInputs<'_>,
     ) -> Result<(Vec<u8>, Report)> {
         let Some(capability) = self.platform.capability() else {
             return Err(UnsupportedTask::new("torch", kind).into());
@@ -210,22 +216,19 @@ impl TorchEngine {
             .prefix(&format!("studio-worker-{kind}-"))
             .tempdir()
             .context("creating the job's temporary directory")?;
-        let picture =
-            crate::vision::fetch(image_url).map_err(|e| TorchError::BadInput(format!("{e:#}")))?;
-        let extension = crate::engine::download::sniff_image_extension(&picture)
-            .ok_or_else(|| TorchError::BadInput("not a PNG, JPEG or WebP picture".into()))?;
-        image::load_from_memory(&picture)
-            .map_err(|e| TorchError::BadInput(format!("the picture cannot be decoded: {e}")))?;
-        let image = work.path().join(format!("input.{extension}"));
-        std::fs::write(&image, &picture).context("writing the picture")?;
+        let image = inputs
+            .picture_url
+            .map(|url| write_picture(url, work.path()))
+            .transpose()?;
         tracing::info!(
             target: TRACE_TARGET,
             op = "run",
             kind = kind.as_str(),
             model,
             pipeline = settings.pipeline.name(),
-            seed,
-            temperature,
+            seed = inputs.seed,
+            temperature = inputs.temperature,
+            picture = image.is_some(),
             budget_gib = settings.budget_gib,
             "job started"
         );
@@ -236,22 +239,23 @@ impl TorchEngine {
             cuda: self.cuda.clone(),
         };
         let environment = provisioner.ensure(settings.pipeline.recipe())?;
-        let output = work
-            .path()
-            .join(format!("output.{}", output_extension(kind)));
+        let output = work.path().join(format!("output.{}", inputs.output_ext));
         let request = RunRequest {
             pipeline: settings.pipeline.name().into(),
             image,
+            prompt: inputs.prompt.map(str::to_string),
+            width: inputs.size.map(|(width, _)| width),
+            height: inputs.size.map(|(_, height)| height),
             output: output.clone(),
             work_dir: work.path().to_path_buf(),
-            seed,
+            seed: inputs.seed,
             steps: settings.steps,
             guidance: settings.guidance,
             resolution: settings.resolution,
             low_vram: settings.low_vram,
             decimation_target: settings.decimation_target,
             texture_size: settings.texture_size,
-            temperature,
+            temperature: inputs.temperature,
             budget_gib: settings.budget_gib,
             sources: environment
                 .sources
@@ -269,17 +273,13 @@ impl TorchEngine {
     fn mesh(&self, model: &str, params: MeshParams, source: &ModelSource) -> Result<TaskResult> {
         let started = Instant::now();
         let settings = Self::settings_for(source, TaskKind::Mesh)?;
-        let seed = params
-            .seed
-            .unwrap_or_else(|| u64::from(getrandom::u32().unwrap_or(42)));
+        let seed = params.seed.unwrap_or_else(random_seed);
         let (bytes, report) = self
-            .run_picture_job(
+            .run_job(
                 model,
                 TaskKind::Mesh,
                 &settings,
-                &params.image_url,
-                seed,
-                None,
+                JobInputs::picture(&params.image_url, seed, None, "glb"),
             )
             .and_then(|(bytes, report)| {
                 crate::glb::check(&bytes).map_err(|e| TorchError::InvalidGlb(e.to_string()))?;
@@ -312,13 +312,11 @@ impl TorchEngine {
         }
         // Greedy decoding uses no seed; sampling takes the runner's own.
         let (bytes, report) = self
-            .run_picture_job(
+            .run_job(
                 model,
                 TaskKind::Svg,
                 &settings,
-                &params.image_url,
-                0,
-                Some(temperature),
+                JobInputs::picture(&params.image_url, 0, Some(temperature), "svg"),
             )
             .and_then(|(bytes, report)| {
                 crate::svg::check(&bytes).map_err(|e| TorchError::InvalidSvg(e.to_string()))?;
@@ -338,16 +336,134 @@ impl TorchEngine {
             ext: "svg".into(),
         })
     }
-}
 
-/// The file a kind's pipeline writes.
-fn output_extension(kind: TaskKind) -> &'static str {
-    match kind {
-        TaskKind::Svg => "svg",
-        _ => "glb",
+    /// A picture from words, or an edit of the reference picture (`refImageUrl`) by them, at the
+    /// task's size.  The model's own steps; no guidance, mask or init picture.
+    fn image(&self, model: &str, params: ImageParams, source: &ModelSource) -> Result<TaskResult> {
+        let started = Instant::now();
+        let settings = Self::settings_for(source, TaskKind::Image)?;
+        refuse_unsupported_image_inputs(&params)?;
+        let seed = params.seed.unwrap_or_else(random_seed);
+        let ext = image_extension(&params.ext);
+        let size = (params.width, params.height);
+        let (bytes, report) = self
+            .run_job(
+                model,
+                TaskKind::Image,
+                &settings,
+                JobInputs {
+                    picture_url: params.ref_image_url.as_deref(),
+                    prompt: Some(&params.prompt),
+                    size: Some(size),
+                    seed,
+                    temperature: None,
+                    output_ext: ext,
+                },
+            )
+            .and_then(|(bytes, report)| {
+                check_picture(&bytes, size).map_err(TorchError::InvalidImage)?;
+                Ok((bytes, report))
+            })
+            .inspect_err(|e| failed(model, TaskKind::Image, &settings, started, e))?;
+        finished(
+            model,
+            TaskKind::Image,
+            &settings,
+            started,
+            &report,
+            bytes.len(),
+        );
+        Ok(TaskResult::Image {
+            bytes,
+            ext: ext.into(),
+        })
     }
 }
 
+/// What one job hands its pipeline besides the model's settings.
+struct JobInputs<'a> {
+    /// The job's picture: what a mesh or a drawing is made from, an image job's reference.
+    picture_url: Option<&'a str>,
+    prompt: Option<&'a str>,
+    /// The size of an image job's picture.
+    size: Option<(u32, u32)>,
+    seed: u64,
+    temperature: Option<f32>,
+    /// The extension of the file the pipeline writes.
+    output_ext: &'a str,
+}
+
+impl<'a> JobInputs<'a> {
+    /// A job made from one picture (a mesh, a drawing).
+    fn picture(url: &'a str, seed: u64, temperature: Option<f32>, output_ext: &'a str) -> Self {
+        Self {
+            picture_url: Some(url),
+            prompt: None,
+            size: None,
+            seed,
+            temperature,
+            output_ext,
+        }
+    }
+}
+
+fn random_seed() -> u64 {
+    u64::from(getrandom::u32().unwrap_or(42))
+}
+
+/// Fetch the job's picture (the studio's URL or a `data:` URL), check it is one, and write it into
+/// `dir`.  A picture that cannot be used fails the job for good.
+fn write_picture(url: &str, dir: &Path) -> Result<std::path::PathBuf> {
+    let picture = crate::vision::fetch(url).map_err(|e| TorchError::BadInput(format!("{e:#}")))?;
+    let extension = crate::engine::download::sniff_image_extension(&picture)
+        .ok_or_else(|| TorchError::BadInput("not a PNG, JPEG or WebP picture".into()))?;
+    image::load_from_memory(&picture)
+        .map_err(|e| TorchError::BadInput(format!("the picture cannot be decoded: {e}")))?;
+    let path = dir.join(format!("input.{extension}"));
+    std::fs::write(&path, &picture).context("writing the picture")?;
+    Ok(path)
+}
+
+/// An image job asks only what an instruction model can do: words, and a reference picture to edit.
+fn refuse_unsupported_image_inputs(params: &ImageParams) -> Result<(), TorchError> {
+    if params.prompt.trim().is_empty() {
+        return Err(TorchError::BadInput("the prompt is empty".into()));
+    }
+    if params.mask_url.is_some() {
+        return Err(TorchError::BadInput(
+            "a torch image model edits by its words: it takes no mask".into(),
+        ));
+    }
+    if params.init_image_url.is_some() {
+        return Err(TorchError::BadInput(
+            "a torch image model edits a reference picture (refImageUrl), not an init picture"
+                .into(),
+        ));
+    }
+    Ok(())
+}
+
+/// The picture format an image job writes: PNG, JPEG or WebP (the default).
+fn image_extension(ext: &str) -> &'static str {
+    match ext.trim().to_ascii_lowercase().as_str() {
+        "png" => "png",
+        "jpg" | "jpeg" => "jpg",
+        _ => "webp",
+    }
+}
+
+/// The runner's picture decodes and has the size the task asked.
+fn check_picture(bytes: &[u8], (width, height): (u32, u32)) -> Result<(), String> {
+    let picture = image::load_from_memory(bytes).map_err(|e| e.to_string())?;
+    if (picture.width(), picture.height()) != (width, height) {
+        return Err(format!(
+            "{}x{}, not the {width}x{height} asked",
+            picture.width(),
+            picture.height()
+        ));
+    }
+    Ok(())
+}
 fn failed(model: &str, kind: TaskKind, settings: &Settings, started: Instant, e: &anyhow::Error) {
     let permanent = e
         .downcast_ref::<TorchError>()
@@ -383,6 +499,7 @@ fn finished(
         run_seconds = report.seconds,
         triangles = report.triangles,
         tokens = report.tokens,
+        pixels = report.pixels,
         bytes,
         vram_peak_gib = report.vram_peak_gib,
         "job finished"
@@ -427,6 +544,7 @@ impl Engine for TorchEngine {
         match task {
             Task::Mesh(params) => self.mesh(model, params, source),
             Task::Svg(params) => self.svg(model, params, source),
+            Task::Image(params) => self.image(model, params, source),
             other => Err(UnsupportedTask::new("torch", other.kind()).into()),
         }
     }
@@ -530,6 +648,7 @@ mod tests {
             ("trellis2", "trellis", TaskKind::Mesh),
             ("hunyuan3d", "hunyuan3d", TaskKind::Mesh),
             ("unlimited_svg", "unlimited-svg", TaskKind::Svg),
+            ("ideogram46", "ideogram46", TaskKind::Image),
         ] {
             let pipeline = Pipeline::parse(name).unwrap();
             assert_eq!(pipeline.name(), name);
@@ -599,6 +718,9 @@ mod tests {
         let here = TorchEngine::with_platform(dir.path(), ADA);
         assert!(here.capabilities().supports(TaskKind::Mesh, MODEL_SENTINEL));
         assert!(here.capabilities().supports(TaskKind::Svg, MODEL_SENTINEL));
+        assert!(here
+            .capabilities()
+            .supports(TaskKind::Image, MODEL_SENTINEL));
         assert_eq!(here.model_engines(), vec![ModelEngine::Torch]);
         let elsewhere =
             TorchEngine::with_platform(dir.path(), Platform::Unsupported("no GPU".into()));
@@ -631,6 +753,95 @@ mod tests {
             .unwrap_err()
             .to_string()
             .contains("ModelSource"));
+        let speech = Task::AudioTts(Default::default());
+        let err = engine
+            .dispatch_with_source("x", speech, &source(Some("ideogram46"), Some(13.0)))
+            .unwrap_err();
+        assert!(crate::runtime::is_permanent_failure(&err), "{err}");
+    }
+
+    fn image_task(edit: impl FnOnce(&mut ImageParams)) -> Task {
+        let mut params = ImageParams {
+            prompt: "remove the blue mug".into(),
+            ref_image_url: Some("data:,".into()),
+            width: 1024,
+            height: 768,
+            seed: Some(7),
+            ext: "webp".into(),
+            ..Default::default()
+        };
+        edit(&mut params);
+        Task::Image(params)
+    }
+
+    #[test]
+    fn an_image_job_an_instruction_model_cannot_do_is_refused_for_good_before_provisioning() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = TorchEngine::with_platform(dir.path(), ADA);
+        let ideogram = source(Some("ideogram46"), Some(13.0));
+        for (task, why) in [
+            (
+                image_task(|p| p.prompt = "  ".into()),
+                "the prompt is empty",
+            ),
+            (
+                image_task(|p| p.mask_url = Some("https://studio/mask.png".into())),
+                "takes no mask",
+            ),
+            (
+                image_task(|p| p.init_image_url = Some("https://studio/base.png".into())),
+                "not an init picture",
+            ),
+            (
+                image_task(|p| p.ref_image_url = Some("data:image/png;base64,AAAA".into())),
+                "picture",
+            ),
+        ] {
+            let err = engine
+                .dispatch_with_source("ideogram-4.6-dev", task, &ideogram)
+                .unwrap_err();
+            assert!(crate::runtime::is_permanent_failure(&err), "{err:#}");
+            assert!(err.to_string().contains(why), "{err:#}");
+        }
+        let image_on_a_mesh_model = engine
+            .dispatch_with_source(
+                "pixal3d",
+                image_task(|_| {}),
+                &source(Some("pixal3d"), Some(16.0)),
+            )
+            .unwrap_err();
+        assert_eq!(
+            image_on_a_mesh_model.to_string(),
+            "the torch pipeline `pixal3d` makes mesh jobs, not image"
+        );
+        assert!(
+            !dir.path().join("torch").exists(),
+            "nothing was provisioned"
+        );
+    }
+
+    #[test]
+    fn an_image_job_writes_png_jpeg_or_webp() {
+        assert_eq!(image_extension("PNG"), "png");
+        assert_eq!(image_extension("jpeg"), "jpg");
+        assert_eq!(image_extension("jpg"), "jpg");
+        assert_eq!(image_extension("webp"), "webp");
+        assert_eq!(image_extension("bmp"), "webp");
+    }
+
+    #[test]
+    fn the_picture_must_decode_at_the_size_asked() {
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::RgbImage::new(32, 24)
+            .write_to(&mut png, image::ImageFormat::Png)
+            .unwrap();
+        let png = png.into_inner();
+        assert_eq!(check_picture(&png, (32, 24)), Ok(()));
+        assert_eq!(
+            check_picture(&png, (64, 48)),
+            Err("32x24, not the 64x48 asked".into())
+        );
+        assert!(check_picture(b"not a picture", (32, 24)).is_err());
     }
 
     #[test]
