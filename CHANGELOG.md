@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.4.46](https://github.com/webbertakken/studio-worker/compare/studio-worker-v0.4.45...studio-worker-v0.4.46) (2026-12-12)
+
+
+### Features
+
+* follow the studio's announced URL ([#319](https://github.com/webbertakken/studio-worker/issues/319)) ([aba0bac](https://github.com/webbertakken/studio-worker/commit/aba0bac7969f19a7321a5fb6ad9539375dc65dc1))
+* **torch:** Ideogram 4.6 dev for image jobs ([#317](https://github.com/webbertakken/studio-worker/issues/317)) ([9742ac4](https://github.com/webbertakken/studio-worker/commit/9742ac4c33d7d33236fc34b5eeb847a20e5f71b6))
+
+
+### Bug Fixes
+
+* **deps:** serde 1.0.230, 1.0.229 is yanked ([#320](https://github.com/webbertakken/studio-worker/issues/320)) ([369af06](https://github.com/webbertakken/studio-worker/commit/369af063cbd451a80ce776b8ee1a72d06f2e96be))
+
 ## [0.4.45](https://github.com/webbertakken/studio-worker/compare/studio-worker-v0.4.44...studio-worker-v0.4.45) (2026-12-06)
 
 
