@@ -369,6 +369,46 @@ pub const UNLIMITED_SVG: Recipe = Recipe {
     ],
 };
 
+/// Ideogram 4.6 dev: upstream's inference package at a pinned revision, which needs torch 2.11 or
+/// newer and transformers 5.7 to 5.39; Python 3.12.  The cu126 wheels run on every driver of the
+/// CUDA 12 line and later.  Builds nothing, so no toolkit.  The package goes in without its
+/// dependencies, which are pinned here.
+pub const IDEOGRAM46: Recipe = Recipe {
+    name: "ideogram46",
+    python: "3.12.15",
+    cuda: None,
+    torch: &["torch==2.14.1", "torchvision==0.29.1"],
+    torch_index: "https://download.pytorch.org/whl/cu126",
+    packages: &[
+        "transformers==5.27.0",
+        "safetensors==0.8.0",
+        "accelerate==1.16.0",
+        "einops==0.8.2",
+        "sentencepiece==0.2.3",
+        "pillow==13.0.0",
+        "huggingface-hub==2.7.0",
+        "requests==2.34.2",
+        "bitsandbytes==0.50.2",
+        "peft==0.22.0",
+        "numpy==2.5.5",
+        "opencv-python-headless==5.1.0.95",
+    ],
+    no_deps: &[
+        "ideogram-4-6 @ git+https://github.com/ideogram-oss/ideogram4.6.git@8d4685de27e2ba222dee8c757842c923f4cbb67d",
+    ],
+    sources: &[],
+    builds: &[],
+    imports: &[
+        "torch",
+        "ideogram4",
+        "transformers",
+        "accelerate",
+        "peft",
+        "cv2",
+        "PIL",
+    ],
+};
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -410,7 +450,7 @@ mod tests {
 
     #[test]
     fn every_pin_is_exact() {
-        for recipe in [TRELLIS, HUNYUAN3D, UNLIMITED_SVG] {
+        for recipe in [TRELLIS, HUNYUAN3D, UNLIMITED_SVG, IDEOGRAM46] {
             for requirement in recipe.torch.iter().chain(recipe.packages) {
                 assert!(
                     requirement.contains("=="),
@@ -431,7 +471,7 @@ mod tests {
 
     #[test]
     fn every_build_names_a_source_of_its_recipe() {
-        for recipe in [TRELLIS, HUNYUAN3D, UNLIMITED_SVG] {
+        for recipe in [TRELLIS, HUNYUAN3D, UNLIMITED_SVG, IDEOGRAM46] {
             for build in recipe.builds {
                 let source = match build.how {
                     BuildHow::Source { source, .. } | BuildHow::Script { source, .. } => source,

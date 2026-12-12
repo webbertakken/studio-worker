@@ -13,7 +13,7 @@ use super::stream::{self, Ended, Pipe};
 use super::TRACE_TARGET;
 
 /// The runner's Python files, embedded so a worker carries the version it was built with.
-pub const FILES: [(&str, &str); 8] = [
+pub const FILES: [(&str, &str); 10] = [
     ("runner.py", include_str!("../../../python/runner.py")),
     (
         "pipelines/__init__.py",
@@ -43,6 +43,14 @@ pub const FILES: [(&str, &str); 8] = [
         "pipelines/unlimited_svg.py",
         include_str!("../../../python/pipelines/unlimited_svg.py"),
     ),
+    (
+        "pipelines/image_sizes.py",
+        include_str!("../../../python/pipelines/image_sizes.py"),
+    ),
+    (
+        "pipelines/ideogram46.py",
+        include_str!("../../../python/pipelines/ideogram46.py"),
+    ),
 ];
 
 /// Exit codes the runner ends with besides 0.
@@ -54,7 +62,13 @@ const EXIT_BAD_INPUT: i32 = 3;
 #[serde(rename_all = "camelCase")]
 pub struct RunRequest {
     pub pipeline: String,
-    pub image: PathBuf,
+    /// The job's picture: what a mesh or a drawing is made from, an image job's reference.
+    pub image: Option<PathBuf>,
+    /// What an image job draws, or how it edits its reference.
+    pub prompt: Option<String>,
+    /// The size of an image job's picture.
+    pub width: Option<u32>,
+    pub height: Option<u32>,
     pub output: PathBuf,
     pub work_dir: PathBuf,
     pub seed: u64,
@@ -93,12 +107,14 @@ pub enum Event {
     Stage {
         name: String,
     },
-    /// `triangles` from a mesh pipeline, `tokens` from a drawing one.
+    /// `triangles` from a mesh pipeline, `tokens` from a drawing one, `pixels` from an image one.
     Done {
         #[serde(default)]
         triangles: Option<u64>,
         #[serde(default)]
         tokens: Option<u64>,
+        #[serde(default)]
+        pixels: Option<u64>,
         bytes: u64,
         vram_peak_gib: f32,
         seconds: f32,
@@ -114,6 +130,7 @@ pub enum Event {
 pub struct Report {
     pub triangles: Option<u64>,
     pub tokens: Option<u64>,
+    pub pixels: Option<u64>,
     pub bytes: u64,
     pub vram_peak_gib: f32,
     pub seconds: f32,
@@ -264,6 +281,7 @@ pub fn run(
                 Ok(Event::Done {
                     triangles,
                     tokens,
+                    pixels,
                     bytes,
                     vram_peak_gib,
                     seconds,
@@ -272,6 +290,7 @@ pub fn run(
                 done = Some(Report {
                     triangles,
                     tokens,
+                    pixels,
                     bytes,
                     vram_peak_gib,
                     seconds,
@@ -305,6 +324,7 @@ mod tests {
         Report {
             triangles: Some(40_000),
             tokens: None,
+            pixels: None,
             bytes: 4_000_000,
             vram_peak_gib: 12.5,
             seconds: 90.0,
@@ -327,6 +347,7 @@ mod tests {
             Event::Done {
                 triangles: Some(40_000),
                 tokens: None,
+                pixels: None,
                 bytes: 4_000_000,
                 vram_peak_gib: 12.5,
                 seconds: 90.0
@@ -340,9 +361,24 @@ mod tests {
             Event::Done {
                 triangles: None,
                 tokens: Some(5270),
+                pixels: None,
                 bytes: 12_117,
                 vram_peak_gib: 12.58,
                 seconds: 45.2
+            }
+        );
+        assert_eq!(
+            serde_json::from_str::<Event>(
+                r#"{"event":"done","pixels":786432,"bytes":402113,"vramPeakGib":11.9,"seconds":71.5}"#
+            )
+            .unwrap(),
+            Event::Done {
+                triangles: None,
+                tokens: None,
+                pixels: Some(786_432),
+                bytes: 402_113,
+                vram_peak_gib: 11.9,
+                seconds: 71.5
             }
         );
         assert_eq!(
@@ -471,7 +507,10 @@ mod tests {
         std::fs::create_dir_all(&work).unwrap();
         let request = RunRequest {
             pipeline: "fake".into(),
-            image: work.join("input.png"),
+            image: Some(work.join("input.png")),
+            prompt: None,
+            width: None,
+            height: None,
             output: work.join("model.glb"),
             work_dir: work.clone(),
             seed: 1,
@@ -503,7 +542,7 @@ echo '{"event":"done","triangles":40000,"bytes":3000000,"vramPeakGib":12.5,"seco
         )
         .unwrap();
         assert_eq!(done.triangles, Some(40_000));
-        assert_eq!(done.tokens, None);
+        assert_eq!((done.tokens, done.pixels), (None, None));
         assert_eq!(done.seconds, 95.5);
         let bad = fake_run(
             r#"echo '{"event":"failed","class":"bad_input","message":"the picture is 10x10"}'
@@ -544,7 +583,10 @@ echo '{"event":"stage","name":"export"}'"#,
     fn a_request_is_camel_case_json() {
         let request = RunRequest {
             pipeline: "pixal3d".into(),
-            image: "/w/input.png".into(),
+            image: Some("/w/input.png".into()),
+            prompt: Some("a red kite".into()),
+            width: Some(1024),
+            height: Some(768),
             output: "/w/model.glb".into(),
             work_dir: "/w".into(),
             seed: 42,
@@ -565,5 +607,11 @@ echo '{"event":"stage","name":"export"}'"#,
         assert_eq!(json["sources"]["Pixal3D"], "/s/p");
         assert_eq!(json["pipelinesDir"], "/m/torch/models");
         assert_eq!(json["temperature"].as_f64().map(|t| t as f32), Some(0.6));
+        assert_eq!(json["image"], "/w/input.png");
+        assert_eq!(json["prompt"], "a red kite");
+        assert_eq!(
+            (json["width"].as_u64(), json["height"].as_u64()),
+            (Some(1024), Some(768))
+        );
     }
 }

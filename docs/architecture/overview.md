@@ -209,7 +209,7 @@ src/
 │   ├── candle_image.rs (feature `image-candle`) candle-transformers SD pipeline.
 │   ├── video.rs      (feature `video`) animated-GIF video stand-in (no ffmpeg).
 │   ├── tts.rs        (feature `tts`) pure-Rust formant-synth TTS stand-in.
-│   └── torch/        PyTorch models in a child process per job (mesh: image to 3D, svg);
+│   └── torch/        PyTorch models in a child process per job (mesh: image to 3D, svg, image);
 │                     provisions uv, CUDA, environments and weights under models_root.
 │
 ├── ws/               Replaces the four old polling loops with one WS session.
@@ -474,8 +474,8 @@ Built-in:
   switched on.  Deep dive in
   [`docs/engines/sa3.md`](../engines/sa3.md).
 - **`torch`** — PyTorch models with custom CUDA extensions, one child process per job:
-  image to 3D (`mesh`) with Pixal3D, TRELLIS.2 and Hunyuan3D 2.1, and image to SVG (`svg`) with
-  Unlimited-SVG.  Advertised on Linux x86_64
+  image to 3D (`mesh`) with Pixal3D, TRELLIS.2 and Hunyuan3D 2.1, image to SVG (`svg`) with
+  Unlimited-SVG, and pictures (`image`) with Ideogram 4.6 dev.  Advertised on Linux x86_64
   with an NVIDIA GPU of compute capability 8.0 or more.  Deep dive in
   [`docs/engines/torch.md`](../engines/torch.md).
 

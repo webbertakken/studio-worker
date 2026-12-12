@@ -32,7 +32,7 @@ worker HTTP routes (`heartbeat`, `claim`, `complete-json`, `fail`,
 
 | Kind        | Wire `kind`   | Synthetic engine (default)                   | Real engine (planned)     |
 | ----------- | ------------- | -------------------------------------------- | ------------------------- |
-| Image       | `image`       | real WEBP / PNG via the `image` crate        | `image-candle` / `sd-cpp` |
+| Image       | `image`       | real WEBP / PNG via the `image` crate        | `image-candle` / `sd-cpp` / `torch` (Ideogram 4.6 dev) |
 | LLM         | `llm`         | OpenAI-shape JSON (`chat.completion`)        | `llama` (llama.cpp)       |
 | Audio STT   | `audio_stt`   | Whisper-shape JSON                           | `whisper` (whisper.cpp)   |
 | Audio TTS   | `audio_tts`   | real WAV (sine wave keyed by hash(text))     | `tts-piper`               |
