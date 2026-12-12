@@ -363,15 +363,35 @@ fn outbound_welcome_round_trips() {
             ref worker_id,
             ref server_time,
             ref contribution,
+            ref canonical_url,
         } => {
             assert_eq!(worker_id, "w-1");
             assert_eq!(server_time, "2026-05-25T12:00:00Z");
             assert_eq!(*contribution, None, "an older studio sends none");
+            assert_eq!(*canonical_url, None, "an older studio announces nothing");
         }
         ref other => panic!("expected Welcome, got {other:?}"),
     }
     let back = serde_json::to_value(&parsed).unwrap();
     assert_eq!(back, json);
+}
+
+#[test]
+fn outbound_welcome_reads_the_announced_studio() {
+    let json = json!({
+        "type": "welcome",
+        "workerId": "w-1",
+        "serverTime": "2026-12-12T12:00:00Z",
+        "canonicalUrl": "https://studio.takken.io",
+    });
+    let parsed: WorkerOutbound = serde_json::from_value(json.clone()).unwrap();
+    match parsed {
+        WorkerOutbound::Welcome {
+            ref canonical_url, ..
+        } => assert_eq!(canonical_url.as_deref(), Some("https://studio.takken.io")),
+        ref other => panic!("expected Welcome, got {other:?}"),
+    }
+    assert_eq!(serde_json::to_value(&parsed).unwrap(), json);
 }
 
 #[test]

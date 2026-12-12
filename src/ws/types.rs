@@ -143,6 +143,10 @@ pub enum WorkerOutbound {
         /// when it could not read it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         contribution: Option<crate::job_tally::StudioContribution>,
+        /// Where the studio wants workers to connect; absent from an older studio
+        /// (docs/runtime/relocation.md).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        canonical_url: Option<String>,
     },
     Offer {
         // Boxed to keep the WorkerOutbound enum compact — JobOfferClaim

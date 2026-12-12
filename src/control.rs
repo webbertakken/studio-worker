@@ -167,6 +167,10 @@ impl DaemonControl {
         let current = self.cfg.lock().clone();
         let mut next = current.clone();
         edit.apply_to(&mut next);
+        // A studio URL the person chose ends any automatic move (docs/runtime/relocation.md).
+        if !crate::relocation::same_studio(&next.api_base_url, &current.api_base_url) {
+            next.relocated_from = None;
+        }
         if let Err(e) = crate::config::save(&next, &self.config_path) {
             tracing::warn!(
                 target: TRACE_TARGET,
@@ -324,6 +328,27 @@ mod tests {
         assert_eq!(saved.vram_threshold_gb, 6.0);
         assert_eq!(saved.auth_token.as_deref(), Some("secret-token"));
         assert!(logs.contains("changed=vram_threshold_gb"), "{logs}");
+    }
+
+    #[test]
+    fn a_studio_url_the_person_sets_ends_an_unconfirmed_move() {
+        let dir = tempfile::tempdir().unwrap();
+        let control = control_in(dir.path());
+        crate::relocation::move_to(&mut control.cfg.lock(), "https://studio.takken.io");
+        let mut edit = control.editable_config();
+        edit.vram_threshold_gb = 6.0;
+        control.update_config(edit).unwrap();
+        assert!(
+            control.cfg.lock().relocated_from.is_some(),
+            "another edit keeps the move"
+        );
+
+        let mut edit = control.editable_config();
+        edit.api_base_url = "https://studio.example/".into();
+        control.update_config(edit).unwrap();
+        let (saved, _) = crate::config::load(Some(&control.config_path.to_string_lossy())).unwrap();
+        assert_eq!(saved.api_base_url, "https://studio.example/");
+        assert_eq!(saved.relocated_from, None);
     }
 
     #[test]

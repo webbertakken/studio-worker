@@ -205,6 +205,9 @@ pub struct WorkerObservers {
     /// Where the catalog persists (`None` = don't persist, e.g. an
     /// unreadable file).
     pub catalog_path: Arc<Mutex<Option<std::path::PathBuf>>>,
+    /// Where the config persists, so the WS session can save a studio move
+    /// (docs/runtime/relocation.md); `None` keeps a move in memory only.
+    pub config_path: Arc<Mutex<Option<std::path::PathBuf>>>,
     /// Bounded ring of every log entry the worker has emitted, kept
     /// for the UI's Logs page.  Separate from the WS ship queue
     /// (which is drained every second) so the display doesn't blank
@@ -615,6 +618,7 @@ pub async fn run(config_path: Option<&str>) -> Result<()> {
     let busy = Arc::new(AtomicBool::new(false));
     let logs: Arc<Mutex<Vec<LogEntry>>> = Arc::new(Mutex::new(Vec::new()));
     let observers = WorkerObservers::with_global_worker_log();
+    *observers.config_path.lock() = Some(control.config_path.clone());
     observers
         .job_tally
         .replace(crate::job_tally::JobTally::load_for_serving(

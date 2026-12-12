@@ -44,6 +44,7 @@ mod telemetry;
 mod torch_provision;
 mod vision_fetch;
 mod ws_client_contract;
+mod ws_relocation;
 mod ws_session_full_loop;
 mod ws_session_vision;
 mod ws_wire;

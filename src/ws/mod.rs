@@ -5,5 +5,6 @@
 //! `tokio-tungstenite` connection and exposes a session API to the
 //! runtime.
 pub mod client;
+mod relocate;
 pub mod session;
 pub mod types;

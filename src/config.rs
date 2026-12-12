@@ -50,6 +50,10 @@ pub struct Config {
     /// surfaced in the UI and redacted from log events.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auth_token: Option<String>,
+    /// The studio URL this worker moved away from, kept until its first welcome at the new
+    /// `api_base_url` (docs/runtime/relocation.md).  Internal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relocated_from: Option<String>,
     /// VRAM threshold the worker reports as its max claim size, in GB.
     pub vram_threshold_gb: f32,
     /// The memory ceiling, in GB: the most memory the worker's processes may hold together
@@ -201,6 +205,7 @@ impl Default for Config {
             api_base_url: "https://studio.minis.gg/".into(),
             worker_id: None,
             auth_token: None,
+            relocated_from: None,
             vram_threshold_gb: 12.0,
             memory_max_gb: default_memory_max_gb(),
             auto_start: default_auto_start(),

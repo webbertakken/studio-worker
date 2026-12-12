@@ -52,6 +52,7 @@ pub mod multipart;
 pub mod net;
 pub mod presence;
 pub mod process;
+pub mod relocation;
 pub mod residency;
 pub mod runtime;
 pub mod secrets;
