@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.47](https://github.com/webbertakken/studio-worker/compare/studio-worker-v0.4.46...studio-worker-v0.4.47) (2026-12-12)
+
+
+### Features
+
+* send the worker token on studio downloads ([#321](https://github.com/webbertakken/studio-worker/issues/321)) ([9003b1a](https://github.com/webbertakken/studio-worker/commit/9003b1afb9f54fc976fc000332d0c5c85184f5ac))
+
 ## [0.4.46](https://github.com/webbertakken/studio-worker/compare/studio-worker-v0.4.45...studio-worker-v0.4.46) (2026-12-12)
 
 
