@@ -19,6 +19,16 @@ use tracing::{debug, warn};
 /// Base path under which the worker endpoints are mounted.
 const API_PREFIX: &str = "/graphics/api";
 
+/// How long a relocation probe may take before the worker stays where it is.
+const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// The probe's answer: the worker id the studio holds for this token.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ProbeAnswer {
+    worker_id: String,
+}
+
 /// Tracing target used for every event emitted by the HTTP client.
 /// Keeping it stable lets operators filter with
 /// `RUST_LOG=studio_worker::http=debug` without touching the rest of
@@ -126,6 +136,28 @@ impl ApiClient {
             body,
         }
         .into())
+    }
+
+    /// Ask a studio whether it knows this worker (docs/runtime/relocation.md): `Ok(true)` only for
+    /// a 200 naming this worker's id, `Ok(false)` when the studio refuses it (4xx), an error when
+    /// it could not answer (network, 5xx), so a worker moves only to a studio that holds its token.
+    pub fn probe(&self, worker_id: &str, auth_token: &str) -> Result<bool> {
+        let url = self.url(&format!("/workers/{worker_id}/probe"));
+        let started = Instant::now();
+        let response = self
+            .client
+            .get(&url)
+            .bearer_auth(auth_token)
+            .timeout(PROBE_TIMEOUT)
+            .send()?;
+        let status = response.status().as_u16();
+        if (400..500).contains(&status) {
+            debug!(target: TRACE_TARGET, op = "probe", endpoint = %url, status, "refused");
+            return Ok(false);
+        }
+        let response = self.check("probe", &url, started, response)?;
+        let answer: ProbeAnswer = response.json()?;
+        Ok(answer.worker_id == worker_id)
     }
 
     // -----------------------------------------------------------------------

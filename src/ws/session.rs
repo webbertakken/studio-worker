@@ -171,6 +171,7 @@ pub async fn spawn_ws_session(
 
     let mut attempt: u32 = 0;
     let mut waiting_for_creds_logged = false;
+    let cooldown = Mutex::new(crate::relocation::Cooldown::default());
     loop {
         if stop.load(Ordering::SeqCst) {
             return Ok(StudioExit::Stopped);
@@ -200,11 +201,27 @@ pub async fn spawn_ws_session(
 
         set_session_state(&observers, SessionState::Connecting);
         let welcomed = AtomicBool::new(false);
-        match run_one_session(
-            &cfg, &stop, &logs, &busy, &paused, &observers, schedule, &welcomed,
+        let outcome = run_one_session(
+            &cfg, &stop, &logs, &busy, &paused, &observers, schedule, &welcomed, &cooldown,
         )
-        .await
-        {
+        .await;
+        // A move the new studio never welcomed goes back before any outcome is read, so its
+        // refusal can neither end the daemon nor clear the credentials (docs/runtime/relocation.md).
+        let failed_before_welcome =
+            !welcomed.load(Ordering::SeqCst) && !matches!(outcome, Ok(SessionOutcome::Stopped));
+        let relocation_logs = super::relocate::Logs {
+            logs: &logs,
+            observers: &observers,
+        };
+        if super::relocate::fall_back_if_unwelcomed(
+            &cfg,
+            &relocation_logs,
+            &cooldown,
+            failed_before_welcome,
+        ) {
+            continue;
+        }
+        match outcome {
             Ok(SessionOutcome::Stopped) => {
                 set_session_state(&observers, SessionState::Stopped);
                 return Ok(StudioExit::Stopped);
@@ -308,7 +325,8 @@ pub async fn spawn_ws_session(
 /// heartbeat / log-shipper pumps from racing the studio's async auth
 /// flow.
 enum WelcomeOutcome {
-    Welcomed,
+    /// Welcomed, with the URL the studio announced, if any.
+    Welcomed(Option<String>),
     AuthFailed(String),
     RegistrationRevoked(String),
     Fatal(String),
@@ -332,6 +350,7 @@ async fn wait_for_welcome(
                 worker_id: wid,
                 server_time,
                 contribution,
+                canonical_url,
             }) => {
                 adopt_contribution(observers, contribution.as_ref());
                 push_log_with_observers(
@@ -342,7 +361,7 @@ async fn wait_for_welcome(
                     &welcome_breadcrumb(&wid, &server_time),
                     None,
                 );
-                return WelcomeOutcome::Welcomed;
+                return WelcomeOutcome::Welcomed(canonical_url);
             }
             SessionEvent::Frame(WorkerOutbound::Error { code, message }) => {
                 push_log_with_observers(
@@ -419,6 +438,7 @@ async fn run_one_session(
     observers: &WorkerObservers,
     schedule: SessionSchedule,
     welcomed: &AtomicBool,
+    cooldown: &Mutex<crate::relocation::Cooldown>,
 ) -> Result<SessionOutcome> {
     let (api_base_url, worker_id, auth_token) = {
         let guard = cfg.lock();
@@ -517,9 +537,23 @@ async fn run_one_session(
     // session.
     let mut event_rx = event_rx;
     match wait_for_welcome(&mut event_rx, logs, observers).await {
-        WelcomeOutcome::Welcomed => {
+        WelcomeOutcome::Welcomed(canonical_url) => {
             welcomed.store(true, Ordering::SeqCst);
             set_session_state(observers, SessionState::Connected);
+            let relocation_logs = super::relocate::Logs { logs, observers };
+            if super::relocate::after_welcome(
+                cfg,
+                &relocation_logs,
+                busy,
+                cooldown,
+                canonical_url.as_deref(),
+            )
+            .await
+            {
+                let _ = sender.close(1000, "moving to the announced studio").await;
+                let _ = reader.await;
+                return Ok(SessionOutcome::Disconnected);
+            }
         }
         WelcomeOutcome::AuthFailed(reason) => {
             let _ = sender.close(1000, "auth failed").await;
@@ -648,6 +682,7 @@ async fn run_dispatch_loop(
                     worker_id: wid,
                     server_time,
                     contribution,
+                    ..
                 } => {
                     adopt_contribution(&ctx.observers, contribution.as_ref());
                     push_log_with_observers(
