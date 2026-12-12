@@ -103,7 +103,8 @@ pub fn decode_rgb(bytes: &[u8]) -> Result<RgbImage> {
 }
 
 /// The bytes of one picture: an inline `data:image/...;base64,` URL, or an `https` (loopback
-/// `http`) URL fetched with no credentials, at most [`MAX_IMAGE_BYTES`].
+/// `http`) URL, with the worker token only when it is the worker's own studio's, at most
+/// [`MAX_IMAGE_BYTES`].
 pub fn fetch(url: &str) -> Result<Vec<u8>> {
     if url.starts_with("data:") {
         let bytes = crate::engine::download::decode_image_data_url(url)?;
@@ -121,8 +122,7 @@ pub fn fetch(url: &str) -> Result<Vec<u8>> {
         .user_agent(concat!("studio-worker/", env!("CARGO_PKG_VERSION")))
         .build()
         .context("building the input image client")?;
-    let response = client
-        .get(url)
+    let response = crate::net::with_studio_token(client.get(url), url)
         .send()
         .with_context(|| format!("fetching input image {url}"))?;
     let status = response.status();

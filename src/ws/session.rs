@@ -454,6 +454,11 @@ async fn run_one_session(
         ));
     }
 
+    // Downloads from this studio (job inputs, its model files) carry the worker token.
+    crate::net::set_studio_credential(crate::net::StudioCredential::new(
+        &api_base_url,
+        &auth_token,
+    ));
     push_log_with_observers(
         logs,
         Some(observers),

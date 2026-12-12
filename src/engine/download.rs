@@ -648,7 +648,7 @@ pub fn download_file_verified_within(
         "starting"
     );
     let started = Instant::now();
-    let mut request = client.get(url);
+    let mut request = crate::net::with_studio_token(client.get(url), url);
     if resume_from > 0 {
         request = request.header("range", format!("bytes={resume_from}-"));
     }

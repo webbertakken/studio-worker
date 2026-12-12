@@ -152,7 +152,7 @@ src/
 ├── types.rs          Wire types shared with the studio: WorkerCapabilities, Task*,
 │                     TaskResult, JobClaim, LogEntry, AutoRegisterRequest, RegisterStatus.
 ├── sys.rs            hostname/username/VRAM probe.
-├── net.rs            Transport-level guards for every download.
+├── net.rs            Transport-level guards for every download; the worker token on its own studio's.
 ├── secrets.rs        Entropy for locally-minted credentials (local API token).
 ├── catalog.rs        Local model catalogue (models.json); studio models mirror into it.
 ├── local.rs          Local jobs without the studio: transient dispatch + chat on a lane.
@@ -650,6 +650,10 @@ Every load + save emits a structured `tracing` event on the
 `journalctl`.  `auth_token` and `registration_secret` are
 **deliberately omitted** from these events so logs ship off-box
 without leaking credentials.
+
+A download from the worker's own studio (a job's input picture or audio, a model file it
+hosts) carries `auth_token` as a bearer; the same origin only, never a model host or
+GitHub (`net::StudioCredential`, set as each session connects).
 
 Coverage regression contract in
 [`tests/integration/config_tracing.rs`](../../tests/integration/config_tracing.rs).

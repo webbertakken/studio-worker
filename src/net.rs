@@ -61,9 +61,90 @@ pub fn validate_download_url(raw: &str, what: &str) -> Result<()> {
     bail!("{what} URL must use https (loopback http is allowed for tests/mirrors): {raw}");
 }
 
+/// The studio this worker belongs to and its worker token: a download from that studio's origin
+/// carries the token, so the studio can serve its files to its own workers only.  Never sent to
+/// any other origin (model hosts, GitHub, an app's files).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StudioCredential {
+    origin: url::Origin,
+    token: String,
+}
+
+impl StudioCredential {
+    /// The credential for the studio at `base_url`, or `None` for an unparsable URL or no token.
+    pub fn new(base_url: &str, token: &str) -> Option<Self> {
+        let origin = url::Url::parse(base_url).ok()?.origin();
+        (origin.is_tuple() && !token.is_empty()).then(|| Self {
+            origin,
+            token: token.to_owned(),
+        })
+    }
+
+    /// The token to send to `url`: only when it is on the studio's own origin.
+    pub fn bearer_for(&self, url: &str) -> Option<&str> {
+        let target = url::Url::parse(url).ok()?.origin();
+        (target == self.origin).then_some(self.token.as_str())
+    }
+}
+
+fn studio_credential() -> &'static parking_lot::RwLock<Option<StudioCredential>> {
+    static CREDENTIAL: OnceLock<parking_lot::RwLock<Option<StudioCredential>>> = OnceLock::new();
+    CREDENTIAL.get_or_init(|| parking_lot::RwLock::new(None))
+}
+
+/// Remember the studio this worker connects to, as each session starts (a relocation moves it).
+pub fn set_studio_credential(credential: Option<StudioCredential>) {
+    *studio_credential().write() = credential;
+}
+
+/// The request, with the worker token when `url` is on the worker's own studio.
+pub fn with_studio_token(
+    request: reqwest::blocking::RequestBuilder,
+    url: &str,
+) -> reqwest::blocking::RequestBuilder {
+    match studio_credential()
+        .read()
+        .as_ref()
+        .and_then(|c| c.bearer_for(url))
+    {
+        Some(token) => request.bearer_auth(token),
+        None => request,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_studio_token_goes_to_the_studio_origin_only() {
+        let credential =
+            StudioCredential::new("https://studio.takken.io/graphics/api", "tok").unwrap();
+        assert_eq!(
+            credential.bearer_for(
+                "https://studio.takken.io/api/v1/generation/assets/a/image/b/latest.png"
+            ),
+            Some("tok")
+        );
+        assert_eq!(
+            credential.bearer_for("https://studio.minis.gg/graphics/api/x"),
+            None
+        );
+        assert_eq!(credential.bearer_for("https://huggingface.co/m.gguf"), None);
+        assert_eq!(credential.bearer_for("http://studio.takken.io/x"), None);
+        assert_eq!(
+            credential.bearer_for("https://studio.takken.io:8443/x"),
+            None
+        );
+        assert_eq!(credential.bearer_for("not a url"), None);
+    }
+
+    #[test]
+    fn a_credential_needs_a_url_and_a_token() {
+        assert!(StudioCredential::new("https://studio.takken.io", "").is_none());
+        assert!(StudioCredential::new("not a url", "tok").is_none());
+        assert!(StudioCredential::new("data:text/plain,x", "tok").is_none());
+    }
 
     #[test]
     fn every_baked_root_is_trusted() {

@@ -142,7 +142,9 @@ pub fn fetch_and_decode_audio(url: &str) -> Result<Vec<f32>> {
             .timeout(Duration::from_secs(120))
             .user_agent(concat!("studio-worker/", env!("CARGO_PKG_VERSION")))
             .build()?;
-        let response = client.get(url).send()?.error_for_status()?;
+        let response = crate::net::with_studio_token(client.get(url), url)
+            .send()?
+            .error_for_status()?;
         response.bytes()?.to_vec()
     };
     decode_wav_to_mono_16khz(&bytes)
