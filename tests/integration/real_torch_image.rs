@@ -37,7 +37,7 @@ fn source() -> ModelSource {
                 std::env::var("IMAGE_BUDGET_GIB")
                     .ok()
                     .and_then(|v| v.parse().ok())
-                    .unwrap_or(14.0),
+                    .unwrap_or(12.5),
             ),
             ..Default::default()
         },

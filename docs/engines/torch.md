@@ -245,6 +245,7 @@ environment (numpy 2, transformers 4.57, diffusers 0.37) cannot hold, hence two 
 | `pixal3d` | 15 GiB (estimate 15.5) | `lowVram`, 1024 cascade | 107 to 232 s a run; 14.2 GiB peak on every test picture; 2.0 to 2.4 MB |
 | `trellis2` | 8 GiB (estimate 9) | `lowVram`, 512 | 100 to 154 s a run; 2.6 to 4.0 GiB peak; 2.0 to 2.3 MB |
 | `hunyuan3d` | 14.5 GiB (estimate 15) | no offload, 6 views of 512 px | 74 to 186 s a run; 13.0 GiB peak; 3.8 to 4.2 MB |
+| `ideogram46` | 12.5 GiB (estimate 13) | FP8, magic prompt on, 12 steps | 1024x768: 67 s an edit (warm disk), 366 s with the 21 GB download; 11.5 GiB peak (magic prompt and transformer); about 200 kB WebP |
 | `unlimited_svg` | 13.5 GiB (estimate 14) | greedy, 2048 px, expandable segments | 29 s (icon) to 190 s (photo); 12.6 GiB peak on every picture; 6 to 40 kB |
 
 - A run's first job also loads its weights from disk (about 50 to 90 s) and, for Pixal3D, autotunes
