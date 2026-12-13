@@ -8,7 +8,7 @@
 
 use crate::admission::{self, FreeMemory, MemoryNeed, MemoryProbe, Refused};
 use crate::catalog::{Catalog, CatalogModel};
-use crate::engine::sd_server::{StartedWarm, WarmHold};
+use crate::engine::warm::{StartedWarm, WarmHold};
 use crate::lifecycle::{Command, Lifecycle, ModelState};
 use crate::residency::Residency;
 use chrono::{DateTime, Utc};

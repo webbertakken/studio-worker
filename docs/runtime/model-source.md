@@ -21,7 +21,7 @@ JSON-serialised on the WS Offer, mirrored on both sides:
 
 ```jsonc
 {
-  "engine": "sd-cpp",          // | "llama-cpp" | "onnx" | "torch" | "sa3-cpp" | "synthetic"
+  "engine": "sd-cpp",          // | "llama-cpp" | "onnx" | "torch" | "sa3-cpp" | "ace-music" | "synthetic"
   "files": [
     {
       "role": "diffusion-model",  // | "text-encoder" | "vae" | "lora" | "model" | "tokenizer" | "conditioner"
@@ -53,6 +53,10 @@ either ([the image kind](../engines/torch.md#the-image-kind)).
 Sound models (`engine: "sa3-cpp"`) read `steps`, `cfgScale` and `maxSeconds`;
 their files map onto `sa3-generate` flags by role ([the sa3 engine](../engines/sa3.md#the-model-source)):
 `tokenizer`, `text-encoder`, `conditioner`, `diffusion-model` and `vae` (the autoencoder).
+
+
+Music models (`engine: "ace-music"`) read `maxSeconds`, `keepWarmSeconds` and `maxVramGib` and carry no `files`:
+the `acemusic` program downloads its own weights ([the acemusic engine](../engines/acemusic.md)).
 
 LLM models (`engine: "llama-cpp"`) read two more `cliDefaults`, both optional and
 worker-local (the studio does not send them today):

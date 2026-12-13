@@ -49,6 +49,7 @@ pub mod log_trim;
 pub mod machine_id;
 pub mod memory_ceiling;
 pub mod multipart;
+pub mod music;
 pub mod net;
 pub mod presence;
 pub mod process;

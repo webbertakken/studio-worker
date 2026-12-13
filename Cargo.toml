@@ -143,12 +143,11 @@ ort = { version = "=2.0.0-rc.15", optional = true, default-features = false, fea
     "load-dynamic",
     "api-24",
 ] }
-# Extract the ONNX Runtime shared library from Microsoft's release archives
-# (.tgz on Linux/macOS, .zip on Windows) at runtime. Pure-Rust (miniz_oxide
-# backend) so the bare-box `cargo install` stays native-dep-free. Gated to
-# `image-onnx`; `zip` is already a top-level dep.
-flate2 = { version = "1", optional = true, default-features = false, features = ["rust_backend"] }
-tar = { version = "0.4", optional = true }
+# Unpack release archives at runtime (.tgz on Linux/macOS, .zip on Windows): ONNX Runtime from
+# Microsoft's releases and the `acemusic` program from ACE Music's. Pure-Rust (miniz_oxide
+# backend) so the bare-box `cargo install` stays native-dep-free; `zip` is already a top-level dep.
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+tar = "0.4"
 # UI deps — gated behind the `ui` feature so headless installs stay
 # free of GL / winit / dbus.  Default = off (see DECISIONS.md).
 egui = { version = "0.38", optional = true, default-features = false }
@@ -226,15 +225,15 @@ image-candle = [
 # (Carve/LaMa-ONNX) used by Find-the-Differences removals.  ort runs in
 # load-dynamic mode: ONNX Runtime is provisioned at runtime
 # (engine/onnx_provision.rs), so the binary links nothing native.
-image-onnx = ["dep:ort", "dep:flate2", "dep:tar"]
+image-onnx = ["dep:ort"]
 # Streaming speech-to-text (parakeet-rs: Nemotron streaming, Parakeet EOU)
 # on the shared, runtime-provisioned ONNX Runtime; CUDA when the host has a
 # complete CUDA runtime (see engine/onnx_provision.rs), CPU otherwise.
-stt-stream = ["dep:parakeet-rs", "dep:ort", "ort/cuda", "dep:flate2", "dep:tar"]
+stt-stream = ["dep:parakeet-rs", "dep:ort", "ort/cuda"]
 # Vision inference (animal detection, species classification) on the shared,
 # runtime-provisioned ONNX Runtime; CUDA when the host has a complete CUDA runtime,
 # CPU otherwise.  See docs/engines/vision.md.
-vision = ["dep:ort", "ort/cuda", "dep:flate2", "dep:tar"]
+vision = ["dep:ort", "ort/cuda"]
 video = ["dep:gif"]
 tts = []
 # Desktop UI — brings in egui / eframe / tray-icon / notify-rust.  Installed, the

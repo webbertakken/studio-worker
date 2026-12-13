@@ -52,6 +52,9 @@ top-level [`README.md`](../README.md).  For active plans, see
   per job: image to 3D (`mesh`) with Pixal3D, TRELLIS.2 and Hunyuan3D 2.1.
 - [sa3 engine](engines/sa3.md): `sound`, a sound effect made from words by Stable Audio 3 Small SFX
   through `sa3.cpp`'s `sa3-generate` per job; `POST /sound` on the local API, and studio jobs once the operator switches the model on.
+- [acemusic engine](engines/acemusic.md): `music`, a song made from a description and lyrics by
+  ACE Music V1 Flash through ACE Music's `acemusic` service, kept warm; `POST /music` on the local
+  API, and studio jobs once the operator switches the model on.
 - [convert engine](engines/convert.md): `model_convert`, a published classifier converted to ONNX
   with tf2onnx on the CPU and scored on a held-out gate set (Doodle Games' guesser).
 - [vision engine](engines/vision.md): animal detection (MegaDetector, YOLO) and species

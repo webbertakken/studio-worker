@@ -103,6 +103,7 @@ impl EngineCapabilities {
     }
 }
 
+pub mod acemusic;
 #[cfg(feature = "image-candle")]
 pub mod candle_image;
 pub mod chat_template;
@@ -134,6 +135,7 @@ pub mod tts;
 #[cfg(feature = "video")]
 pub mod video;
 pub mod vision;
+pub mod warm;
 #[cfg(feature = "whisper")]
 pub mod whisper;
 
@@ -234,9 +236,12 @@ pub fn build(cfg: &Config) -> Result<Box<dyn Engine>> {
         // Model conversion to ONNX in a child process per job, on the CPU.  Registers everywhere; it
         // advertises model_convert only on Linux x86_64.
         v.push(Box::new(convert::ConvertEngine::new(&cfg.models_root)));
-        // Sound effects from words: `sa3-generate` per job, provisioned on the first sound.  A local
-        // kind, so the studio handshake never names it.
+        // Sound effects from words: `sa3-generate` per job, provisioned on the first sound.
+        // Announced only while the operator has a sound model switched on.
         v.push(Box::new(sa3::Sa3Engine::new(&cfg.models_root)));
+        // Songs from words: ACE Music's `acemusic` service, provisioned on the first song and kept
+        // warm.  Announced only where ACE Music runs and while a music model is switched on.
+        v.push(Box::new(acemusic::AceMusicEngine::new(&cfg.models_root)));
         v.push(Box::new(SyntheticEngine::new()));
         v
     };
@@ -290,6 +295,7 @@ const DEFAULT_MESH_MODELS: &[&str] = &["synthetic", "synthetic-mesh"];
 const DEFAULT_SVG_MODELS: &[&str] = &["synthetic", "synthetic-svg"];
 const DEFAULT_CONVERT_MODELS: &[&str] = &["synthetic", "synthetic-convert"];
 const DEFAULT_SOUND_MODELS: &[&str] = &["synthetic", "synthetic-sound"];
+const DEFAULT_MUSIC_MODELS: &[&str] = &["synthetic", "synthetic-music"];
 
 fn models(list: &[&str]) -> Vec<String> {
     list.iter().map(|s| (*s).to_string()).collect()
@@ -311,6 +317,7 @@ impl Engine for SyntheticEngine {
         map.insert(TaskKind::Svg, models(DEFAULT_SVG_MODELS));
         map.insert(TaskKind::ModelConvert, models(DEFAULT_CONVERT_MODELS));
         map.insert(TaskKind::Sound, models(DEFAULT_SOUND_MODELS));
+        map.insert(TaskKind::Music, models(DEFAULT_MUSIC_MODELS));
         EngineCapabilities {
             supported_models_per_kind: map,
         }
@@ -394,6 +401,12 @@ impl Engine for SyntheticEngine {
             Task::Sound(p) => crate::sound::synthetic(&p).map(|bytes| TaskResult::Sound {
                 bytes,
                 ext: "wav".into(),
+            }),
+            // The GPU-free stand-in for a song: a chord as long as asked, always WAV, and a plan.
+            Task::Music(p) => crate::music::synthetic(&p).map(|(bytes, meta)| TaskResult::Music {
+                bytes,
+                ext: "wav".into(),
+                meta,
             }),
         };
         let elapsed_ms = started.elapsed().as_millis() as u64;
