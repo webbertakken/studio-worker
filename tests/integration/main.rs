@@ -8,6 +8,7 @@
 
 mod layout;
 
+mod acemusic_provision;
 mod auto_register_http;
 mod auto_register_log_fields;
 mod auto_register_orchestration;

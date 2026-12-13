@@ -40,6 +40,8 @@ worker HTTP routes (`heartbeat`, `claim`, `complete-json`, `fail`,
 | 3D model    | `mesh`        | real GLB (a textured cube in the picture's colour) | `torch` (Pixal3D, TRELLIS.2, Hunyuan3D 2.1) |
 | SVG drawing | `svg`         | real SVG (a square in the picture's colour)      | `torch` (Unlimited-SVG) |
 | Model conversion | `model_convert` | a tiny ONNX model and a report of the real one's shape | `convert` (tf2onnx, CPU) |
+| Sound       | `sound`       | real WAV (a tone keyed by the words)         | `sa3` (Stable Audio 3 Small SFX) |
+| Music       | `music`       | real WAV (a chord keyed by the description) and a plan | `acemusic` ([ACE Music](https://acemusic.ai) V1 Flash) |
 
 The synthetic engine is the default and exercises the full pipeline
 end-to-end with no GPU, no model downloads, and ~0 ms per task — exactly
@@ -352,6 +354,13 @@ incoming job to the first backend that supports its `(kind, model)` pair
   source model, on a held-out gate set, a child process per job on the CPU.  Advertised on Linux
   x86_64; provisions its own Python environment under `models_root` on the first job.  See
   [`docs/engines/convert.md`](docs/engines/convert.md).
+- **`acemusic`** — songs with vocals or instrumentals from a description and lyrics, by
+  [ACE Music](https://acemusic.ai)'s ACE Music V1 Flash, through its own `acemusic` service kept
+  warm between songs.  Advertised on Linux and Windows x64 with an NVIDIA GPU and on Apple silicon,
+  while the operator has a music model switched on (the seed is: the worker accepts the ACE Music
+  v1 Flash Community License for the operator).  Provisions the program, its Python environment
+  and 10.5 GB of weights under `models_root` on the first song.  See
+  [`docs/engines/acemusic.md`](docs/engines/acemusic.md).
 - **`onnx-vision`** (feature `vision`, on by default): animal detection
   (MegaDetector) and species classification (525 birds) on ONNX Runtime,
   CUDA when present.  Local only: served on `/vision/*` of the local API,
@@ -502,3 +511,8 @@ Integration tests are modules of one test binary, `tests/integration/main.rs`; a
 ## Licence
 
 MIT.  See [LICENSE](./LICENSE).
+
+The models the worker runs keep their own licences, named in the catalogue and in each engine's
+doc.  Music from the `acemusic` engine is made with ACE Music V1 Flash by
+[ACE Music](https://acemusic.ai) (ACE Music v1 Flash Community License): a product others use must
+show "ACE Music", linked to https://acemusic.ai, where that music is made or played.

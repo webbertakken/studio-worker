@@ -629,10 +629,10 @@ pub async fn run(config_path: Option<&str>) -> Result<()> {
         observers.user_presence.clone(),
         control.stop.clone(),
         move |presence| {
-            // Only when idle: the person came back, so the warm image model's memory goes back
+            // Only when idle: the person came back, so the warm models' memory goes back
             // to them (docs/runtime/model-lifecycle.md#warm-models).
             if crate::presence::holds_back(presence_cfg.lock().only_when_idle, Some(presence)) {
-                crate::engine::sd_server::evict_started("presence");
+                crate::engine::warm::evict_started("presence");
             }
         },
     );
@@ -661,7 +661,7 @@ pub async fn run(config_path: Option<&str>) -> Result<()> {
         let _ = handle.join();
     }
     presence_monitor.abort();
-    crate::engine::sd_server::evict_started("shutdown");
+    crate::engine::warm::evict_started("shutdown");
     outcome
 }
 
@@ -1505,6 +1505,7 @@ pub fn prompt_for(task: &Task) -> String {
         // A conversion names what it converts.
         Task::ModelConvert(p) => format!("{} {}", p.source, p.file),
         Task::Sound(p) => p.prompt.clone(),
+        Task::Music(p) => p.caption.clone(),
     }
 }
 
@@ -1522,6 +1523,7 @@ pub fn is_permanent_failure(e: &anyhow::Error) -> bool {
                 .downcast_ref::<crate::vision::ImageRefusal>()
                 .is_some()
             || cause.downcast_ref::<crate::sound::Refusal>().is_some()
+            || cause.downcast_ref::<crate::music::Refusal>().is_some()
             || cause
                 .downcast_ref::<crate::engine::torch::TorchError>()
                 .is_some_and(crate::engine::torch::TorchError::is_permanent)
@@ -2156,7 +2158,11 @@ mod tests {
             .enabled = false;
         let off = announced(&catalog);
         assert!(!off.kinds.contains(&TaskKind::Sound));
-        assert!(off.switched_on.is_empty());
+        assert!(off.kinds.contains(&TaskKind::Music));
+        assert_eq!(
+            off.switched_on,
+            vec![(TaskKind::Music, "ace-music-v1-flash".to_string())]
+        );
         catalog
             .models
             .iter_mut()
@@ -2167,7 +2173,10 @@ mod tests {
         assert_eq!(on.kinds, TaskKind::STUDIO.to_vec());
         assert_eq!(
             on.switched_on,
-            vec![(TaskKind::Sound, "stable-audio-3-small-sfx".to_string())]
+            vec![
+                (TaskKind::Sound, "stable-audio-3-small-sfx".to_string()),
+                (TaskKind::Music, "ace-music-v1-flash".to_string())
+            ]
         );
         let engine = SyntheticEngine::new();
         let cap = build_capabilities_announcing(&Config::default(), &engine, true, None, &on);
@@ -2190,6 +2199,17 @@ mod tests {
         );
         assert!(none.task_kinds.is_empty());
         assert!(none.model_engines.is_empty());
+
+        // Music likewise: the seed's switch announces it, its switch-off withdraws it.
+        catalog
+            .models
+            .iter_mut()
+            .find(|m| m.id == "ace-music-v1-flash")
+            .unwrap()
+            .enabled = false;
+        let no_music = announced(&catalog);
+        assert!(!no_music.kinds.contains(&TaskKind::Music));
+        assert!(no_music.kinds.contains(&TaskKind::Sound));
     }
 
     #[test]

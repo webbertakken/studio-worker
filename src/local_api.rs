@@ -51,6 +51,7 @@ use crate::types::{
 };
 
 mod mesh;
+mod music;
 mod picture;
 mod sound;
 mod vision;
@@ -566,6 +567,7 @@ impl LocalApi {
             (Method::Post, "/video") => self.handle_video(request),
             (Method::Post, "/mesh") => self.handle_mesh(request),
             (Method::Post, "/sound") => self.handle_sound(request),
+            (Method::Post, "/music") => self.handle_music(request),
             (Method::Get, "/models") => self.handle_list_models(request),
             (Method::Post, "/models") => self.handle_add_model(request),
             (Method::Get, "/jobs") => self.handle_jobs(request),
@@ -1688,6 +1690,7 @@ mod tests {
                 synthetic_model_of("vid", TaskKind::Video),
                 synthetic_model_of("mesh", TaskKind::Mesh),
                 synthetic_model_of("sound", TaskKind::Sound),
+                synthetic_model_of("music", TaskKind::Music),
             ],
             ..Default::default()
         }
@@ -2905,6 +2908,82 @@ mod tests {
             .send()
             .unwrap();
         assert_eq!(res.status(), 409);
+    }
+
+    #[test]
+    fn music_answers_a_song_with_its_plan_and_records_a_local_job() {
+        let h = Harness::start(multi_kind_catalog());
+        let res = h
+            .post("/music")
+            .json(&serde_json::json!({
+                "caption": "warm jazz piano", "lyrics": "[Verse]\nla", "duration": 2,
+                "seed": 7, "bpm": 90, "keyscale": "B♭ major", "abc": true,
+                "sampling": { "music": { "temperature": 0.9, "topK": 80 } },
+                "cfgScale": 1.0, "model": "music", "format": "mp3"
+            }))
+            .send()
+            .unwrap();
+        assert_eq!(res.status(), 200);
+        // The synthetic engine answers WAV whatever the asked format.
+        assert_eq!(res.headers()["content-type"], "audio/wav");
+        let meta: serde_json::Value =
+            serde_json::from_str(res.headers()["x-song-meta"].to_str().unwrap()).unwrap();
+        assert_eq!(meta["seed"], 7);
+        assert_eq!(meta["plan"]["keyscale"], "B♭ major");
+        let song = crate::sound::Sound::read(&res.bytes().unwrap()).unwrap();
+        assert_eq!(song.frames(), song.frames_in(2.0));
+        let jobs = h.observers.local_jobs.lock().clone();
+        let job = jobs.front().unwrap();
+        assert_eq!(job.kind, TaskKind::Music);
+        assert_eq!(job.model, "music");
+        assert_eq!(job.prompt, "warm jazz piano");
+    }
+
+    #[test]
+    fn music_refuses_what_it_cannot_make_before_running() {
+        let mut catalog = multi_kind_catalog();
+        let music = catalog.models.iter_mut().find(|m| m.id == "music").unwrap();
+        music.source.cli_defaults.max_seconds = Some(120.0);
+        let h = Harness::start(catalog);
+        for (body, says) in [
+            (serde_json::json!({ "caption": " " }), "blank"),
+            (
+                serde_json::json!({ "caption": "jazz", "duration": 121 }),
+                "at most 120",
+            ),
+            (
+                serde_json::json!({ "caption": "jazz", "format": "ogg" }),
+                "mp3, flac, wav",
+            ),
+            (
+                serde_json::json!({ "caption": "jazz", "loop": true }),
+                "loop",
+            ),
+            (serde_json::json!({ "lyrics": "la" }), "caption"),
+            (
+                serde_json::json!({ "caption": "jazz", "model": "sound" }),
+                "not music",
+            ),
+        ] {
+            let res = h.post("/music").json(&body).send().unwrap();
+            assert_eq!(res.status(), 400, "{body}");
+            let text = res.text().unwrap();
+            assert!(text.contains(says), "{body}: {text}");
+        }
+        assert!(h.observers.local_jobs.lock().is_empty(), "nothing ran");
+    }
+
+    #[test]
+    fn music_respects_the_busy_gate() {
+        let gate = JobGate::new();
+        let h = Harness::start_with_gate(multi_kind_catalog(), gate.clone());
+        let _held = gate.try_reserve().unwrap();
+        let res = h
+            .post("/music")
+            .json(&serde_json::json!({ "caption": "jazz" }))
+            .send()
+            .unwrap();
+        assert_eq!(res.status(), 503);
     }
 
     #[test]

@@ -18,6 +18,8 @@ use std::sync::{mpsc, Arc, OnceLock};
 use std::time::{Duration, Instant};
 use tracing::{debug, info, warn};
 
+use crate::engine::warm::WarmHold;
+
 const TRACE_TARGET: &str = "studio_worker::engine::sd_server";
 
 /// How long a warm server may take to answer `GET /v1/models` after it starts: a cold load of
@@ -400,14 +402,6 @@ pub fn warm_servers() -> &'static Arc<WarmImageServers> {
     })
 }
 
-/// What admission needs of the warm server (docs/runtime/model-lifecycle.md#warm-models).
-pub trait WarmHold: Send + Sync {
-    /// Whether `model` is the warm model now.
-    fn holds(&self, model: &str) -> bool;
-    /// Stop the warm server, if one runs.  Whether one was stopped.
-    fn evict(&self, reason: &str) -> bool;
-}
-
 impl WarmHold for WarmImageServers {
     fn holds(&self, model: &str) -> bool {
         WarmImageServers::holds(self, model)
@@ -417,26 +411,9 @@ impl WarmHold for WarmImageServers {
     }
 }
 
-/// The process-wide warm server as admission sees it: nothing until one was ever started.
-pub struct StartedWarm;
-
-impl WarmHold for StartedWarm {
-    fn holds(&self, model: &str) -> bool {
-        started().is_some_and(|servers| servers.holds(model))
-    }
-    fn evict(&self, reason: &str) -> bool {
-        evict_started(reason)
-    }
-}
-
 /// The warm server, only if one was ever asked for: what admission, pause and shutdown consult.
 pub fn started() -> Option<&'static Arc<WarmImageServers>> {
     WARM.get()
-}
-
-/// Stop the warm server, if one was ever started (a pause, active presence, shutdown).
-pub fn evict_started(reason: &str) -> bool {
-    started().is_some_and(|servers| servers.evict(reason))
 }
 
 /// `sd-server` beside the resolved `sd-cli`, when it is there.
@@ -963,14 +940,6 @@ mod tests {
         };
         std::fs::write(dir.path().join(name), b"").unwrap();
         assert_eq!(sibling_sd_server(&sd_cli), Some(dir.path().join(name)));
-    }
-
-    #[test]
-    fn nothing_started_means_nothing_to_evict() {
-        // The process-wide instance is only made by `warm_servers()`, which no unit test calls.
-        assert!(!evict_started("paused"));
-        assert!(!StartedWarm.holds("flux"));
-        assert!(!StartedWarm.evict("paused"));
     }
 
     #[test]

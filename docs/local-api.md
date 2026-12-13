@@ -38,6 +38,7 @@ itself a client of this API (see [daemon control](#daemon-control)).
 | POST   | `/tokenize`     | yes  | `{content, model?, add_special?}` (llama-server shape) | `{tokens: [...]}` from a loaded chat model |
 | POST   | `/mesh`         | yes  | a picture (raw, multipart or JSON) + `model?`, `seed?` | a 3D model, `model/gltf-binary` ([mesh](#mesh)) |
 | POST   | `/sound`        | yes  | `{prompt, seconds?, seed?, loop?, model?, format?}` | a sound, `audio/wav` ([sound](#sound)) |
+| POST   | `/music`        | yes  | `{caption, lyrics?, duration?, seed?, abc?, score?, bpm?, keyscale?, timesignature?, sampling?, sampler?, steps?, cfgScale?, model?, format?}` | a song, `audio/mpeg` etc., its plan in `X-Song-Meta` ([music](#music)) |
 | POST   | `/vision/detect` | yes | a picture (raw, multipart or JSON) + `model?`, `minConfidence?`, `iou?` | animals, people, vehicles: boxes and `animalPresent` ([vision](#vision)) |
 | POST   | `/vision/classify` | yes | a picture + `model?`, `minConfidence?`, `topK?` | ranked classes with confidence and taxonomy |
 | POST   | `/vision/species` | yes | a picture + `detector?`, `classifier?`, `minConfidence?`, `iou?`, `topK?` | each detection; each animal with its ranked species |
@@ -596,6 +597,44 @@ curl -s --max-time 900 "$(jq -r .url $D)/sound" \
   -H "authorization: Bearer $(jq -r .token $D)" -H 'content-type: application/json' \
   -d '{"prompt":"a diesel truck engine idling, close perspective","seconds":5,"seed":42,"loop":true}' \
   -o idle.wav
+```
+
+### Music
+
+A description and lyrics in, a song out: made by the [acemusic engine](engines/acemusic.md) (ACE
+Music V1 Flash) or, for `synthetic-music`, a chord keyed by the description. A JSON body:
+
+| Field | Meaning |
+| --- | --- |
+| `caption` | how it should sound: genre, voice, instruments, mood; required, not blank |
+| `lyrics` | lines in sections tagged like `[Verse 1]`; empty for an instrumental (the default) |
+| `duration` | seconds, above 0 and within the model's `maxSeconds` (600); the plan picks one when absent |
+| `seed` | a whole number that makes the song repeatable; drawn (and reported) when absent |
+| `abc` | `true` writes a score before the music |
+| `score` | an ABC score to follow instead (a cover of the song it came from) |
+| `bpm`, `keyscale`, `timesignature` | the tempo, key (`"B♭ major"`) and beats per bar, replacing the plan's |
+| `sampling` | `{plan?, abc?, music?}`, each `{temperature?, topK?, topP?, penalty?, window?}` |
+| `sampler`, `steps`, `cfgScale` | the DiT's solver (`ab3`, `euler16`), steps and guidance |
+| `model` | a catalogue model of kind `music`; the first switched-on one when absent |
+| `format` | `mp3` (the default), `flac` or `wav` |
+
+Any other field is refused (`400`). The answer is the song (`audio/mpeg`, `audio/flac` or
+`audio/wav`), with what the model planned in the `X-Song-Meta` header: `{seed, seconds, plan: {bpm,
+keyscale, timesignature, duration, language, caption}, score}` as JSON, characters past ASCII
+escaped. It runs as a transient job; the first song provisions the program, downloads 10.5 GB of
+weights and prepares a Python environment, and a cold service takes about a minute to start, so
+give the client a long timeout.
+
+ACE Music V1 Flash is seeded **switched on**: the worker accepts its licence on the operator's
+behalf ([the acemusic engine](engines/acemusic.md#ace-music-v1-flash-in-the-catalogue)). Music made
+with it is by ACE Music: show "ACE Music", linked to https://acemusic.ai, where it is played.
+
+```bash
+D=~/.config/minis-studio-worker/local-api.json
+curl -s --max-time 2400 "$(jq -r .url $D)/music" \
+  -H "authorization: Bearer $(jq -r .token $D)" -H 'content-type: application/json' \
+  -d '{"caption":"warm lo-fi hip hop, dusty piano chords, instrumental","duration":30,"seed":7}' \
+  -D headers.txt -o song.mp3
 ```
 
 ## Local model catalog

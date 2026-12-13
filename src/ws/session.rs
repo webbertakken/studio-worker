@@ -1142,6 +1142,12 @@ fn delivery_of(result: TaskResult, prompt: &str) -> Delivery {
             generation_meta: Some(report.to_string()),
             ..JobOutput::new(ext, prompt, bytes)
         }),
+        // What the model planned for a song (seed, length, tempo, key, metre, score) rides as
+        // `generationMeta` too.
+        TaskResult::Music { bytes, ext, meta } => Delivery::Upload(JobOutput {
+            generation_meta: Some(meta.to_string()),
+            ..JobOutput::new(ext, prompt, bytes)
+        }),
         TaskResult::Llm { json } | TaskResult::AudioStt { json } => Delivery::Json(json),
     }
 }
@@ -1692,6 +1698,24 @@ mod tests {
         let meta: serde_json::Value =
             serde_json::from_str(output.generation_meta.as_deref().unwrap()).unwrap();
         assert_eq!(meta, report);
+    }
+
+    #[test]
+    fn a_songs_plan_rides_as_generation_meta() {
+        let meta =
+            serde_json::json!({ "seed": 7, "seconds": 30.0, "plan": { "bpm": 79 }, "score": null });
+        let song = TaskResult::Music {
+            bytes: vec![3],
+            ext: "mp3".into(),
+            meta: meta.clone(),
+        };
+        let Delivery::Upload(output) = delivery_of(song, "warm jazz") else {
+            panic!("a song is uploaded")
+        };
+        assert_eq!(output.ext, "mp3");
+        let sent: serde_json::Value =
+            serde_json::from_str(output.generation_meta.as_deref().unwrap()).unwrap();
+        assert_eq!(sent, meta);
     }
 
     #[test]

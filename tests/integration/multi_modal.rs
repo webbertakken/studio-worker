@@ -220,7 +220,7 @@ fn sound_is_a_studio_kind_behind_the_operators_switch() {
     assert!(TaskKind::Sound.needs_operator_switch());
     assert!(TaskKind::STUDIO
         .iter()
-        .all(|k| *k == TaskKind::Sound || !k.needs_operator_switch()));
+        .all(|k| matches!(k, TaskKind::Sound | TaskKind::Music) || !k.needs_operator_switch()));
     assert_eq!(
         TaskResult::Sound {
             bytes: vec![1],
@@ -229,6 +229,67 @@ fn sound_is_a_studio_kind_behind_the_operators_switch() {
         .kind(),
         TaskKind::Sound
     );
+}
+
+#[test]
+fn music_params_read_the_wire_shape_with_defaults() {
+    let task: Task = serde_json::from_value(serde_json::json!({
+        "kind": "music",
+        "caption": "warm jazz piano, brushed drums",
+    }))
+    .unwrap();
+    let Task::Music(p) = &task else {
+        panic!("expected music")
+    };
+    assert_eq!(p.caption, "warm jazz piano, brushed drums");
+    assert_eq!(p.lyrics, "");
+    assert_eq!(p.duration, None);
+    assert!(!p.abc);
+    assert_eq!(p.ext, "mp3");
+    assert_eq!(task.kind(), TaskKind::Music);
+
+    let wire = serde_json::json!({
+        "kind": "music", "caption": "synth pop", "lyrics": "[Verse]\nneon", "duration": 150.0,
+        "seed": 42, "abc": true, "score": "X:1\nK:C\nC|", "bpm": 118, "keyscale": "A major",
+        "timesignature": 4,
+        "sampling": { "music": { "temperature": 0.9, "topK": 80, "topP": 0.95, "penalty": 1.2, "window": 50 } },
+        "sampler": "euler16", "steps": 20, "cfgScale": 1.5, "ext": "flac",
+    });
+    let full: Task = serde_json::from_value(wire.clone()).unwrap();
+    assert_eq!(serde_json::to_value(&full).unwrap(), wire);
+}
+
+#[test]
+fn music_is_a_studio_kind_behind_the_operators_switch() {
+    assert_eq!(TaskKind::Music.as_str(), "music");
+    assert_eq!(serde_json::to_value(TaskKind::Music).unwrap(), "music");
+    assert!(TaskKind::ALL.contains(&TaskKind::Music));
+    assert!(TaskKind::STUDIO.contains(&TaskKind::Music));
+    assert!(TaskKind::Music.needs_operator_switch());
+    assert_eq!(
+        serde_json::to_value(ModelEngine::AceMusic).unwrap(),
+        "ace-music"
+    );
+    assert_eq!(ModelEngine::AceMusic.backend(), "acemusic");
+}
+
+#[test]
+fn dispatch_music_answers_a_song_and_its_plan() {
+    let task = Task::Music(MusicParams {
+        caption: "warm jazz piano".into(),
+        duration: Some(1.5),
+        seed: Some(3),
+        ext: "mp3".into(),
+        ..Default::default()
+    });
+    let res = synth_engine().dispatch("synthetic-music", task).unwrap();
+    let TaskResult::Music { bytes, ext, meta } = res else {
+        panic!("expected music")
+    };
+    assert_eq!(ext, "wav");
+    assert_eq!(&bytes[..4], b"RIFF");
+    assert_eq!(meta["seed"], 3);
+    assert_eq!(meta["seconds"], 1.5);
 }
 
 #[test]

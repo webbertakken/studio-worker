@@ -94,6 +94,7 @@ impl Catalog {
                 bird_species(),
                 clipiqa_plus(),
                 stable_audio_3_small_sfx(),
+                ace_music_v1_flash(),
             ],
             dismissed_seeds: Vec::new(),
             licences_accepted: Self::seeds_behind_the_switch().collect(),
@@ -103,7 +104,7 @@ impl Catalog {
     /// The ids of the seeds whose kind is behind the operator's switch: the ones with a licence the
     /// worker accepts on the operator's behalf.
     fn seeds_behind_the_switch() -> impl Iterator<Item = String> {
-        [stable_audio_3_small_sfx()]
+        [stable_audio_3_small_sfx(), ace_music_v1_flash()]
             .into_iter()
             .filter(|m| m.kind.needs_operator_switch())
             .map(|m| m.id)
@@ -435,6 +436,46 @@ fn stable_audio_3_small_sfx() -> CatalogModel {
                 cfg_scale: 1.0,
                 steps: 8,
                 max_seconds: Some(60.0),
+                ..Default::default()
+            },
+        },
+        enabled: true,
+        origin: "local".into(),
+        exclusive_group: None,
+    }
+}
+
+/// ACE Music V1 Flash: songs from a description and lyrics, up to ten minutes at 48 kHz stereo,
+/// served by ACE Music's own `acemusic` program (`docs/engines/acemusic.md`).  It downloads its
+/// own weights (10.5 GB for a 24 GB card), so the source names no files.  Seeded switched on: the
+/// worker accepts the ACE Music v1 Flash Community License on the operator's behalf, as for
+/// Stable Audio 3; switching it off stays off.  A product others use must show "ACE Music",
+/// linked to <https://acemusic.ai>, where its music is made or played.
+fn ace_music_v1_flash() -> CatalogModel {
+    CatalogModel {
+        id: "ace-music-v1-flash".into(),
+        display_name: "ACE Music V1 Flash (songs)".into(),
+        kind: TaskKind::Music,
+        // Measured on an RTX 4090 sized for 12 to 13 GiB free: 6.4 GiB held warm, 10 GiB at the
+        // peak of a song; the service sizes itself to what is free when it starts.
+        vram_gb_estimate: 11.0,
+        description: Some(
+            "Songs with vocals or instrumentals from a description and lyrics, up to ten \
+             minutes. Weights and code by ACE Music under the ACE Music v1 Flash Community \
+             License (commercial use free under 500k USD yearly revenue; show \"ACE Music\" \
+             linked to acemusic.ai where its music is made or played); the worker accepts it on \
+             the operator's behalf."
+                .into(),
+        ),
+        source: ModelSource {
+            engine: ModelEngine::AceMusic,
+            files: vec![],
+            cli_defaults: ModelCliDefaults {
+                max_seconds: Some(crate::music::MAX_SECONDS),
+                keep_warm_seconds: Some(600),
+                // The service plans for a 12 GiB card at most: 6.4 GiB held warm, 10 at a peak,
+                // so it shares even a free card with the rest of the machine.
+                max_vram_gib: Some(12.0),
                 ..Default::default()
             },
         },
@@ -921,6 +962,7 @@ mod tests {
                 "bird-species-efficientnet-b2",
                 "clipiqa-plus",
                 "stable-audio-3-small-sfx",
+                "ace-music-v1-flash",
             ]
         );
     }
@@ -996,7 +1038,10 @@ mod tests {
     #[test]
     fn the_sound_seed_is_switched_on_and_names_its_licence_and_files_by_role() {
         let seed = Catalog::seed();
-        assert_eq!(seed.licences_accepted, ["stable-audio-3-small-sfx"]);
+        assert_eq!(
+            seed.licences_accepted,
+            ["stable-audio-3-small-sfx", "ace-music-v1-flash"]
+        );
         let sfx = seed.get("stable-audio-3-small-sfx").cloned().unwrap();
         assert_eq!(sfx.kind, TaskKind::Sound);
         assert!(sfx.enabled);
@@ -1195,10 +1240,16 @@ mod tests {
             .enabled = false;
         assert!(c.ensure_seeds(), "the acceptance is a change to persist");
         assert!(c.switched_on_by_operator("stable-audio-3-small-sfx"));
-        assert_eq!(c.licences_accepted, ["stable-audio-3-small-sfx"]);
+        assert_eq!(
+            c.licences_accepted,
+            ["stable-audio-3-small-sfx", "ace-music-v1-flash"]
+        );
         assert!(!c.ensure_seeds(), "idempotent");
         let reloaded = Catalog::from_json(&c.to_json().unwrap()).unwrap();
-        assert_eq!(reloaded.licences_accepted, ["stable-audio-3-small-sfx"]);
+        assert_eq!(
+            reloaded.licences_accepted,
+            ["stable-audio-3-small-sfx", "ace-music-v1-flash"]
+        );
     }
 
     /// The licence is accepted once: the operator's later switch-off stays.
@@ -1218,11 +1269,51 @@ mod tests {
     #[test]
     fn a_deleted_sound_seed_has_no_licence_accepted() {
         let mut c = Catalog::seed();
-        c.licences_accepted.clear();
+        c.licences_accepted = vec!["ace-music-v1-flash".into()];
         assert!(c.remove("stable-audio-3-small-sfx"));
         assert!(!c.ensure_seeds());
         assert!(c.get("stable-audio-3-small-sfx").is_none());
-        assert!(c.licences_accepted.is_empty());
+        assert_eq!(c.licences_accepted, ["ace-music-v1-flash"]);
+    }
+
+    /// Seeded switched on, its licence accepted on the operator's behalf and its attribution named:
+    /// an unattended worker serves songs with no one at the machine.
+    #[test]
+    fn the_music_seed_is_switched_on_names_its_licence_and_downloads_its_own_weights() {
+        let seed = Catalog::seed();
+        let ace = seed.get("ace-music-v1-flash").cloned().unwrap();
+        assert_eq!(ace.kind, TaskKind::Music);
+        assert!(seed.switched_on_by_operator("ace-music-v1-flash"));
+        assert!(seed.licences_accepted.contains(&ace.id));
+        let about = ace.description.unwrap();
+        for words in [
+            "ACE Music v1 Flash Community License",
+            "acemusic.ai",
+            "the worker accepts it on the operator's behalf",
+        ] {
+            assert!(about.contains(words), "{about}");
+        }
+        assert_eq!(ace.source.engine, ModelEngine::AceMusic);
+        assert!(ace.source.files.is_empty());
+        assert_eq!(ace.source.cli_defaults.max_seconds, Some(600.0));
+        assert_eq!(ace.source.cli_defaults.keep_warm_seconds, Some(600));
+        assert_eq!(ace.source.cli_defaults.max_vram_gib, Some(12.0));
+        assert_eq!(ace.vram_gb_estimate, 11.0);
+        assert_eq!(
+            seed.default_model_for(TaskKind::Music)
+                .map(|m| m.id.as_str()),
+            Some("ace-music-v1-flash")
+        );
+        let mut off = Catalog::seed();
+        off.models
+            .iter_mut()
+            .find(|m| m.id == "ace-music-v1-flash")
+            .unwrap()
+            .enabled = false;
+        assert!(!off.ensure_seeds(), "a switch-off after acceptance stays");
+        assert!(off
+            .switch_refusal("ace-music-v1-flash", TaskKind::Music)
+            .is_some());
     }
 
     #[test]
@@ -1298,7 +1389,10 @@ mod tests {
         assert!(loaded.kind_switched_on(TaskKind::Sound));
         let on_disk = Catalog::from_json(&std::fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(on_disk, loaded);
-        assert_eq!(on_disk.licences_accepted, ["stable-audio-3-small-sfx"]);
+        assert_eq!(
+            on_disk.licences_accepted,
+            ["stable-audio-3-small-sfx", "ace-music-v1-flash"]
+        );
     }
 
     #[test]

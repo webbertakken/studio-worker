@@ -323,13 +323,15 @@ Each `register-request` carries a full
 - `autoEnabled`, `autoStart`, `autoUpdate`, `startMinimised`, `onlyWhenIdle` (operator toggles)
 - `userPresence` (`idle` / `active`, absent while unknown; see [user presence](../runtime/user-presence.md))
 - `supportedModels` (flat list across all task kinds)
-- `taskKinds` (image / llm / audio_stt / audio_tts / video / mesh / svg / model_convert / sound): only the
-  kinds the studio offers (`TaskKind::STUDIO`), less a kind behind the operator's switch (`sound`)
-  while none of its models is switched on; switched-on sound model ids are added to the model lists
+- `taskKinds` (image / llm / audio_stt / audio_tts / video / mesh / svg / model_convert / sound / music): only
+  the kinds the studio offers (`TaskKind::STUDIO`), less a kind behind the operator's switch (`sound`,
+  `music`) while none of its models is switched on; switched-on model ids of those kinds are added to
+  the model lists
 - `supportedModelsPerKind` (per-kind breakdown)
 - `modelEngines` (the model-source engines an offer can route to, in the studio's spelling:
   `sd-cpp`, `llama-cpp`, ...; `ModelEngine::backend` names the compiled-in backend each one needs);
-  an engine that serves no announced kind (`sa3-cpp` while no sound model is switched on) is left out
+  an engine that serves no announced kind (`sa3-cpp` while no sound model is switched on, `ace-music`
+  while no music model is) is left out
 
 The operator sees all of this in the dashboard's Pending Workers row
 before deciding.
@@ -447,6 +449,8 @@ pub trait Engine: Send + Sync {
 - `Mesh { bytes, ext }` (glb: a cube from synthetic, a model from the `torch` engine)
 - `Svg { bytes, ext }` (svg: a square from synthetic, a drawing from the `torch` engine)
 - `Sound { bytes, ext }` (wav: a tone from synthetic, a sound effect from the `sa3` engine)
+- `Music { bytes, ext, meta }` (wav: a chord from synthetic; mp3, flac or wav: a song from the
+  `acemusic` engine, its plan in `meta`, uploaded as `generationMeta`)
 
 Engines are no longer config-selectable.  `engine::build()` always
 returns a `MultiEngine` populated with every backend compiled into
@@ -473,6 +477,10 @@ Built-in:
   (Stable Audio 3 Small SFX).  Announced to the studio only while the operator has a sound model
   switched on.  Deep dive in
   [`docs/engines/sa3.md`](../engines/sa3.md).
+- **`acemusic`** — songs from a description and lyrics via ACE Music's `acemusic` service, kept
+  warm between songs (ACE Music V1 Flash).  Announced where ACE Music runs (Linux and Windows
+  x64 with an NVIDIA GPU, Apple silicon) while the operator has a music model switched on.  Deep
+  dive in [`docs/engines/acemusic.md`](../engines/acemusic.md).
 - **`torch`** — PyTorch models with custom CUDA extensions, one child process per job:
   image to 3D (`mesh`) with Pixal3D, TRELLIS.2 and Hunyuan3D 2.1, image to SVG (`svg`) with
   Unlimited-SVG, and pictures (`image`) with Ideogram 4.6 dev.  Advertised on Linux x86_64

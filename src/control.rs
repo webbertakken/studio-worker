@@ -138,9 +138,9 @@ impl DaemonControl {
             "pause toggled through the local api"
         );
         if paused {
-            // A paused worker gives its warm image model's memory back
+            // A paused worker gives its warm models' memory back
             // (docs/runtime/model-lifecycle.md#warm-models).
-            crate::engine::sd_server::evict_started("paused");
+            crate::engine::warm::evict_started("paused");
         }
         paused
     }

@@ -29,10 +29,13 @@ pub enum TaskKind {
     /// A sound effect made from words: a WAV (see `docs/engines/sa3.md`).  Offered by the studio
     /// only to a worker whose operator switched a sound model on.
     Sound,
+    /// A song made from a description and lyrics (see `docs/engines/acemusic.md`).  Offered by the
+    /// studio only to a worker whose operator switched a music model on.
+    Music,
 }
 
 impl TaskKind {
-    pub const ALL: [TaskKind; 11] = [
+    pub const ALL: [TaskKind; 12] = [
         TaskKind::Image,
         TaskKind::Llm,
         TaskKind::AudioStt,
@@ -44,10 +47,11 @@ impl TaskKind {
         TaskKind::WakeWord,
         TaskKind::ModelConvert,
         TaskKind::Sound,
+        TaskKind::Music,
     ];
 
     /// The kinds the studio offers as jobs: every kind but the local-only ones.
-    pub const STUDIO: [TaskKind; 9] = [
+    pub const STUDIO: [TaskKind; 10] = [
         TaskKind::Image,
         TaskKind::Llm,
         TaskKind::AudioStt,
@@ -57,12 +61,13 @@ impl TaskKind {
         TaskKind::Svg,
         TaskKind::ModelConvert,
         TaskKind::Sound,
+        TaskKind::Music,
     ];
 
     /// Whether the kind is offered only once the operator has switched one of its models on (in
     /// the local catalogue): switching a model on is where its licence is accepted.
     pub fn needs_operator_switch(&self) -> bool {
-        matches!(self, TaskKind::Sound)
+        matches!(self, TaskKind::Sound | TaskKind::Music)
     }
 
     pub fn as_str(&self) -> &'static str {
@@ -78,6 +83,7 @@ impl TaskKind {
             TaskKind::WakeWord => "wake_word",
             TaskKind::ModelConvert => "model_convert",
             TaskKind::Sound => "sound",
+            TaskKind::Music => "music",
         }
     }
 }
@@ -340,6 +346,86 @@ fn default_sound_seconds() -> f32 {
     DEFAULT_SOUND_SECONDS
 }
 
+/// A description and lyrics in, a song out (`docs/engines/acemusic.md`).  Every field but the
+/// caption has a default; the engine passes what is set and lets the model choose the rest.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MusicParams {
+    /// How the song should sound: style, instruments, mood, voice.
+    pub caption: String,
+    /// Lyrics with section tags such as `[Verse]`; empty for an instrumental.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub lyrics: String,
+    /// Its length in seconds; the model decides from the lyrics when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration: Option<f64>,
+    /// Makes a song repeatable with the same weights; the engine reports the one drawn when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seed: Option<u64>,
+    /// Write a score (ABC notation) before the music.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub abc: bool,
+    /// An ABC score to follow instead of writing one: a cover of the song it came from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub score: Option<String>,
+    /// Beats per minute, replacing the plan's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bpm: Option<u32>,
+    /// The key, spelled like `B♭ major` or `F# minor`, replacing the plan's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keyscale: Option<String>,
+    /// Beats per bar, replacing the plan's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timesignature: Option<u32>,
+    /// Language-model sampling per stage; the evaluated defaults when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sampling: Option<MusicSampling>,
+    /// The DiT solver: `ab3` or `euler16`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sampler: Option<String>,
+    /// DiT steps.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub steps: Option<u32>,
+    /// DiT guidance.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cfg_scale: Option<f64>,
+    /// `mp3` (the default), `flac` or `wav`.
+    #[serde(default = "default_music_ext")]
+    pub ext: String,
+}
+
+fn default_music_ext() -> String {
+    "mp3".into()
+}
+
+/// Language-model sampling for each stage of a song: its plan, its score and its music.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MusicSampling {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan: Option<StageSampling>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub abc: Option<StageSampling>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub music: Option<StageSampling>,
+}
+
+/// One stage's sampling; a field left out keeps the stage's default.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StageSampling {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub temperature: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub top_k: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub top_p: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub penalty: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window: Option<u32>,
+}
+
 /// A published classifier converted to ONNX and scored on a gate set (`docs/engines/convert.md`;
 /// the studio's `docs/specs/015-studio/model-conversion.md`).  Every string is checked by the
 /// `convert` engine, so an unknown value fails the job rather than the offer.
@@ -403,6 +489,7 @@ pub enum Task {
     Svg(SvgParams),
     ModelConvert(ModelConvertParams),
     Sound(SoundParams),
+    Music(MusicParams),
 }
 
 impl Task {
@@ -417,6 +504,7 @@ impl Task {
             Task::Svg(_) => TaskKind::Svg,
             Task::ModelConvert(_) => TaskKind::ModelConvert,
             Task::Sound(_) => TaskKind::Sound,
+            Task::Music(_) => TaskKind::Music,
         }
     }
 }
@@ -450,6 +538,13 @@ pub enum TaskResult {
     },
     /// A sound effect (wav).
     Sound { bytes: Vec<u8>, ext: String },
+    /// A song (mp3, flac or wav) and what the model planned for it (seed, length, tempo, key,
+    /// metre, score), which the multipart `/complete` upload carries as `generationMeta`.
+    Music {
+        bytes: Vec<u8>,
+        ext: String,
+        meta: serde_json::Value,
+    },
 }
 
 impl TaskResult {
@@ -464,6 +559,7 @@ impl TaskResult {
             TaskResult::Svg { .. } => TaskKind::Svg,
             TaskResult::ModelConvert { .. } => TaskKind::ModelConvert,
             TaskResult::Sound { .. } => TaskKind::Sound,
+            TaskResult::Music { .. } => TaskKind::Music,
         }
     }
 }
@@ -634,11 +730,13 @@ pub enum ModelEngine {
     Convert,
     /// sa3.cpp's `sa3-generate` per job (`engine::sa3`): sound effects from words.
     Sa3Cpp,
+    /// ACE Music's `acemusic` service, kept warm between jobs (`engine::acemusic`): songs.
+    AceMusic,
     Synthetic,
 }
 
 impl ModelEngine {
-    pub const ALL: [ModelEngine; 9] = [
+    pub const ALL: [ModelEngine; 10] = [
         ModelEngine::SdCpp,
         ModelEngine::LlamaCpp,
         ModelEngine::Onnx,
@@ -647,6 +745,7 @@ impl ModelEngine {
         ModelEngine::Torch,
         ModelEngine::Convert,
         ModelEngine::Sa3Cpp,
+        ModelEngine::AceMusic,
         ModelEngine::Synthetic,
     ];
 
@@ -662,6 +761,7 @@ impl ModelEngine {
             ModelEngine::Torch => "torch",
             ModelEngine::Convert => "convert",
             ModelEngine::Sa3Cpp => "sa3",
+            ModelEngine::AceMusic => "acemusic",
             ModelEngine::Synthetic => "synthetic",
         }
     }
