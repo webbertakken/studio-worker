@@ -333,20 +333,22 @@ mod tests {
 
     #[test]
     fn everything_lives_under_the_models_root() {
-        let layout = Layout::new(Path::new("/m"));
-        assert_eq!(layout.runtime(), PathBuf::from("/m/acemusic/runtime"));
-        assert_eq!(layout.config(), PathBuf::from("/m/acemusic/config"));
-        assert_eq!(layout.data(), PathBuf::from("/m/acemusic/data"));
-        assert_eq!(layout.songs(), PathBuf::from("/m/acemusic/songs"));
+        let root = Path::new("/m");
+        let state = root.join("acemusic");
+        let layout = Layout::new(root);
+        assert_eq!(layout.runtime(), state.join("runtime"));
+        assert_eq!(layout.config(), state.join("config"));
+        assert_eq!(layout.data(), state.join("data"));
+        assert_eq!(layout.songs(), state.join("songs"));
         assert_eq!(
             layout.weights("ace-music-v1-flash"),
-            PathBuf::from("/m/ace-music-v1-flash")
+            root.join("ace-music-v1-flash")
         );
         let env = layout.env();
         let value = |key: &str| env.iter().find(|(k, _)| k == key).unwrap().1.clone();
         assert_eq!(
             value("ACEMUSIC_RUNTIME_DIR"),
-            Some("/m/acemusic/runtime".into())
+            Some(state.join("runtime").into_os_string())
         );
         assert_eq!(value("VIRTUAL_ENV"), None);
         assert_eq!(value("CONDA_PREFIX"), None);
