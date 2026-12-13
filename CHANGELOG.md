@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.48](https://github.com/webbertakken/studio-worker/compare/studio-worker-v0.4.47...studio-worker-v0.4.48) (2026-12-13)
+
+
+### Features
+
+* songs from words (acemusic engine) ([#323](https://github.com/webbertakken/studio-worker/issues/323)) ([901a467](https://github.com/webbertakken/studio-worker/commit/901a46711189e834a0e076a44d91443dd8329170))
+
 ## [0.4.47](https://github.com/webbertakken/studio-worker/compare/studio-worker-v0.4.46...studio-worker-v0.4.47) (2026-12-12)
 
 
