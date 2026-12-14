@@ -46,6 +46,8 @@ struct MusicBody {
     model: Option<String>,
     #[serde(default)]
     format: Option<String>,
+    #[serde(default, rename = "loop")]
+    looped: bool,
 }
 
 impl MusicBody {
@@ -65,6 +67,7 @@ impl MusicBody {
                 sampler: self.sampler,
                 steps: self.steps,
                 cfg_scale: self.cfg_scale,
+                looped: self.looped,
                 ext: self.format.unwrap_or_else(|| "mp3".into()),
             },
             self.model,

@@ -390,6 +390,10 @@ pub struct MusicParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cfg_scale: Option<f64>,
     /// `mp3` (the default), `flac` or `wav`.
+    /// Whether the end runs into the start (`docs/engines/acemusic.md`, Loop).  Wire-format key:
+    /// `loop`.
+    #[serde(default, rename = "loop", skip_serializing_if = "std::ops::Not::not")]
+    pub looped: bool,
     #[serde(default = "default_music_ext")]
     pub ext: String,
 }

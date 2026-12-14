@@ -381,16 +381,19 @@ impl AceMusicEngine {
             abc = params.abc,
             score = params.score.is_some(),
             ext = %params.ext,
+            looped = params.looped,
             "making a song"
         );
+        // A loop is asked longer, as WAV, and cut into one here (`music::shape`).
+        let asked = music::to_make(&params);
         let started = Instant::now();
         let song = self.service().generate(
             &tool,
             &key,
             keep_warm,
             &mut || self.prepare(&tool, model, source.cli_defaults.max_vram_gib),
-            &api::session_body(&params),
-            &params.ext,
+            &api::session_body(&asked),
+            &asked.ext,
         );
         let elapsed_ms = started.elapsed().as_millis() as u64;
         let song = song.inspect_err(|e| {
@@ -406,10 +409,16 @@ impl AceMusicEngine {
             bytes = song.bytes.len(),
             "song made"
         );
+        let mut meta = song.meta;
+        let (bytes, looped) = music::shape(song.bytes, &params, &meta["plan"])?;
+        if let Some(seconds) = looped {
+            info!(target: TRACE_TARGET, op = "generate", model, seconds, bytes = bytes.len(), "song looped");
+            meta["seconds"] = serde_json::json!(seconds);
+        }
         Ok(TaskResult::Music {
-            bytes: song.bytes,
+            bytes,
             ext: params.ext,
-            meta: song.meta,
+            meta,
         })
     }
 }

@@ -149,6 +149,19 @@ impl Sound {
         Ok(out.into_inner())
     }
 
+    /// The same sound as 16-bit PCM: CD quality, two thirds of the bytes of 24 bits, so two
+    /// minutes of a 48 kHz stereo loop (23 MB) fit the studio's 25 MiB upload.
+    pub fn pcm16(self) -> Self {
+        Self {
+            spec: WavSpec {
+                bits_per_sample: 16,
+                sample_format: SampleFormat::Int,
+                ..self.spec
+            },
+            samples: self.samples,
+        }
+    }
+
     /// Samples per channel.
     pub fn frames(&self) -> usize {
         self.samples.len() / usize::from(self.spec.channels)
@@ -267,6 +280,18 @@ mod tests {
         assert_eq!(sound.samples[2], 0.0);
         assert!(sound.samples[4] < 1.0 && sound.samples[4] > 0.999);
         assert_eq!(sound.to_wav().unwrap(), bytes);
+    }
+
+    #[test]
+    fn a_sound_as_16_bit_pcm_is_written_rounded_and_clamped() {
+        let mut sound = ramp(4, 1);
+        sound.samples = vec![0.25, -0.5, 1.5, -1.5];
+        let wav = sound.pcm16().to_wav().unwrap();
+        let back = Sound::read(&wav).unwrap();
+        assert_eq!(back.spec, spec(1, 16, SampleFormat::Int));
+        assert_eq!(back.samples[..2], [0.25, -0.5]);
+        assert_eq!(back.samples[2], 32_767.0 / 32_768.0);
+        assert_eq!(back.samples[3], -1.0);
     }
 
     #[test]

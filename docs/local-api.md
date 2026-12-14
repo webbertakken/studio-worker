@@ -38,7 +38,7 @@ itself a client of this API (see [daemon control](#daemon-control)).
 | POST   | `/tokenize`     | yes  | `{content, model?, add_special?}` (llama-server shape) | `{tokens: [...]}` from a loaded chat model |
 | POST   | `/mesh`         | yes  | a picture (raw, multipart or JSON) + `model?`, `seed?` | a 3D model, `model/gltf-binary` ([mesh](#mesh)) |
 | POST   | `/sound`        | yes  | `{prompt, seconds?, seed?, loop?, model?, format?}` | a sound, `audio/wav` ([sound](#sound)) |
-| POST   | `/music`        | yes  | `{caption, lyrics?, duration?, seed?, abc?, score?, bpm?, keyscale?, timesignature?, sampling?, sampler?, steps?, cfgScale?, model?, format?}` | a song, `audio/mpeg` etc., its plan in `X-Song-Meta` ([music](#music)) |
+| POST   | `/music`        | yes  | `{caption, lyrics?, duration?, seed?, abc?, score?, bpm?, keyscale?, timesignature?, sampling?, sampler?, steps?, cfgScale?, loop?, model?, format?}` | a song, `audio/mpeg` etc., its plan in `X-Song-Meta` ([music](#music)) |
 | POST   | `/vision/detect` | yes | a picture (raw, multipart or JSON) + `model?`, `minConfidence?`, `iou?` | animals, people, vehicles: boxes and `animalPresent` ([vision](#vision)) |
 | POST   | `/vision/classify` | yes | a picture + `model?`, `minConfidence?`, `topK?` | ranked classes with confidence and taxonomy |
 | POST   | `/vision/species` | yes | a picture + `detector?`, `classifier?`, `minConfidence?`, `iou?`, `topK?` | each detection; each animal with its ranked species |
@@ -617,6 +617,7 @@ Music V1 Flash) or, for `synthetic-music`, a chord keyed by the description. A J
 | `sampler`, `steps`, `cfgScale` | the DiT's solver (`ab3`, `euler16`), steps and guidance |
 | `model` | a catalogue model of kind `music`; the first switched-on one when absent |
 | `format` | `mp3` (the default), `flac` or `wav` |
+| `loop` | `true` makes a loop of whole bars ([acemusic](engines/acemusic.md#loop)); needs `duration`, at most 120, and `format: "wav"` |
 
 Any other field is refused (`400`). The answer is the song (`audio/mpeg`, `audio/flac` or
 `audio/wav`), with what the model planned in the `X-Song-Meta` header: `{seed, seconds, plan: {bpm,
