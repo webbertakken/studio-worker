@@ -17,6 +17,7 @@ import types
 
 from . import common
 from .image_sizes import SizeRefused, aspect_ratio, generation_size
+from .magic_prompt import RunsOn, expand_on_seeds
 
 MEASURE = "pixels"
 REPO = "ideogram-ai/Ideogram-4.6-dev-fp8"
@@ -123,12 +124,19 @@ def _expand(text_encoder, weights, prompt, size, reference, seed):
     from ideogram4 import Qwen3VlLoraMagicPrompt, resolve_lora_dir
 
     magic = Qwen3VlLoraMagicPrompt(text_encoder, resolve_lora_dir(weights), seed=seed)
-    try:
-        caption = magic.expand(
+
+    def expand(on_seed):
+        magic.seed = on_seed
+        return magic.expand(
             prompt,
             aspect_ratio=aspect_ratio(*size),
             reference_images=[reference] if reference is not None else None,
         )
+
+    try:
+        caption = expand_on_seeds(expand, seed, common.log)
+    except RunsOn as error:
+        raise common.BadInput(str(error)) from error
     finally:
         # The adapter and the language-model head (3 GB) leave the GPU with it.
         if magic._hooked_lora is not None:

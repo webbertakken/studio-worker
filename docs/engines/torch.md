@@ -79,6 +79,11 @@ Decisions and licences: `DECISIONS.md`, "Image to 3D".
   left alone.
 - Every prompt goes through the model's magic prompt first: the LoRA on its own text encoder turns the words
   into the structured caption the model is trained on (logged as `caption:`), seeded by the job's seed.
+- The LoRA samples its caption, and on some prompts and seeds it falls into a loop, listing the same elements
+  until upstream's 4096-token limit, which upstream refuses as cut off. A retry on the same seed loops the same
+  way, so the pipeline draws again on the next seed (`pipelines/magic_prompt.py`: `ATTEMPTS`, 2 seeds in all,
+  each logged). Measured: both bench prompts that looped on their own seed made a whole caption on the next. When
+  every seed runs on, the job fails for good as bad input, naming the seeds.
 - Upstream builds each part in float32 on the CPU (37 GB for the transformer) and keeps all of them on the GPU.
   The pipeline builds each part on the meta device and loads it straight from its FP8 checkpoint, and holds one
   large part on the GPU at a time: the text encoder (magic prompt, then encoding), then the transformer.

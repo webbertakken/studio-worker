@@ -13,7 +13,7 @@ use super::stream::{self, Ended, Pipe};
 use super::TRACE_TARGET;
 
 /// The runner's Python files, embedded so a worker carries the version it was built with.
-pub const FILES: [(&str, &str); 11] = [
+pub const FILES: [(&str, &str); 12] = [
     ("runner.py", include_str!("../../../python/runner.py")),
     (
         "pipelines/__init__.py",
@@ -50,6 +50,10 @@ pub const FILES: [(&str, &str); 11] = [
     (
         "pipelines/image_sizes.py",
         include_str!("../../../python/pipelines/image_sizes.py"),
+    ),
+    (
+        "pipelines/magic_prompt.py",
+        include_str!("../../../python/pipelines/magic_prompt.py"),
     ),
     (
         "pipelines/ideogram46.py",
