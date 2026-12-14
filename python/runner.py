@@ -3,7 +3,8 @@
     python -u runner.py <request.json>
 
 stdout carries events only, one JSON object per line; everything else anything prints goes to
-stderr. Exit codes: 0 done, 2 out of device memory, 3 bad input, 1 anything else.
+stderr. Exit codes: 0 done, 2 out of device memory within the budget, 3 bad input, 4 out of device
+memory other programs hold, 1 anything else.
 """
 
 import importlib
@@ -18,6 +19,7 @@ EXIT_DONE = 0
 EXIT_INTERNAL = 1
 EXIT_OUT_OF_MEMORY = 2
 EXIT_BAD_INPUT = 3
+EXIT_DEVICE_BUSY = 4
 # How often the runner checks that the worker that started it still runs.
 PARENT_WATCH_SECONDS = 2.0
 GIB = 1024 ** 3
@@ -73,6 +75,7 @@ def main(argv):
         request = json.load(file)
 
     from pipelines.common import BadInput
+    from pipelines.device_memory import out_of_memory_class
 
     try:
         import torch
@@ -105,8 +108,12 @@ def main(argv):
         traceback.print_exc()
         # torch's message runs on for lines about allocator settings: its first two sentences say it.
         text = str(error).splitlines()[0] if str(error) else "CUDA out of memory"
-        emit("failed", **{"class": "out_of_memory", "message": ". ".join(text.split(". ")[:2])})
-        return EXIT_OUT_OF_MEMORY
+        held = torch.cuda.memory_reserved()
+        failure = out_of_memory_class(text, held, request["budgetGib"])
+        print(f"[runner] {failure}: held {held / GIB:.2f} GiB of the {request['budgetGib']} GiB budget",
+              file=sys.stderr)
+        emit("failed", **{"class": failure, "message": ". ".join(text.split(". ")[:2])})
+        return EXIT_DEVICE_BUSY if failure == "device_busy" else EXIT_OUT_OF_MEMORY
     except Exception as error:
         traceback.print_exc()
         emit("failed", **{"class": "internal", "message": f"{type(error).__name__}: {error}"})
