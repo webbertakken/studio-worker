@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.4.49](https://github.com/webbertakken/studio-worker/compare/studio-worker-v0.4.48...studio-worker-v0.4.49) (2026-12-14)
+
+
+### Features
+
+* **music:** a song can loop on whole bars ([#329](https://github.com/webbertakken/studio-worker/issues/329)) ([a0d7e9f](https://github.com/webbertakken/studio-worker/commit/a0d7e9fa887deb6fefd5285655e11db0013c4c9d))
+
+
+### Bug Fixes
+
+* **torch:** a card other programs fill is retried ([#328](https://github.com/webbertakken/studio-worker/issues/328)) ([1b73e3f](https://github.com/webbertakken/studio-worker/commit/1b73e3fab1066d85af7ad721a6083baa275ab9eb))
+
 ## [0.4.48](https://github.com/webbertakken/studio-worker/compare/studio-worker-v0.4.47...studio-worker-v0.4.48) (2026-12-13)
 
 
