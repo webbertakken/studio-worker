@@ -38,6 +38,10 @@ pub enum TorchError {
     /// The run needed more device memory than its budget.
     #[error("out of device memory within the {budget_gib} GiB budget: {message}")]
     OutOfMemory { budget_gib: f32, message: String },
+    /// The device ran out of memory before the run reached its budget: other programs on the
+    /// machine held the rest of the card.  A later run, admitted when the memory is free, may fit.
+    #[error("the device ran out of memory before the {budget_gib} GiB budget did (other programs hold it): {message}")]
+    DeviceBusy { budget_gib: f32, message: String },
     /// The runner failed otherwise; `tail` holds the last lines it printed.
     #[error("the runner failed ({status}): {message}{}", tail_block(tail))]
     Runner {
@@ -122,6 +126,11 @@ mod tests {
         assert!(!TorchError::Timeout(Duration::from_secs(60)).is_permanent());
         assert!(!TorchError::InvalidGlb("x".into()).is_permanent());
         assert!(!TorchError::InvalidImage("x".into()).is_permanent());
+        assert!(!TorchError::DeviceBusy {
+            budget_gib: 13.5,
+            message: "x".into()
+        }
+        .is_permanent());
         assert!(!TorchError::MissingTool {
             tool: "git",
             remedy: "install git"

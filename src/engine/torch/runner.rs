@@ -13,7 +13,7 @@ use super::stream::{self, Ended, Pipe};
 use super::TRACE_TARGET;
 
 /// The runner's Python files, embedded so a worker carries the version it was built with.
-pub const FILES: [(&str, &str); 10] = [
+pub const FILES: [(&str, &str); 11] = [
     ("runner.py", include_str!("../../../python/runner.py")),
     (
         "pipelines/__init__.py",
@@ -22,6 +22,10 @@ pub const FILES: [(&str, &str); 10] = [
     (
         "pipelines/common.py",
         include_str!("../../../python/pipelines/common.py"),
+    ),
+    (
+        "pipelines/device_memory.py",
+        include_str!("../../../python/pipelines/device_memory.py"),
     ),
     (
         "pipelines/pixal3d.py",
@@ -56,6 +60,7 @@ pub const FILES: [(&str, &str); 10] = [
 /// Exit codes the runner ends with besides 0.
 const EXIT_OUT_OF_MEMORY: i32 = 2;
 const EXIT_BAD_INPUT: i32 = 3;
+const EXIT_DEVICE_BUSY: i32 = 4;
 
 /// What the runner is asked to do: `request.json`.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -92,6 +97,8 @@ pub struct RunRequest {
 #[serde(rename_all = "snake_case")]
 pub enum FailureClass {
     OutOfMemory,
+    /// Out of device memory within the budget: other programs held the rest of the card.
+    DeviceBusy,
     BadInput,
     Internal,
 }
@@ -213,6 +220,12 @@ pub fn outcome(
         .unwrap_or_else(|| "the runner said nothing about why".into());
     match (status.code(), &failure, done) {
         (Some(0), _, Some(report)) => Ok(report),
+        (Some(EXIT_DEVICE_BUSY), _, _) | (_, Some((FailureClass::DeviceBusy, _)), _) => {
+            Err(TorchError::DeviceBusy {
+                budget_gib,
+                message,
+            })
+        }
         (Some(EXIT_OUT_OF_MEMORY), _, _) | (_, Some((FailureClass::OutOfMemory, _)), _) => {
             Err(TorchError::OutOfMemory {
                 budget_gib,
@@ -391,6 +404,16 @@ mod tests {
                 message: "CUDA out of memory".into()
             }
         );
+        assert_eq!(
+            serde_json::from_str::<Event>(
+                r#"{"event":"failed","class":"device_busy","message":"CUDA out of memory"}"#
+            )
+            .unwrap(),
+            Event::Failed {
+                class: FailureClass::DeviceBusy,
+                message: "CUDA out of memory".into()
+            }
+        );
         assert!(serde_json::from_str::<Event>("Loading weights").is_err());
     }
 
@@ -415,6 +438,22 @@ mod tests {
                 t
             ),
             Err(TorchError::OutOfMemory { .. })
+        ));
+        // Exit 4, the device-busy class: other programs held the memory, not the budget.
+        assert!(matches!(
+            outcome(
+                exited(4),
+                None,
+                Some((FailureClass::DeviceBusy, "Tried to allocate 6.00 GiB".into())),
+                13.5,
+                t
+            ),
+            Err(TorchError::DeviceBusy { budget_gib, message })
+                if budget_gib == 13.5 && message.contains("6.00 GiB")
+        ));
+        assert!(matches!(
+            outcome(exited(4), None, None, 13.5, t),
+            Err(TorchError::DeviceBusy { .. })
         ));
         assert!(matches!(
             outcome(exited(3), None, Some((FailureClass::BadInput, "empty".into())), 16.0, t),

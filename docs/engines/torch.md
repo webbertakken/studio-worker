@@ -218,9 +218,14 @@ environment (numpy 2, transformers 4.57, diffusers 0.37) cannot hold, hence two 
 | --- | --- |
 | `stage` | `name` (`prepare`, `load`, `preprocess`, `prompt`, `encode`, `generate`, `export`) |
 | `done` | `bytes`, `vramPeakGib`, `seconds`; `triangles` (mesh), `tokens` (svg) or `pixels` (image) |
-| `failed` | `class` (`out_of_memory`, `bad_input`, `internal`), `message` |
+| `failed` | `class` (`out_of_memory`, `device_busy`, `bad_input`, `internal`), `message` |
 
-- Exit codes: 0 done, 2 out of memory, 3 bad input, 1 anything else.
+- Exit codes: 0 done, 2 out of memory within the budget, 3 bad input, 4 out of device memory other
+  programs hold, 1 anything else.
+- Out of device memory, the runner compares what it held (`torch.cuda.memory_reserved`) plus the allocation
+  torch tried with the budget (`pipelines/device_memory.py`): past the budget it is `out_of_memory`, the
+  job's own; within it, `device_busy`: the card's free memory ran out first, since other programs on the
+  machine (a browser, a media server) took it after the job was admitted.
 - `TQDM_DISABLE=1` keeps progress bars out of the log; `PYTHONUNBUFFERED=1` keeps lines live.
 - Both pipes stream into tracing (`op="runner"`), so the job log shows the run as it happens.
 - The runner dies with the worker: `PR_SET_PDEATHSIG` and a parent watch.
@@ -233,6 +238,7 @@ environment (numpy 2, transformers 4.57, diffusers 0.37) cannot hold, hence two 
 | `TorchError::Provision` | a provisioning step failed | yes |
 | `TorchError::BadInput` | the picture cannot be read, an image job asks what the model cannot do, or the pipeline refuses it | no |
 | `TorchError::OutOfMemory` | the run passed its budget | no |
+| `TorchError::DeviceBusy` | the card ran out of memory before the budget did: other programs hold it | yes |
 | `TorchError::Runner` | the runner failed otherwise (exit code, last lines) | yes |
 | `TorchError::Timeout` | `RUN_TIMEOUT` passed | yes |
 | `TorchError::InvalidGlb` | the output is missing or not a GLB | yes |
