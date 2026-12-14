@@ -2,11 +2,14 @@
 //! engine's stand-in song (`docs/engines/acemusic.md`).  Pure, so the `music` kind is tested
 //! without a GPU.
 
+use anyhow::{bail, Context};
 use hound::{SampleFormat, WavSpec};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
-use crate::sound::Sound;
+#[cfg(test)]
+use crate::sound::LOOP_OVERLAP_MAX_SECONDS;
+use crate::sound::{loop_overlap_seconds, Sound};
 use crate::types::MusicParams;
 
 /// The longest song ACE Music makes, in seconds: the service counts anything longer as this.
@@ -53,20 +56,141 @@ pub fn check(params: &MusicParams, max_seconds: Option<f32>) -> Result<(), Refus
             ));
         }
     }
+    if params.looped {
+        match params.duration {
+            None => return refuse("a loop needs a length: the duration is not set".into()),
+            Some(seconds) if seconds > LOOP_MAX_SECONDS => {
+                return refuse(format!(
+                    "a loop lasts at most {LOOP_MAX_SECONDS} seconds, not {seconds}"
+                ))
+            }
+            Some(_) => {}
+        }
+    }
+    if params.looped && params.ext == "mp3" {
+        return refuse(
+            "a loop is made as flac or wav: mp3 pads its ends, so its seam would click".into(),
+        );
+    }
     if params.score.as_deref().is_some_and(|s| s.trim().is_empty()) {
         return refuse("a score to follow is blank".into());
     }
     Ok(())
 }
 
+/// The longest loop: two minutes of 16-bit FLAC stay well under the studio's 25 MiB upload.
+pub const LOOP_MAX_SECONDS: f64 = 120.0;
+
+/// The words a loop's description gets: ACE Music has no loop mode, so the song is asked to
+/// keep one groove from its first second to its last.
+pub const LOOP_WORDS: &str = "seamless loop, steady groove, no intro, no outro, no fade";
+
+/// The seconds a loop is asked for past its length and overlap, so it can be cut to the whole
+/// bars nearest its length: half a bar of 4/4 at 60 bpm.  Safe range 0..=4.
+pub const LOOP_BAR_MARGIN_SECONDS: f64 = 2.0;
+
+/// What the engine asks the model for: as asked, or for a loop its length, its overlap
+/// ([`loop_overlap_seconds`]) and [`LOOP_BAR_MARGIN_SECONDS`], with [`LOOP_WORDS`], as WAV for
+/// [`shape`] to cut.
+pub fn to_make(params: &MusicParams) -> MusicParams {
+    match params.duration {
+        Some(seconds) if params.looped => MusicParams {
+            caption: format!("{}, {LOOP_WORDS}", params.caption),
+            duration: Some(
+                seconds + f64::from(loop_overlap_seconds(seconds as f32)) + LOOP_BAR_MARGIN_SECONDS,
+            ),
+            ext: "wav".into(),
+            ..params.clone()
+        },
+        _ => params.clone(),
+    }
+}
+
+/// A number the plan wrote as a number or as text (`"4"`, `"4/4"`: its first number).
+fn plan_number(value: &Value) -> Option<f64> {
+    match value {
+        Value::Number(n) => n.as_f64(),
+        Value::String(s) => s
+            .split(|c: char| !c.is_ascii_digit() && c != '.')
+            .next()?
+            .parse()
+            .ok(),
+        _ => None,
+    }
+    .filter(|n| n.is_finite() && *n > 0.0)
+}
+
+/// The seconds a bar of the song's `plan` lasts: its beats per bar (4 when unsaid) at its tempo;
+/// `None` without a tempo.
+pub fn bar_seconds(plan: &Value) -> Option<f64> {
+    let bpm = plan_number(&plan["bpm"])?;
+    let beats = plan_number(&plan["timesignature"]).unwrap_or(4.0);
+    Some(60.0 / bpm * beats)
+}
+
+/// How long a loop asked `seconds` lasts when `available` seconds can be looped: the whole bars
+/// nearest `seconds` (at least one) when the bar is known, fewer when those do not fit; else
+/// `seconds`.  A seam inside a bar would shift the beat on every pass.
+pub fn loop_seconds(seconds: f64, bar: Option<f64>, available: f64) -> f64 {
+    let Some(bar) = bar else { return seconds };
+    let nearest = (seconds / bar).round().max(1.0);
+    let fitting = (available / bar + 1e-9).floor();
+    nearest.min(fitting).max(1.0) * bar
+}
+
+/// A song made from [`to_make`]'s request, shaped into what was asked, with its length: a song
+/// as it came, or a loop of [`loop_seconds`] whose overlap is crossfaded into its start (equal
+/// power, `sound::Sound::looped`) and written as asked.  `plan` is the model's plan (its tempo
+/// and metre).  A loop made too short for its length and overlap is refused.
+pub fn shape(
+    made: Vec<u8>,
+    params: &MusicParams,
+    plan: &Value,
+) -> anyhow::Result<(Vec<u8>, Option<f64>)> {
+    let Some(seconds) = params.duration.filter(|_| params.looped) else {
+        return Ok((made, None));
+    };
+    let song = Sound::read(&made).context("reading the loop's song")?;
+    let overlap_seconds = f64::from(loop_overlap_seconds(seconds as f32));
+    let length = loop_seconds(
+        seconds,
+        bar_seconds(plan),
+        f64::from(song.seconds()) - overlap_seconds,
+    );
+    let frames = song.frames_in(length as f32);
+    let overlap = song.frames_in(overlap_seconds as f32).max(1);
+    if song.frames() < frames + overlap {
+        bail!(
+            "the loop's song is shorter than its length and overlap: {:.3} s of {:.3} s",
+            song.seconds(),
+            length + overlap_seconds
+        );
+    }
+    let rate = f64::from(song.spec.sample_rate);
+    let bytes = song
+        .cut(frames + overlap)
+        .looped(frames)?
+        .encode(&params.ext)?;
+    Ok((bytes, Some(frames as f64 / rate)))
+}
+
 /// The seconds the synthetic song lasts: the asked length, else 4.
 const SYNTHETIC_DEFAULT_SECONDS: f64 = 4.0;
 
 /// The synthetic engine's song: a chord keyed by the description, as long as asked (16-bit
-/// stereo, 22 050 Hz WAV whatever the asked format), and a plan like the model's, so the studio
-/// path is tested without a GPU.
+/// stereo, 22 050 Hz WAV whatever the asked format; a loop as asked, of whole bars), and a plan
+/// like the model's, so the studio path is tested without a GPU.
 pub fn synthetic(params: &MusicParams) -> anyhow::Result<(Vec<u8>, Value)> {
     check(params, None)?;
+    let (made, mut meta) = synthetic_song(&to_make(params))?;
+    let (bytes, looped) = shape(made, params, &meta["plan"])?;
+    if let Some(seconds) = looped {
+        meta["seconds"] = json!(seconds);
+    }
+    Ok((bytes, meta))
+}
+
+fn synthetic_song(params: &MusicParams) -> anyhow::Result<(Vec<u8>, Value)> {
     let digest = Sha256::digest(params.caption.as_bytes());
     let root = 110.0 + f32::from(digest[0]);
     let seconds = params.duration.unwrap_or(SYNTHETIC_DEFAULT_SECONDS);
@@ -228,5 +352,139 @@ mod tests {
             ..params()
         })
         .is_err());
+    }
+}
+
+#[cfg(test)]
+mod loop_tests {
+    use super::*;
+
+    fn looped(seconds: f64, ext: &str) -> MusicParams {
+        MusicParams {
+            caption: "dusty boom-bap drums".into(),
+            duration: Some(seconds),
+            looped: true,
+            ext: ext.into(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_loop_is_refused_as_mp3_past_two_minutes_and_without_a_length() {
+        let refusal = |params: MusicParams| check(&params, None).unwrap_err().to_string();
+        assert!(refusal(looped(20.0, "mp3")).contains("flac or wav"));
+        assert!(refusal(looped(121.0, "flac")).contains("at most 120"));
+        let open = MusicParams {
+            duration: None,
+            ..looped(20.0, "flac")
+        };
+        assert!(refusal(open).contains("length"));
+        check(&looped(120.0, "flac"), None).unwrap();
+    }
+
+    #[test]
+    fn a_loop_is_asked_longer_by_its_overlap_and_margin_as_wav_with_loop_words() {
+        let made = to_make(&looped(20.0, "flac"));
+        let overlap = f64::from(LOOP_OVERLAP_MAX_SECONDS);
+        assert_eq!(
+            made.duration,
+            Some(20.0 + overlap + LOOP_BAR_MARGIN_SECONDS)
+        );
+        assert_eq!(made.ext, "wav");
+        assert_eq!(made.caption, format!("dusty boom-bap drums, {LOOP_WORDS}"));
+        let short = to_make(&looped(4.0, "flac"));
+        assert_eq!(short.duration, Some(4.0 + 1.0 + LOOP_BAR_MARGIN_SECONDS));
+    }
+
+    #[test]
+    fn a_song_that_is_no_loop_is_made_and_kept_as_asked() {
+        let asked = MusicParams {
+            looped: false,
+            ..looped(20.0, "mp3")
+        };
+        assert_eq!(to_make(&asked), asked);
+        let (bytes, seconds) = shape(b"mp3 bytes".to_vec(), &asked, &Value::Null).unwrap();
+        assert_eq!((bytes.as_slice(), seconds), (b"mp3 bytes".as_slice(), None));
+    }
+
+    #[test]
+    fn a_bar_lasts_its_beats_at_the_plans_tempo() {
+        assert_eq!(
+            bar_seconds(&json!({ "bpm": 120, "timesignature": 3 })),
+            Some(1.5)
+        );
+        assert_eq!(
+            bar_seconds(&json!({ "bpm": "60", "timesignature": "4/4" })),
+            Some(4.0)
+        );
+        assert_eq!(
+            bar_seconds(&json!({ "bpm": 120 })),
+            Some(2.0),
+            "4/4 when unsaid"
+        );
+        assert_eq!(bar_seconds(&json!({ "bpm": 0 })), None);
+        assert_eq!(bar_seconds(&json!({ "keyscale": "A minor" })), None);
+        assert_eq!(bar_seconds(&Value::Null), None);
+    }
+
+    #[test]
+    fn a_loop_lasts_the_whole_bars_nearest_its_length_that_fit() {
+        // 83 bpm in 4/4: a bar is 2.892 s, so 20 s is nearest 7 bars.
+        let bar = 60.0 / 83.0 * 4.0;
+        assert!((loop_seconds(20.0, Some(bar), 22.0) - 7.0 * bar).abs() < 1e-9);
+        // Only 6 bars fit in what was made.
+        assert!((loop_seconds(20.0, Some(bar), 20.0) - 6.0 * bar).abs() < 1e-9);
+        // Never fewer than one bar, and the asked length without a tempo.
+        assert_eq!(loop_seconds(1.0, Some(4.0), 10.0), 4.0);
+        assert_eq!(loop_seconds(20.0, None, 22.0), 20.0);
+    }
+
+    /// A stereo sine of `seconds` at 22 050 Hz, as WAV bytes.
+    fn sine(seconds: f64) -> Vec<u8> {
+        let spec = WavSpec {
+            channels: 2,
+            sample_rate: 22_050,
+            bits_per_sample: 16,
+            sample_format: SampleFormat::Int,
+        };
+        let frames = (seconds * 22_050.0).round() as usize;
+        let samples = (0..frames)
+            .flat_map(|n| {
+                let s = 0.5 * (n as f32 / 22_050.0 * std::f32::consts::TAU * 441.0).sin();
+                [s, s]
+            })
+            .collect();
+        Sound { spec, samples }.to_wav().unwrap()
+    }
+
+    #[test]
+    fn a_loop_is_cut_to_whole_bars_and_written_as_asked() {
+        let plan = json!({ "bpm": 120, "timesignature": 4 });
+        let (wav, seconds) = shape(sine(7.0), &looped(5.0, "wav"), &plan).unwrap();
+        assert_eq!(seconds, Some(6.0), "5 s at 2 s a bar rounds to 3 bars");
+        assert_eq!(Sound::read(&wav).unwrap().frames(), 6 * 22_050);
+        let (flac, _) = shape(sine(7.0), &looped(5.0, "flac"), &plan).unwrap();
+        assert_eq!(&flac[..4], b"fLaC");
+        let (free, seconds) = shape(sine(7.0), &looped(5.0, "wav"), &Value::Null).unwrap();
+        assert_eq!(seconds, Some(5.0), "the asked length without a tempo");
+        assert_eq!(Sound::read(&free).unwrap().frames(), 5 * 22_050);
+    }
+
+    #[test]
+    fn a_loop_made_shorter_than_its_overlap_needs_is_refused() {
+        let err = shape(sine(4.0), &looped(4.0, "flac"), &Value::Null).unwrap_err();
+        assert!(format!("{err:#}").contains("shorter"), "{err:#}");
+    }
+
+    #[test]
+    fn the_synthetic_loop_lasts_whole_bars_of_its_plan() {
+        let (bytes, meta) = synthetic(&MusicParams {
+            bpm: Some(90),
+            ..looped(3.0, "wav")
+        })
+        .unwrap();
+        // 90 bpm in 4/4: a bar is 2.667 s.
+        assert_eq!(Sound::read(&bytes).unwrap().frames(), 58_800);
+        assert!((meta["seconds"].as_f64().unwrap() - 8.0 / 3.0).abs() < 1e-3);
     }
 }

@@ -393,6 +393,7 @@ mod tests {
             sampler: Some("euler16".into()),
             steps: Some(20),
             cfg_scale: Some(1.5),
+            looped: false,
             ext: "flac".into(),
         });
         assert_eq!(

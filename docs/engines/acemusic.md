@@ -23,7 +23,8 @@ Music made with this engine comes from **ACE Music V1 Flash** by [ACE Music](htt
 ## The music kind
 
 - A `music` task: `{ "kind": "music", "caption", "lyrics"?, "duration"?, "seed"?, "abc"?, "score"?,
-  "bpm"?, "keyscale"?, "timesignature"?, "sampling"?, "sampler"?, "steps"?, "cfgScale"?, "ext"? }`.
+  "bpm"?, "keyscale"?, "timesignature"?, "sampling"?, "sampler"?, "steps"?, "cfgScale"?, "loop"?,
+  "ext"? }`.
   - `caption`: how it should sound (genre, voice, instruments, mood); required, not blank.
   - `lyrics`: lines in sections tagged like `[Verse 1]` or `[Chorus - Full Band]`; empty for an
     instrumental. Description and lyrics together hold at most 4096 characters.
@@ -37,6 +38,8 @@ Music made with this engine comes from **ACE Music V1 Flash** by [ACE Music](htt
   - `sampling`: `{ plan?, abc?, music? }`, each `{ temperature?, topK?, topP?, penalty?, window? }`;
     `sampler` (`ab3` or `euler16`), `steps`, `cfgScale`: the DiT's. Left out, the service's
     evaluated defaults apply.
+  - `loop: true` makes a loop ([Loop](#loop)): it needs a `duration` of at most 120 seconds and
+    `flac` or `wav`.
   - `ext`: `mp3` (the default), `flac` or `wav`.
 - The result is `TaskResult::Music { bytes, ext, meta }`. A studio job's upload carries `meta` as
   `generationMeta`: `{ "seed", "seconds", "plan": { "bpm", "keyscale", "timesignature",
@@ -46,7 +49,7 @@ Music made with this engine comes from **ACE Music V1 Flash** by [ACE Music](htt
   local catalogue, and only where ACE Music runs ([platforms](#platforms)). An offer of a model
   not switched on here is rejected `model_switched_off`.
 - **What can never be made fails for good**: a blank caption, text past 4096 characters, another
-  format, a length past `maxSeconds`, a blank score, or a request the service answers `400` is a
+  format, a length past `maxSeconds`, a loop without a length, past 120 s or as mp3, a blank score, or a request the service answers `400` is a
   `music::Refusal`, so a studio job ends `retryable: false`. A song the service ends without music
   (failed, stopped, past 30 minutes) is not: another try may succeed.
 - Order of releases: the studio learns `music`, `ace-music` and `generationMeta` on music jobs and
@@ -82,6 +85,24 @@ Every `acemusic` command runs with those variables, without `VIRTUAL_ENV`, `COND
 `ACEMUSIC_HOST`, in the temporary folder: the program takes a folder holding `acemusic/` above its
 working folder for a source checkout of its own.
 
+## Loop
+
+ACE Music has no loop mode, so the engine makes one (`music::to_make`, `music::shape`), as
+[sa3](sa3.md#loop) does for a sound:
+
+- It asks for the length, the overlap (a quarter of the length, at most 1 s) and a 2 s margin, as
+  WAV, with "seamless loop, steady groove, no intro, no outro, no fade" added to the caption.
+- It cuts the loop to the whole bars nearest the asked length, at the plan's tempo and metre (4/4
+  when the plan says none), fewer when those do not fit: a seam inside a bar shifts the beat on
+  every pass. Without a tempo it keeps the asked length. `meta.seconds` is the loop's length.
+- It crossfades the overlap that follows the loop into its start with equal-power curves and
+  writes the loop as asked: 16-bit FLAC (`flacenc`, pure Rust) or WAV. Mp3 is refused: its
+  encoder pads both ends, so the seam would click.
+- Measured on an RTX 4090 (83 bpm, 4/4, 20 s asked): 7 bars, 20.241 s, 1.9 MB of FLAC. The seam's
+  largest sample jump is 0.004, against 0.27 for a plain cut. The beat envelope across the seam
+  matches the bar before it at a correlation of 0.67; inside the loop the median is 0.55. A
+  20.000 s loop of the same song falls to 0.42 at its seam.
+
 ## Per-job flow
 
 1. **Check** the task (above); refuse before anything runs.
@@ -97,7 +118,7 @@ working folder for a source checkout of its own.
       ready once `GET /api/info` says `readiness: ready` (first start 213 s while vLLM compiles,
       about 45 s after); `failed`, an exit or 15 minutes without readiness fails the job with the
       service's last output lines.
-5. **Song**: `POST /api/sessions` with the options set (one song, `batch: 1`); `GET
+5. **Song**: `POST /api/sessions` with the options set (a loop's as [Loop](#loop) asks them) (one song, `batch: 1`); `GET
    /api/sessions/{id}/events?since=N` every 0.75 s (a full page of 256 is followed at once) into
    the seed, plan, score and length; the final status `complete` fetches `GET
    /api/sessions/{id}/{ext}`; any other (`failed` with its last `error`) fails the job. Either way

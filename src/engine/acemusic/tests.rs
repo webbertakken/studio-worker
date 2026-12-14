@@ -128,7 +128,22 @@ impl ServiceClient for Client {
         ] }))
     }
     fn audio(&self, _port: u16, _id: &str, ext: &str) -> Result<Vec<u8>> {
-        Ok(format!("{ext} song").into_bytes())
+        if ext != "wav" {
+            return Ok(format!("{ext} song").into_bytes());
+        }
+        // A WAV as long as the last song asked, at 1 000 frames a second.
+        let seconds = self.0.bodies.lock().last().unwrap()["duration"]
+            .as_f64()
+            .unwrap();
+        let spec = hound::WavSpec {
+            channels: 1,
+            sample_rate: 1_000,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        };
+        let frames = (seconds * 1_000.0).round() as usize;
+        let samples = (0..frames).map(|n| (n % 100) as f32 / 200.0).collect();
+        crate::sound::Sound { spec, samples }.to_wav()
     }
     fn stop(&self, _port: u16, _id: &str) -> Result<()> {
         Ok(())
@@ -443,4 +458,43 @@ fn the_platforms_ace_music_runs_on() {
         .unwrap()
         .contains("Apple silicon"));
     assert!(platform_refusal("linux", "aarch64", true).is_some());
+}
+
+#[test]
+fn a_loop_is_asked_longer_as_wav_and_comes_back_as_flac_of_whole_bars() {
+    let rig = rig();
+    let Task::Music(song) = task("dusty drums") else {
+        unreachable!()
+    };
+    let looped = Task::Music(MusicParams {
+        lyrics: String::new(),
+        looped: true,
+        ext: "flac".into(),
+        ..song
+    });
+    let made = rig
+        .engine
+        .dispatch_with_source(MODEL, looped, &source())
+        .unwrap();
+    let TaskResult::Music { bytes, ext, meta } = made else {
+        panic!("expected a song")
+    };
+    assert_eq!(ext, "flac");
+    let body = &rig.service.bodies.lock()[0];
+    assert_eq!(
+        body["duration"], 33.0,
+        "30 s, a 1 s overlap and a 2 s margin"
+    );
+    // 118 bpm in 4/4: 15 bars of 2.034 s.
+    assert!(
+        (meta["seconds"].as_f64().unwrap() - 30.508).abs() < 1e-3,
+        "{meta}"
+    );
+    assert_eq!(
+        body["caption"],
+        format!("dusty drums, {}", crate::music::LOOP_WORDS)
+    );
+    let mut reader = claxon::FlacReader::new(std::io::Cursor::new(bytes)).unwrap();
+    assert_eq!(reader.streaminfo().samples, Some(30_508));
+    assert_eq!(reader.samples().count(), 30_508);
 }
