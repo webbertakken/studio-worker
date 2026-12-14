@@ -123,6 +123,7 @@ pub mod multi;
 pub mod onnx;
 #[cfg(any(feature = "image-onnx", feature = "stt-stream", feature = "vision"))]
 pub mod onnx_provision;
+pub mod options;
 #[cfg(feature = "stt-stream")]
 pub mod parakeet;
 pub mod sa3;

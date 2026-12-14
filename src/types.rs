@@ -150,6 +150,10 @@ pub struct ImageParams {
     pub seed: Option<u64>,
     #[serde(default = "default_image_ext")]
     pub ext: String,
+    /// Model options passed to `sd-cli` as flags (`engine::options`); a key overrides the typed
+    /// field of the same meaning (`steps`, `cfg_scale`, `sampling_method`).
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub options: crate::engine::options::ModelOptions,
 }
 
 fn default_image_dim() -> u32 {
@@ -396,6 +400,10 @@ pub struct MusicParams {
     pub looped: bool,
     #[serde(default = "default_music_ext")]
     pub ext: String,
+    /// Model options merged untouched into the service's request (`engine::options`); a key
+    /// overrides the typed field of the same name.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub options: crate::engine::options::ModelOptions,
 }
 
 fn default_music_ext() -> String {

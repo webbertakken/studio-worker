@@ -247,10 +247,34 @@ In production (0.4.38, the same card, 37 studio pictures on 15 November 2026): t
 in 0.8 s, its first picture takes 10.8 s, every next one 0.92 to 1.35 s (median 0.99 s). The
 binary upload after each picture then takes about 1.2 s, more than the picture itself.
 
+## Model options
+
+A job's `options` map (`engine::options`) becomes `sd-cli` flags. The worker checks each
+value's shape; `sd-cli` checks its range. A key off this list, or a value of the wrong shape, is
+refused before anything is provisioned (`OptionRefusal`, permanent), naming it.
+
+| Key | Flag | Value |
+| --- | --- | --- |
+| `steps` | `--steps` | whole number from 1; overrides the job's `steps` and the model's default |
+| `cfg_scale` | `--cfg-scale` | number; overrides the job's `cfgScale` and the model's default |
+| `sampling_method` | `--sampling-method` | word; overrides the job's `samplingMethod` and the model's default |
+| `scheduler` | `--scheduler` | word (`discrete`, `karras`, `exponential`, `ays`, `simple`, ...) |
+| `clip_skip` | `--clip-skip` | whole number |
+| `guidance` | `--guidance` | number (distilled guidance, Flux) |
+| `img_cfg_scale` | `--img-cfg-scale` | number |
+| `eta` | `--eta` | number |
+| `slg_scale`, `skip_layer_start`, `skip_layer_end` | `--slg-scale`, `--skip-layer-start`, `--skip-layer-end` | number |
+| `rng`, `sampler_rng` | `--rng`, `--sampler-rng` | word (`std_default`, `cuda`, `cpu`) |
+| `timestep_shift` | `--timestep-shift` | whole number |
+
+A word is letters, digits and `_ + . -`, never starting with `-`. Paths, ports, outputs and
+load-time flags are never options.
+
 ## Warm server
 
 A job is warm-eligible when its model's `keepWarmSeconds` is above 0, it has no init image, no
-reference image, no mask and no LoRA, and `sd-server` stands beside the resolved `sd-cli` (the
+reference image, no mask, no LoRA and no option besides `steps`, `cfg_scale` and
+`sampling_method`, and `sd-server` stands beside the resolved `sd-cli` (the
 pinned release ships both). A warm-eligible job runs on the warm server; any other runs `sd-cli`.
 
 - Start: `sd-server --listen-ip 127.0.0.1 --listen-port <port>` with the load-time arguments

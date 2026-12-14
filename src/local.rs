@@ -36,6 +36,8 @@ pub struct LocalImageRequest {
     pub mask_url: Option<String>,
     /// img2img strength (0 keeps the base, 1 repaints it).
     pub denoise: Option<f32>,
+    /// Model options for the engine (`engine::options`).
+    pub options: crate::engine::options::ModelOptions,
 }
 
 /// The inline input images of a local request, refused unless each is a `data:` URL: the local
@@ -138,6 +140,7 @@ pub fn run_image(
         ref_image_url: req.ref_image_url.clone(),
         mask_url: req.mask_url.clone(),
         denoise: req.denoise,
+        options: req.options.clone(),
     };
 
     dispatch_and_record(engine, model, observers, &req.prompt, Task::Image(params))

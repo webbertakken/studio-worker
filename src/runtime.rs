@@ -1525,6 +1525,9 @@ pub fn is_permanent_failure(e: &anyhow::Error) -> bool {
             || cause.downcast_ref::<crate::sound::Refusal>().is_some()
             || cause.downcast_ref::<crate::music::Refusal>().is_some()
             || cause
+                .downcast_ref::<crate::engine::options::OptionRefusal>()
+                .is_some()
+            || cause
                 .downcast_ref::<crate::engine::torch::TorchError>()
                 .is_some_and(crate::engine::torch::TorchError::is_permanent)
             || cause

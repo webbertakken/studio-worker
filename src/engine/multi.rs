@@ -44,6 +44,22 @@ fn refuse_unreadable_images(model: &str, task: &Task, source: Option<&ModelSourc
     })
 }
 
+/// A task carrying options its model's engine does not take is refused here, before any engine
+/// runs or downloads (`engine::options`).
+fn refuse_unknown_options(model: &str, task: &Task, engine: &ModelEngine) -> Result<()> {
+    crate::engine::options::check(engine, task).map_err(|refusal| {
+        warn!(
+            target: TRACE_TARGET,
+            op = "options",
+            model,
+            engine = engine.backend(),
+            reason = %refusal,
+            "refusing a task whose options the engine does not take"
+        );
+        refusal.into()
+    })
+}
+
 impl MultiEngine {
     pub fn new(engines: Vec<Box<dyn Engine>>) -> Self {
         Self { engines }
@@ -123,6 +139,8 @@ impl Engine for MultiEngine {
 
     fn dispatch(&self, model: &str, task: Task) -> Result<TaskResult> {
         refuse_unreadable_images(model, &task, None)?;
+        // Without a model source the engine is unknown, so no option can be checked: none is taken.
+        refuse_unknown_options(model, &task, &ModelEngine::Synthetic)?;
         let kind = task.kind();
         let Some(engine) = self.pick_for(kind, model) else {
             bail!(
@@ -142,6 +160,7 @@ impl Engine for MultiEngine {
         source: &crate::types::ModelSource,
     ) -> Result<TaskResult> {
         refuse_unreadable_images(model, &task, Some(source))?;
+        refuse_unknown_options(model, &task, &source.engine)?;
         let kind = task.kind();
         // The studio knows exactly which engine should serve this
         // job (source.engine); we route strictly to that backend.
@@ -581,6 +600,52 @@ mod tests {
             .dispatch_with_source("vl", llm_with_images(), &source)
             .unwrap();
         assert!(matches!(result, TaskResult::Llm { .. }));
+    }
+
+    fn image_with_option(key: &str) -> Task {
+        let Task::Image(mut params) = image_task() else {
+            unreachable!()
+        };
+        params.options.insert(key.into(), serde_json::json!(2));
+        Task::Image(params)
+    }
+
+    #[test]
+    fn an_option_the_engine_does_not_take_is_refused_for_good_before_any_engine() {
+        let multi = || {
+            MultiEngine::new(vec![Box::new(StubEngine {
+                name: "sdcpp",
+                kinds: vec![TaskKind::Image],
+                models: vec!["flux".into()],
+            })])
+        };
+        let logs = crate::test_support::capture(move || {
+            let multi = multi();
+            let err = multi
+                .dispatch_with_source("flux", image_with_option("output"), &sd_cpp_source())
+                .unwrap_err();
+            assert!(
+                err.downcast_ref::<crate::engine::options::OptionRefusal>()
+                    .is_some(),
+                "{err}"
+            );
+            assert!(err.to_string().contains("the option output"), "{err}");
+            assert!(crate::runtime::is_permanent_failure(&err), "{err}");
+        });
+        assert!(logs.contains("op=\"options\""), "{logs}");
+        assert!(logs.contains("flux"), "{logs}");
+        let ok =
+            multi().dispatch_with_source("flux", image_with_option("clip_skip"), &sd_cpp_source());
+        assert!(ok.is_ok(), "{ok:?}");
+    }
+
+    #[test]
+    fn options_without_a_model_source_are_refused() {
+        let multi = MultiEngine::new(vec![Box::new(SyntheticEngine::new())]);
+        let err = multi
+            .dispatch("synthetic", image_with_option("steps"))
+            .unwrap_err();
+        assert!(crate::runtime::is_permanent_failure(&err), "{err}");
     }
 
     #[test]
