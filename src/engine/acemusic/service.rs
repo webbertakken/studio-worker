@@ -314,6 +314,17 @@ impl WarmMusicService {
         had
     }
 
+    /// Stop the service unless a song holds it now; never waits on one.  Whether it was stopped.
+    pub fn evict_idle(&self, reason: &str) -> bool {
+        let Some(mut running) = self.running.try_lock() else {
+            info!(target: TRACE_TARGET, op = "evict", reason, "music service busy with a song: left running");
+            return false;
+        };
+        let had = running.is_some();
+        self.stop(&mut running, reason);
+        had
+    }
+
     /// Stop the service once its `keepWarmSeconds` have passed since its last song.  Whether it
     /// was stopped.  Never waits on a song: one in progress holds the lock.
     pub fn expire_idle(&self, now: Instant) -> bool {
@@ -455,6 +466,9 @@ impl crate::engine::warm::WarmHold for WarmMusicService {
     }
     fn evict(&self, reason: &str) -> bool {
         WarmMusicService::evict(self, reason)
+    }
+    fn evict_idle(&self, reason: &str) -> bool {
+        WarmMusicService::evict_idle(self, reason)
     }
 }
 
@@ -1133,6 +1147,19 @@ mod tests {
         assert!(!service.holds("ace"));
         assert_eq!(script.shutdowns.load(Ordering::SeqCst), 1);
         assert!(!service.expire_idle(Instant::now()));
+    }
+
+    #[test]
+    fn evicting_when_idle_never_waits_on_a_song() {
+        let (service, script) = service();
+        generate(&service, "ace", &AtomicUsize::new(0)).unwrap();
+        let song = service.running.lock();
+        assert!(!service.evict_idle("admission"));
+        drop(song);
+        assert!(service.holds("ace"));
+        assert!(service.evict_idle("admission"));
+        assert!(!service.holds("ace"));
+        assert_eq!(script.shutdowns.load(Ordering::SeqCst), 1);
     }
 
     #[test]

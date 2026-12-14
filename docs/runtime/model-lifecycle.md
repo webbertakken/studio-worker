@@ -127,7 +127,10 @@ per-job fallback.
   memory until it expires, is replaced or is evicted.
 - Admission: a transient job for the warm model is admitted without a memory check, because its
   memory is already in use for it. Any other transient job or load evicts the warm server first,
-  then is admitted as below against the memory that frees.
+  then is admitted as below against the memory that frees. A transient job evicts it only when no
+  job is using it (`evict_idle`), never waiting: a studio offer is answered at once, and a warm
+  model busy with a picture or a song counts as memory in use. An offer once waited 88 s on a
+  song, the worker heartbeating idle, and the studio gave the offer up meanwhile.
 - Expiry: the warm server stops `keepWarmSeconds` after its last job (checked every 5 s).
 - Eviction: also when the operator pauses the worker, when `onlyWhenIdle` is on and the person
   becomes active, and when the daemon stops. A warm server never outlives the daemon: on Linux the

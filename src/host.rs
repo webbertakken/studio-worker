@@ -253,7 +253,9 @@ impl ModelHost {
             );
             return Ok(());
         }
-        self.inner.warm.evict("admission");
+        // A warm model a job is using keeps its memory: admission measures it as in use rather than
+        // wait for the job, which would hold the offer unanswered (docs/runtime/model-lifecycle.md).
+        self.inner.warm.evict_idle("admission");
         let needed_gib = need.device_gib;
         let free = admission::free_now(self.inner.probe.as_ref(), self.loaded_gib());
         let device = if free == admission::FreeMemory::Unknown {
@@ -1213,10 +1215,12 @@ mod tests {
             .unwrap();
     }
 
-    /// A warm server stand-in: holds `model` until evicted, counting evictions.
+    /// A warm server stand-in: holds `model` until evicted, counting evictions; `busy` while a job
+    /// uses it, when only a waiting eviction stops it.
     struct FakeWarm {
         model: Mutex<Option<String>>,
         evictions: Mutex<Vec<String>>,
+        busy: std::sync::atomic::AtomicBool,
     }
 
     impl FakeWarm {
@@ -1224,6 +1228,7 @@ mod tests {
             Arc::new(Self {
                 model: Mutex::new(Some(model.to_string())),
                 evictions: Mutex::new(Vec::new()),
+                busy: std::sync::atomic::AtomicBool::new(false),
             })
         }
     }
@@ -1235,6 +1240,12 @@ mod tests {
         fn evict(&self, reason: &str) -> bool {
             self.evictions.lock().push(reason.to_string());
             self.model.lock().take().is_some()
+        }
+        fn evict_idle(&self, reason: &str) -> bool {
+            if self.busy.load(std::sync::atomic::Ordering::SeqCst) {
+                return false;
+            }
+            self.evict(reason)
         }
     }
 
@@ -1285,6 +1296,20 @@ mod tests {
             .is_err());
         assert_eq!(*warm.evictions.lock(), vec!["admission".to_string()]);
         assert!(!warm.holds("flux2-klein-4b"));
+    }
+
+    // An offer weighed while a song held the warm music service waited 88 s for it, heartbeating idle,
+    // and the studio gave the offer up in the meantime.
+    #[test]
+    fn admission_never_waits_on_a_warm_model_a_job_is_using() {
+        let warm = FakeWarm::holding("ace-music-v1-flash");
+        warm.busy.store(true, std::sync::atomic::Ordering::SeqCst);
+        let (host, _dir) = host_with_warm(Arc::clone(&warm));
+        assert!(host
+            .admit_transient("unlimited-svg", MemoryNeed::device(14.0))
+            .is_err());
+        assert!(warm.evictions.lock().is_empty());
+        assert!(warm.holds("ace-music-v1-flash"));
     }
 
     #[test]

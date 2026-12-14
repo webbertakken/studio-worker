@@ -252,6 +252,18 @@ impl WarmImageServers {
         had
     }
 
+    /// Stop the warm server unless a picture holds it now; never waits on one.  Whether it was
+    /// stopped.
+    pub fn evict_idle(&self, reason: &str) -> bool {
+        let Some(mut running) = self.running.try_lock() else {
+            tracing::info!(target: TRACE_TARGET, op = "evict", reason, "warm image server busy with a picture: left running");
+            return false;
+        };
+        let had = running.is_some();
+        stop(&mut running, reason);
+        had
+    }
+
     /// Stop the warm server once `keepWarmSeconds` have passed since its last job.  Whether it
     /// was stopped.
     pub fn expire_idle(&self, now: Instant) -> bool {
@@ -408,6 +420,9 @@ impl WarmHold for WarmImageServers {
     }
     fn evict(&self, reason: &str) -> bool {
         WarmImageServers::evict(self, reason)
+    }
+    fn evict_idle(&self, reason: &str) -> bool {
+        WarmImageServers::evict_idle(self, reason)
     }
 }
 
@@ -820,6 +835,19 @@ mod tests {
         assert!(!servers.evict("paused"));
         generate(&servers, "flux").unwrap();
         assert!(servers.evict("paused"));
+        assert_eq!(script.killed.load(Ordering::SeqCst), 1);
+        assert!(!servers.holds("flux"));
+    }
+
+    #[test]
+    fn evicting_when_idle_never_waits_on_a_picture() {
+        let (servers, script) = servers();
+        generate(&servers, "flux").unwrap();
+        let picture = servers.running.lock();
+        assert!(!servers.evict_idle("admission"));
+        drop(picture);
+        assert!(servers.holds("flux"));
+        assert!(servers.evict_idle("admission"));
         assert_eq!(script.killed.load(Ordering::SeqCst), 1);
         assert!(!servers.holds("flux"));
     }

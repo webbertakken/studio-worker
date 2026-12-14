@@ -6,8 +6,11 @@
 pub trait WarmHold: Send + Sync {
     /// Whether `model` is the warm model now.
     fn holds(&self, model: &str) -> bool;
-    /// Stop it, if it runs.  Whether one was stopped.
+    /// Stop it, if it runs.  Whether one was stopped.  Waits for a job using it to end.
     fn evict(&self, reason: &str) -> bool;
+    /// Stop it, if it runs and no job uses it now; never waits.  Whether one was stopped.  A busy
+    /// warm model keeps its memory, which admission then measures as in use.
+    fn evict_idle(&self, reason: &str) -> bool;
 }
 
 /// Every process-wide warm model: nothing until one was ever started.
@@ -20,6 +23,12 @@ impl WarmHold for StartedWarm {
     }
     fn evict(&self, reason: &str) -> bool {
         evict_started(reason)
+    }
+    fn evict_idle(&self, reason: &str) -> bool {
+        let image = super::sd_server::started().is_some_and(|servers| servers.evict_idle(reason));
+        let music =
+            super::acemusic::service::started().is_some_and(|service| service.evict_idle(reason));
+        image || music
     }
 }
 
@@ -41,5 +50,6 @@ mod tests {
         assert!(!evict_started("paused"));
         assert!(!StartedWarm.holds("flux"));
         assert!(!StartedWarm.evict("paused"));
+        assert!(!StartedWarm.evict_idle("admission"));
     }
 }
