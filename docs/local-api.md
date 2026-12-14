@@ -617,7 +617,7 @@ Music V1 Flash) or, for `synthetic-music`, a chord keyed by the description. A J
 | `sampler`, `steps`, `cfgScale` | the DiT's solver (`ab3`, `euler16`), steps and guidance |
 | `model` | a catalogue model of kind `music`; the first switched-on one when absent |
 | `format` | `mp3` (the default), `flac` or `wav` |
-| `loop` | `true` makes a loop of whole bars ([acemusic](engines/acemusic.md#loop)); needs `duration`, at most 120, and `flac` or `wav` |
+| `loop` | `true` makes a loop of whole bars ([acemusic](engines/acemusic.md#loop)); needs `duration`, at most 120, and `format: "wav"` |
 
 Any other field is refused (`400`). The answer is the song (`audio/mpeg`, `audio/flac` or
 `audio/wav`), with what the model planned in the `X-Song-Meta` header: `{seed, seconds, plan: {bpm,

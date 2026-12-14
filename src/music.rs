@@ -67,10 +67,11 @@ pub fn check(params: &MusicParams, max_seconds: Option<f32>) -> Result<(), Refus
             Some(_) => {}
         }
     }
-    if params.looped && params.ext == "mp3" {
-        return refuse(
-            "a loop is made as flac or wav: mp3 pads its ends, so its seam would click".into(),
-        );
+    if params.looped && params.ext != "wav" {
+        return refuse(format!(
+            "a loop is made as wav, not {}: mp3 pads its ends, so its seam would click",
+            params.ext
+        ));
     }
     if params.score.as_deref().is_some_and(|s| s.trim().is_empty()) {
         return refuse("a score to follow is blank".into());
@@ -78,7 +79,7 @@ pub fn check(params: &MusicParams, max_seconds: Option<f32>) -> Result<(), Refus
     Ok(())
 }
 
-/// The longest loop: two minutes of 16-bit FLAC stay well under the studio's 25 MiB upload.
+/// The longest loop: two minutes of 16-bit 48 kHz stereo WAV (23 MB) fit the studio's 25 MiB upload.
 pub const LOOP_MAX_SECONDS: f64 = 120.0;
 
 /// The words a loop's description gets: ACE Music has no loop mode, so the song is asked to
@@ -140,7 +141,7 @@ pub fn loop_seconds(seconds: f64, bar: Option<f64>, available: f64) -> f64 {
 
 /// A song made from [`to_make`]'s request, shaped into what was asked, with its length: a song
 /// as it came, or a loop of [`loop_seconds`] whose overlap is crossfaded into its start (equal
-/// power, `sound::Sound::looped`) and written as asked.  `plan` is the model's plan (its tempo
+/// power, `sound::Sound::looped`) and written as 16-bit WAV.  `plan` is the model's plan (its tempo
 /// and metre).  A loop made too short for its length and overlap is refused.
 pub fn shape(
     made: Vec<u8>,
@@ -170,7 +171,8 @@ pub fn shape(
     let bytes = song
         .cut(frames + overlap)
         .looped(frames)?
-        .encode(&params.ext)?;
+        .pcm16()
+        .to_wav()?;
     Ok((bytes, Some(frames as f64 / rate)))
 }
 
@@ -372,19 +374,20 @@ mod loop_tests {
     #[test]
     fn a_loop_is_refused_as_mp3_past_two_minutes_and_without_a_length() {
         let refusal = |params: MusicParams| check(&params, None).unwrap_err().to_string();
-        assert!(refusal(looped(20.0, "mp3")).contains("flac or wav"));
-        assert!(refusal(looped(121.0, "flac")).contains("at most 120"));
+        assert!(refusal(looped(20.0, "mp3")).contains("made as wav, not mp3"));
+        assert!(refusal(looped(20.0, "flac")).contains("made as wav, not flac"));
+        assert!(refusal(looped(121.0, "wav")).contains("at most 120"));
         let open = MusicParams {
             duration: None,
-            ..looped(20.0, "flac")
+            ..looped(20.0, "wav")
         };
         assert!(refusal(open).contains("length"));
-        check(&looped(120.0, "flac"), None).unwrap();
+        check(&looped(120.0, "wav"), None).unwrap();
     }
 
     #[test]
     fn a_loop_is_asked_longer_by_its_overlap_and_margin_as_wav_with_loop_words() {
-        let made = to_make(&looped(20.0, "flac"));
+        let made = to_make(&looped(20.0, "wav"));
         let overlap = f64::from(LOOP_OVERLAP_MAX_SECONDS);
         assert_eq!(
             made.duration,
@@ -392,7 +395,7 @@ mod loop_tests {
         );
         assert_eq!(made.ext, "wav");
         assert_eq!(made.caption, format!("dusty boom-bap drums, {LOOP_WORDS}"));
-        let short = to_make(&looped(4.0, "flac"));
+        let short = to_make(&looped(4.0, "wav"));
         assert_eq!(short.duration, Some(4.0 + 1.0 + LOOP_BAR_MARGIN_SECONDS));
     }
 
@@ -458,13 +461,11 @@ mod loop_tests {
     }
 
     #[test]
-    fn a_loop_is_cut_to_whole_bars_and_written_as_asked() {
+    fn a_loop_is_cut_to_whole_bars_and_written_as_16_bit_wav() {
         let plan = json!({ "bpm": 120, "timesignature": 4 });
         let (wav, seconds) = shape(sine(7.0), &looped(5.0, "wav"), &plan).unwrap();
         assert_eq!(seconds, Some(6.0), "5 s at 2 s a bar rounds to 3 bars");
         assert_eq!(Sound::read(&wav).unwrap().frames(), 6 * 22_050);
-        let (flac, _) = shape(sine(7.0), &looped(5.0, "flac"), &plan).unwrap();
-        assert_eq!(&flac[..4], b"fLaC");
         let (free, seconds) = shape(sine(7.0), &looped(5.0, "wav"), &Value::Null).unwrap();
         assert_eq!(seconds, Some(5.0), "the asked length without a tempo");
         assert_eq!(Sound::read(&free).unwrap().frames(), 5 * 22_050);
@@ -472,7 +473,7 @@ mod loop_tests {
 
     #[test]
     fn a_loop_made_shorter_than_its_overlap_needs_is_refused() {
-        let err = shape(sine(4.0), &looped(4.0, "flac"), &Value::Null).unwrap_err();
+        let err = shape(sine(4.0), &looped(4.0, "wav"), &Value::Null).unwrap_err();
         assert!(format!("{err:#}").contains("shorter"), "{err:#}");
     }
 

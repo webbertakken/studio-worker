@@ -461,7 +461,7 @@ fn the_platforms_ace_music_runs_on() {
 }
 
 #[test]
-fn a_loop_is_asked_longer_as_wav_and_comes_back_as_flac_of_whole_bars() {
+fn a_loop_is_asked_longer_and_comes_back_as_wav_of_whole_bars() {
     let rig = rig();
     let Task::Music(song) = task("dusty drums") else {
         unreachable!()
@@ -469,7 +469,7 @@ fn a_loop_is_asked_longer_as_wav_and_comes_back_as_flac_of_whole_bars() {
     let looped = Task::Music(MusicParams {
         lyrics: String::new(),
         looped: true,
-        ext: "flac".into(),
+        ext: "wav".into(),
         ..song
     });
     let made = rig
@@ -479,7 +479,7 @@ fn a_loop_is_asked_longer_as_wav_and_comes_back_as_flac_of_whole_bars() {
     let TaskResult::Music { bytes, ext, meta } = made else {
         panic!("expected a song")
     };
-    assert_eq!(ext, "flac");
+    assert_eq!(ext, "wav");
     let body = &rig.service.bodies.lock()[0];
     assert_eq!(
         body["duration"], 33.0,
@@ -494,7 +494,5 @@ fn a_loop_is_asked_longer_as_wav_and_comes_back_as_flac_of_whole_bars() {
         body["caption"],
         format!("dusty drums, {}", crate::music::LOOP_WORDS)
     );
-    let mut reader = claxon::FlacReader::new(std::io::Cursor::new(bytes)).unwrap();
-    assert_eq!(reader.streaminfo().samples, Some(30_508));
-    assert_eq!(reader.samples().count(), 30_508);
+    assert_eq!(crate::sound::Sound::read(&bytes).unwrap().frames(), 30_508);
 }

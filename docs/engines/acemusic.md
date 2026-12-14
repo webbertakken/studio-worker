@@ -39,7 +39,7 @@ Music made with this engine comes from **ACE Music V1 Flash** by [ACE Music](htt
     `sampler` (`ab3` or `euler16`), `steps`, `cfgScale`: the DiT's. Left out, the service's
     evaluated defaults apply.
   - `loop: true` makes a loop ([Loop](#loop)): it needs a `duration` of at most 120 seconds and
-    `flac` or `wav`.
+    `ext: "wav"`.
   - `ext`: `mp3` (the default), `flac` or `wav`.
 - The result is `TaskResult::Music { bytes, ext, meta }`. A studio job's upload carries `meta` as
   `generationMeta`: `{ "seed", "seconds", "plan": { "bpm", "keyscale", "timesignature",
@@ -49,7 +49,7 @@ Music made with this engine comes from **ACE Music V1 Flash** by [ACE Music](htt
   local catalogue, and only where ACE Music runs ([platforms](#platforms)). An offer of a model
   not switched on here is rejected `model_switched_off`.
 - **What can never be made fails for good**: a blank caption, text past 4096 characters, another
-  format, a length past `maxSeconds`, a loop without a length, past 120 s or as mp3, a blank score, or a request the service answers `400` is a
+  format, a length past `maxSeconds`, a loop without a length, past 120 s or not as wav, a blank score, or a request the service answers `400` is a
   `music::Refusal`, so a studio job ends `retryable: false`. A song the service ends without music
   (failed, stopped, past 30 minutes) is not: another try may succeed.
 - Order of releases: the studio learns `music`, `ace-music` and `generationMeta` on music jobs and
@@ -96,9 +96,9 @@ ACE Music has no loop mode, so the engine makes one (`music::to_make`, `music::s
   when the plan says none), fewer when those do not fit: a seam inside a bar shifts the beat on
   every pass. Without a tempo it keeps the asked length. `meta.seconds` is the loop's length.
 - It crossfades the overlap that follows the loop into its start with equal-power curves and
-  writes the loop as asked: 16-bit FLAC (`flacenc`, pure Rust) or WAV. Mp3 is refused: its
-  encoder pads both ends, so the seam would click.
-- Measured on an RTX 4090 (83 bpm, 4/4, 20 s asked): 7 bars, 20.241 s, 1.9 MB of FLAC. The seam's
+  writes the loop as 16-bit WAV: two minutes at 48 kHz stereo are 23 MB, and game engines loop
+  WAV natively. Mp3 is refused, because its encoder pads both ends and the seam would click.
+- Measured on an RTX 4090 (83 bpm, 4/4, 20 s asked): 7 bars, 20.241 s, 3.9 MB. The seam's
   largest sample jump is 0.004, against 0.27 for a plain cut. The beat envelope across the seam
   matches the bar before it at a correlation of 0.67; inside the loop the median is 0.55. A
   20.000 s loop of the same song falls to 0.42 at its seam.

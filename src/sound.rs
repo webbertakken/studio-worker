@@ -149,41 +149,16 @@ impl Sound {
         Ok(out.into_inner())
     }
 
-    /// Write it as a 16-bit FLAC, whatever it was read as: CD quality, at about half the bytes
-    /// of 24 bits.
-    pub fn to_flac(&self) -> Result<Vec<u8>> {
-        let bits = 16;
-        let full_scale = (1u64 << (bits - 1)) as f32;
-        let (low, high) = (-full_scale, full_scale - 1.0);
-        let samples: Vec<i32> = self
-            .samples
-            .iter()
-            .map(|s| (s * full_scale).round().clamp(low, high) as i32)
-            .collect();
-        use flacenc::error::Verify;
-        let config = flacenc::config::Encoder::default()
-            .into_verified()
-            .map_err(|(_, error)| anyhow::anyhow!("the FLAC encoder's settings: {error:?}"))?;
-        let source = flacenc::source::MemSource::from_samples(
-            &samples,
-            usize::from(self.spec.channels),
-            bits,
-            self.spec.sample_rate as usize,
-        );
-        let stream = flacenc::encode_with_fixed_block_size(&config, source, config.block_size)
-            .map_err(|error| anyhow::anyhow!("encoding the FLAC: {error:?}"))?;
-        let mut sink = flacenc::bitsink::ByteSink::new();
-        flacenc::component::BitRepr::write(&stream, &mut sink)
-            .map_err(|error| anyhow::anyhow!("writing the FLAC: {error:?}"))?;
-        Ok(sink.into_inner())
-    }
-
-    /// Write it in `ext`: `wav` or `flac`.
-    pub fn encode(&self, ext: &str) -> Result<Vec<u8>> {
-        match ext {
-            "wav" => self.to_wav(),
-            "flac" => self.to_flac(),
-            other => bail!("a sound is written as wav or flac, not {other}"),
+    /// The same sound as 16-bit PCM: CD quality, two thirds of the bytes of 24 bits, so two
+    /// minutes of a 48 kHz stereo loop (23 MB) fit the studio's 25 MiB upload.
+    pub fn pcm16(self) -> Self {
+        Self {
+            spec: WavSpec {
+                bits_per_sample: 16,
+                sample_format: SampleFormat::Int,
+                ..self.spec
+            },
+            samples: self.samples,
         }
     }
 
@@ -307,69 +282,16 @@ mod tests {
         assert_eq!(sound.to_wav().unwrap(), bytes);
     }
 
-    /// The samples of a FLAC, each in -1..=1, with its channels, bits and rate.
-    fn read_flac(bytes: &[u8]) -> (Vec<f32>, u32, u32, u32) {
-        let mut reader = claxon::FlacReader::new(Cursor::new(bytes)).unwrap();
-        let info = reader.streaminfo();
-        let full_scale = (1u64 << (info.bits_per_sample - 1)) as f32;
-        let samples = reader
-            .samples()
-            .map(|s| s.unwrap() as f32 / full_scale)
-            .collect();
-        (
-            samples,
-            info.channels,
-            info.bits_per_sample,
-            info.sample_rate,
-        )
-    }
-
     #[test]
-    fn a_16_bit_sound_round_trips_through_flac_exactly() {
-        let mut sound = ramp(300, 2);
-        sound.spec = spec(2, 16, SampleFormat::Int);
-        sound.samples = sound
-            .samples
-            .iter()
-            .map(|s| (s * 32_768.0).round() / 32_768.0 - 0.5)
-            .collect();
-        let (samples, channels, bits, rate) = read_flac(&sound.to_flac().unwrap());
-        assert_eq!((channels, bits, rate), (2, 16, 100));
-        assert_eq!(samples, sound.samples);
-    }
-
-    #[test]
-    fn a_float_sound_is_written_to_flac_as_16_bits() {
-        let sound = ramp(200, 1);
-        let (samples, channels, bits, _) = read_flac(&sound.to_flac().unwrap());
-        assert_eq!((channels, bits), (1, 16));
-        assert_eq!(samples.len(), 200);
-        let worst = samples
-            .iter()
-            .zip(&sound.samples)
-            .map(|(a, b)| (a - b).abs())
-            .fold(0.0f32, f32::max);
-        assert!(worst <= 0.5 / 32_768.0 + 1e-7, "{worst}");
-    }
-
-    #[test]
-    fn a_full_scale_float_sample_is_clamped_in_flac() {
-        let mut sound = ramp(16, 1);
-        sound.samples = [1.0, -1.0, 1.5, -1.5].repeat(4);
-        let (samples, ..) = read_flac(&sound.to_flac().unwrap());
-        assert!(
-            samples.iter().all(|s| (-1.0..1.0).contains(s)),
-            "{samples:?}"
-        );
-    }
-
-    #[test]
-    fn a_sound_is_encoded_as_wav_or_flac_and_nothing_else() {
-        let sound = ramp(10, 1);
-        assert_eq!(sound.encode("wav").unwrap(), sound.to_wav().unwrap());
-        assert_eq!(sound.encode("flac").unwrap(), sound.to_flac().unwrap());
-        let err = sound.encode("mp3").unwrap_err();
-        assert!(format!("{err:#}").contains("mp3"), "{err:#}");
+    fn a_sound_as_16_bit_pcm_is_written_rounded_and_clamped() {
+        let mut sound = ramp(4, 1);
+        sound.samples = vec![0.25, -0.5, 1.5, -1.5];
+        let wav = sound.pcm16().to_wav().unwrap();
+        let back = Sound::read(&wav).unwrap();
+        assert_eq!(back.spec, spec(1, 16, SampleFormat::Int));
+        assert_eq!(back.samples[..2], [0.25, -0.5]);
+        assert_eq!(back.samples[2], 32_767.0 / 32_768.0);
+        assert_eq!(back.samples[3], -1.0);
     }
 
     #[test]

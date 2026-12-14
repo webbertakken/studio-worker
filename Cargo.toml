@@ -72,8 +72,6 @@ parking_lot = "0.13"
 url = "2.5"
 chrono = { version = "0.4", features = ["clock", "serde"], default-features = false }
 hound = "3.5.1"
-# Loops are stored lossless: mp3 pads its ends, so its seam would click (docs/engines/acemusic.md, Loop).
-flacenc = { version = "0.5.1", default-features = false }
 semver = "1.0.28"
 tempfile = "3"
 # Unpack the stable-diffusion.cpp release zip when auto-provisioning
@@ -262,8 +260,6 @@ all = ["ui", "llama", "image-candle", "image-onnx", "stt-stream", "vision", "vid
 
 [dev-dependencies]
 wiremock = "0.6"
-# Reads back the FLAC a loop is written as.
-claxon = "0.4.3"
 # Build fake sd-cli release zips in the provisioning integration test.
 zip = { version = "9.1", default-features = false, features = ["deflate"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "net"] }
