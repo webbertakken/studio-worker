@@ -257,6 +257,8 @@ struct ImageBody {
     mask_url: Option<String>,
     #[serde(default)]
     denoise: Option<f32>,
+    #[serde(default)]
+    options: crate::engine::options::ModelOptions,
 }
 
 /// OpenAI-compatible chat-completions request (non-streaming subset).
@@ -681,6 +683,7 @@ impl LocalApi {
             ref_image_url: parsed.ref_image_url,
             mask_url: parsed.mask_url,
             denoise: parsed.denoise,
+            options: parsed.options,
         };
 
         // One GPU, one job: reserve the shared gate so a local

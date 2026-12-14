@@ -379,14 +379,23 @@ secrets or prompts) and answers even while a generation is in flight
   "initImageUrl": "data:image/png;base64,...", // optional; img2img base, or the original of a LaMa removal
   "refImageUrl": "data:image/png;base64,...",  // optional; instruction-edit reference (sd-cli -r)
   "maskUrl": "data:image/png;base64,...",      // optional; white = the region the model may change
-  "denoise": 0.8                               // optional; img2img strength
+  "denoise": 0.8,                              // optional; img2img strength
+  "options": { "scheduler": "karras" }         // optional; model options (sd-cpp only)
 }
 ```
 
 Input images travel inline as `data:image/<type>;base64,` URLs, so an edit, a masked removal or an
 inpaint runs on the local API through the same engine paths a studio job takes. Any other address
 is refused (`400`): the local API never makes the worker fetch a URL a caller names. cfg and the
-sampler come from the model's `cliDefaults`, as for a studio job.
+sampler come from the model's `cliDefaults`, as for a studio job, unless `options` sets them.
+
+#### Model options
+
+`options` passes parameters to the model as it spells them, beside the typed fields; a key there
+overrides the typed field of the same meaning. Each engine takes a short list
+([sd-cpp](engines/sdcpp.md#model-options), [acemusic](engines/acemusic.md#model-options)); any
+other engine takes none. A key off its engine's list is refused, naming it: never a path, a port
+or an output. A studio job carries the same map in its task.
 
 Example (reading the URL + token from the discovery file with `jq`):
 
@@ -618,6 +627,7 @@ Music V1 Flash) or, for `synthetic-music`, a chord keyed by the description. A J
 | `model` | a catalogue model of kind `music`; the first switched-on one when absent |
 | `format` | `mp3` (the default), `flac` or `wav` |
 | `loop` | `true` makes a loop of whole bars ([acemusic](engines/acemusic.md#loop)); needs `duration`, at most 120, and `format: "wav"` |
+| `options` | [model options](engines/acemusic.md#model-options), merged into the service's request: `redo`, `flash_precision`, `sampling`, ... |
 
 Any other field is refused (`400`). The answer is the song (`audio/mpeg`, `audio/flac` or
 `audio/wav`), with what the model planned in the `X-Song-Meta` header: `{seed, seconds, plan: {bpm,

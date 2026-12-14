@@ -24,7 +24,7 @@ Music made with this engine comes from **ACE Music V1 Flash** by [ACE Music](htt
 
 - A `music` task: `{ "kind": "music", "caption", "lyrics"?, "duration"?, "seed"?, "abc"?, "score"?,
   "bpm"?, "keyscale"?, "timesignature"?, "sampling"?, "sampler"?, "steps"?, "cfgScale"?, "loop"?,
-  "ext"? }`.
+  "ext"?, "options"? }`.
   - `caption`: how it should sound (genre, voice, instruments, mood); required, not blank.
   - `lyrics`: lines in sections tagged like `[Verse 1]` or `[Chorus - Full Band]`; empty for an
     instrumental. Description and lyrics together hold at most 4096 characters.
@@ -41,6 +41,8 @@ Music made with this engine comes from **ACE Music V1 Flash** by [ACE Music](htt
   - `loop: true` makes a loop ([Loop](#loop)): it needs a `duration` of at most 120 seconds and
     `ext: "wav"`.
   - `ext`: `mp3` (the default), `flac` or `wav`.
+  - `options`: [model options](#model-options), merged into the service's request over the
+    fields above.
 - The result is `TaskResult::Music { bytes, ext, meta }`. A studio job's upload carries `meta` as
   `generationMeta`: `{ "seed", "seconds", "plan": { "bpm", "keyscale", "timesignature",
   "duration", "language", "caption" }, "score" }` (`score` null unless one was written or given).
@@ -54,6 +56,30 @@ Music made with this engine comes from **ACE Music V1 Flash** by [ACE Music](htt
   (failed, stopped, past 30 minutes) is not: another try may succeed.
 - Order of releases: the studio learns `music`, `ace-music` and `generationMeta` on music jobs and
   is deployed first; then the worker release that announces `music`.
+
+## Model options
+
+A job's `options` map is merged untouched into the `POST /api/sessions` body, after the typed
+fields, so a key there wins (`engine::options`). The service checks every value
+(`acemusic.options.validate_options`); a value it refuses answers `400`, a `music::Refusal`.
+
+| Key | The service takes |
+| --- | --- |
+| `abc` | `true` (its default) writes a score before the music; `false` skips it |
+| `sampler` | `ab3` (default), `euler`, `euler16`, `euler50` |
+| `steps` | DiT steps, 1 to 100; the sampler's own when absent |
+| `cfg_scale` | DiT guidance, 1 to 20; 1 (no guidance) when absent |
+| `sampling` | `{ plan?, abc?, music? }`, each `{ temperature 0.05..2, top_k 1..1000, top_p 0.01..1, penalty 1..2, window 0..100 }`, in the service's spelling |
+| `redo` | 12, 16 (default) or 32 |
+| `flash_precision` | `BF16`, `8-bit`, `4-bit`, `FP8`, `MXFP8` |
+| `streaming` | `false` renders the song once after the last token; `true` (default) as it streams |
+| `fixed_window` | `true` renders in fixed windows |
+| `score_batch` | 4 (default) or 8 bars of score rendered at once |
+| `max_duration` | a ceiling on the planned length, seconds, at least 0.08 |
+
+Any other key is refused before the job runs (`OptionRefusal`, permanent), naming it: never a
+path, a port or an output. `batch` is the engine's (one song); `music: false` (plan and score
+only) and `concurrency` are left out, as the engine fetches one song made right away.
 
 ## ACE Music V1 Flash in the catalogue
 

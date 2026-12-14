@@ -32,6 +32,7 @@
 //! to synthetic for any kind it doesn't have a real backend for.
 
 use crate::engine::download::{self, TempFileGuard};
+use crate::engine::options::{ModelOptions, OptionRefusal};
 use crate::engine::{sd_provision, sd_server};
 use crate::engine::{Engine, EngineCapabilities};
 use crate::types::{ImageParams, ModelFileRole, ModelSource, Task, TaskKind, TaskResult};
@@ -221,6 +222,8 @@ impl SdCppEngine {
         params: ImageParams,
         source: &ModelSource,
     ) -> Result<TaskResult> {
+        // A job's options are checked before anything is provisioned or downloaded.
+        let options = SdOptions::parse(&params.options)?;
         // Resolve (provisioning on first use) the sd-cli binary before
         // we touch model files, so a missing binary fails fast with the
         // provisioning error rather than after a multi-GB weight pull.
@@ -251,7 +254,7 @@ impl SdCppEngine {
 
         // A warm-eligible job runs on the warm server; any failure there runs it on sd-cli
         // (docs/engines/sdcpp.md#warm-server).
-        if let Some(keep_warm) = warm_keep(&params, source, !loras.is_empty()) {
+        if let Some(keep_warm) = warm_keep(&params, source, !loras.is_empty(), &options) {
             match sd_server::sibling_sd_server(&sd_cli) {
                 Some(sd_server_bin) => {
                     let mut load_args = model_file_args(&model_files);
@@ -261,7 +264,7 @@ impl SdCppEngine {
                         model: model.to_string(),
                         load_args,
                     };
-                    let request = warm_request(&params, source);
+                    let request = warm_request(&params, source, &options);
                     match sd_server::warm_servers().generate(
                         &sd_server_bin,
                         key,
@@ -388,6 +391,7 @@ impl SdCppEngine {
             mask_path.as_deref(),
             ref_img_path.as_deref(),
             &loras,
+            &options,
         );
         let mut cmd = crate::process::command(&sd_cli);
         cmd.args(&args);
@@ -589,11 +593,114 @@ fn lora_stem(path: &Path) -> Option<&str> {
     path.file_stem()?.to_str().filter(|stem| !stem.is_empty())
 }
 
+/// How an option's value is written as an `sd-cli` flag value.
+#[derive(Debug, Clone, Copy)]
+enum FlagValue {
+    /// A whole number.
+    Whole,
+    /// Any finite number.
+    Number,
+    /// A word such as `karras` or `dpm++2m`: letters, digits and `_ + . -`, never a leading `-`.
+    Word,
+}
+
+/// The `sd-cli` flag of every option on `engine::options::SD_CPP_KEYS` that is not a typed field.
+const SD_CLI_FLAGS: [(&str, &str, FlagValue); 11] = [
+    ("clip_skip", "--clip-skip", FlagValue::Whole),
+    ("eta", "--eta", FlagValue::Number),
+    ("guidance", "--guidance", FlagValue::Number),
+    ("img_cfg_scale", "--img-cfg-scale", FlagValue::Number),
+    ("rng", "--rng", FlagValue::Word),
+    ("sampler_rng", "--sampler-rng", FlagValue::Word),
+    ("scheduler", "--scheduler", FlagValue::Word),
+    ("skip_layer_end", "--skip-layer-end", FlagValue::Number),
+    ("skip_layer_start", "--skip-layer-start", FlagValue::Number),
+    ("slg_scale", "--slg-scale", FlagValue::Number),
+    ("timestep_shift", "--timestep-shift", FlagValue::Whole),
+];
+
+/// A job's model options as `sd-cli` takes them: the three that override typed fields, and the
+/// flags of the rest.  `sd-cli` checks the values' ranges; the worker checks their shape.
+#[derive(Debug, Clone, Default, PartialEq)]
+struct SdOptions {
+    steps: Option<u32>,
+    cfg_scale: Option<f32>,
+    sampling_method: Option<String>,
+    flags: Vec<OsString>,
+}
+
+impl SdOptions {
+    fn parse(options: &ModelOptions) -> Result<Self, OptionRefusal> {
+        let mut parsed = Self::default();
+        for (key, value) in options {
+            match key.as_str() {
+                "steps" => {
+                    parsed.steps = Some(
+                        value
+                            .as_u64()
+                            .filter(|n| *n >= 1)
+                            .and_then(|n| u32::try_from(n).ok())
+                            .ok_or_else(|| shape(key, "a whole number from 1", value))?,
+                    )
+                }
+                "cfg_scale" => parsed.cfg_scale = Some(number(key, value)? as f32),
+                "sampling_method" => parsed.sampling_method = Some(word(key, value)?),
+                _ => {
+                    let Some((_, flag, kind)) = SD_CLI_FLAGS.iter().find(|(k, ..)| k == key) else {
+                        return Err(OptionRefusal(format!(
+                            "the sdcpp engine does not take the option {key}"
+                        )));
+                    };
+                    let text = match kind {
+                        FlagValue::Whole => value
+                            .as_i64()
+                            .ok_or_else(|| shape(key, "a whole number", value))?
+                            .to_string(),
+                        FlagValue::Number => number(key, value)?.to_string(),
+                        FlagValue::Word => word(key, value)?,
+                    };
+                    parsed.flags.push((*flag).into());
+                    parsed.flags.push(text.into());
+                }
+            }
+        }
+        Ok(parsed)
+    }
+}
+
+fn shape(key: &str, what: &str, value: &serde_json::Value) -> OptionRefusal {
+    OptionRefusal(format!("the option {key} must be {what}, not {value}"))
+}
+
+fn number(key: &str, value: &serde_json::Value) -> Result<f64, OptionRefusal> {
+    value
+        .as_f64()
+        .filter(|n| n.is_finite())
+        .ok_or_else(|| shape(key, "a number", value))
+}
+
+fn word(key: &str, value: &serde_json::Value) -> Result<String, OptionRefusal> {
+    value
+        .as_str()
+        .filter(|w| {
+            !w.is_empty()
+                && !w.starts_with('-')
+                && w.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || "_+.-".contains(c))
+        })
+        .map(str::to_string)
+        .ok_or_else(|| shape(key, "a word", value))
+}
+
 /// Resolve final per-job width / height / steps / cfg / sampler /
 /// negative-prompt by layering `params` over `source.cli_defaults`
 /// with the agreed precedence (per-job override beats model default
 /// beats engine fallback).  Pure for testability.
-fn resolve_image_args(params: &ImageParams, source: &ModelSource) -> ResolvedImageArgs {
+fn resolve_image_args(
+    params: &ImageParams,
+    source: &ModelSource,
+    options: &SdOptions,
+) -> ResolvedImageArgs {
     let width = if params.width > 0 {
         params.width
     } else if source.cli_defaults.width > 0 {
@@ -611,7 +718,9 @@ fn resolve_image_args(params: &ImageParams, source: &ModelSource) -> ResolvedIma
     // Steps: per-job override wins (treat the deserialiser default of
     // 20 as "caller didn't pick" so the model's tuned step count
     // doesn't get clobbered by a stale default).
-    let steps = if params.steps > 0 && params.steps != 20 {
+    let steps = if let Some(steps) = options.steps {
+        steps
+    } else if params.steps > 0 && params.steps != 20 {
         params.steps
     } else if source.cli_defaults.steps > 0 {
         source.cli_defaults.steps
@@ -623,10 +732,14 @@ fn resolve_image_args(params: &ImageParams, source: &ModelSource) -> ResolvedIma
     } else {
         1.0
     };
-    let cfg_scale = params.cfg_scale.filter(|v| *v > 0.0).unwrap_or(source_cfg);
-    let sampling_method = params
+    let cfg_scale = options
+        .cfg_scale
+        .or(params.cfg_scale.filter(|v| *v > 0.0))
+        .unwrap_or(source_cfg);
+    let sampling_method = options
         .sampling_method
         .clone()
+        .or_else(|| params.sampling_method.clone())
         .or_else(|| source.cli_defaults.sampling_method.clone());
     ResolvedImageArgs {
         width,
@@ -663,8 +776,9 @@ fn build_sdcli_args(
     mask_path: Option<&Path>,
     ref_img_path: Option<&Path>,
     loras: &[&Path],
+    options: &SdOptions,
 ) -> Vec<OsString> {
-    let resolved = resolve_image_args(params, source);
+    let resolved = resolve_image_args(params, source, options);
     let mut args: Vec<OsString> = Vec::with_capacity(32);
 
     args.extend(model_file_args(files));
@@ -745,6 +859,7 @@ fn build_sdcli_args(
         args.push("--sampling-method".into());
         args.push(method.into());
     }
+    args.extend(options.flags.iter().cloned());
     args.extend(model_flag_args(source));
     args
 }
@@ -810,7 +925,7 @@ fn model_flag_args(source: &ModelSource) -> Vec<OsString> {
 /// What a warm server is started with beyond its port: the load-time arguments, then the model's
 /// defaults (each request sets its own values on top).
 fn warm_start_args(load_args: &[OsString], source: &ModelSource) -> Vec<OsString> {
-    let defaults = resolve_image_args(&ImageParams::default(), source);
+    let defaults = resolve_image_args(&ImageParams::default(), source, &SdOptions::default());
     let mut args = load_args.to_vec();
     args.push("--cfg-scale".into());
     args.push(defaults.cfg_scale.to_string().into());
@@ -829,11 +944,12 @@ fn warm_start_args(load_args: &[OsString], source: &ModelSource) -> Vec<OsString
 
 /// How long a job's model may stay warm, when the job may run on a warm server
 /// (docs/engines/sdcpp.md#warm-server): the model sets `keepWarmSeconds`, the job has no init
-/// image, no reference image, no mask and no LoRA, and its format is one `sd-server` encodes.
+/// image, no reference image, no mask, no LoRA and no option `sd-server` has no field for, and its format is one `sd-server` encodes.
 fn warm_keep(
     params: &ImageParams,
     source: &ModelSource,
     has_loras: bool,
+    options: &SdOptions,
 ) -> Option<std::time::Duration> {
     let seconds = source.cli_defaults.keep_warm_seconds.filter(|s| *s > 0)?;
     let has_image = |url: &Option<String>| url.as_deref().is_some_and(|u| !u.is_empty());
@@ -841,6 +957,7 @@ fn warm_keep(
         || has_image(&params.ref_image_url)
         || has_image(&params.mask_url)
         || has_loras
+        || !options.flags.is_empty()
         || warm_output_format(&normalize_output_ext(&params.ext)).is_none()
     {
         return None;
@@ -859,8 +976,12 @@ fn warm_output_format(ext: &str) -> Option<&'static str> {
 }
 
 /// One job's warm request, resolved exactly as `build_sdcli_args` resolves it for `sd-cli`.
-fn warm_request(params: &ImageParams, source: &ModelSource) -> sd_server::WarmRequest {
-    let resolved = resolve_image_args(params, source);
+fn warm_request(
+    params: &ImageParams,
+    source: &ModelSource,
+    options: &SdOptions,
+) -> sd_server::WarmRequest {
+    let resolved = resolve_image_args(params, source, options);
     sd_server::WarmRequest {
         prompt: params.prompt.clone(),
         negative_prompt: params.negative_prompt.clone().filter(|n| !n.is_empty()),
@@ -1126,11 +1247,22 @@ mod tests {
     fn warm_keep_needs_keep_warm_seconds_above_zero() {
         let params = plain_params();
         assert_eq!(
-            warm_keep(&params, &warm_source(Some(300)), false),
+            warm_keep(
+                &params,
+                &warm_source(Some(300)),
+                false,
+                &SdOptions::default()
+            ),
             Some(std::time::Duration::from_secs(300))
         );
-        assert_eq!(warm_keep(&params, &warm_source(Some(0)), false), None);
-        assert_eq!(warm_keep(&params, &warm_source(None), false), None);
+        assert_eq!(
+            warm_keep(&params, &warm_source(Some(0)), false, &SdOptions::default()),
+            None
+        );
+        assert_eq!(
+            warm_keep(&params, &warm_source(None), false, &SdOptions::default()),
+            None
+        );
     }
 
     #[test]
@@ -1139,7 +1271,7 @@ mod tests {
         let with = |edit: fn(&mut ImageParams)| {
             let mut params = plain_params();
             edit(&mut params);
-            warm_keep(&params, &source, false)
+            warm_keep(&params, &source, false, &SdOptions::default())
         };
         assert_eq!(
             with(|p| p.init_image_url = Some("https://x/i.webp".into())),
@@ -1153,7 +1285,10 @@ mod tests {
         assert_eq!(with(|p| p.ext = "bmp".into()), None);
         assert!(with(|p| p.init_image_url = Some(String::new())).is_some());
         assert!(with(|p| p.ext = "jpg".into()).is_some());
-        assert_eq!(warm_keep(&plain_params(), &source, true), None);
+        assert_eq!(
+            warm_keep(&plain_params(), &source, true, &SdOptions::default()),
+            None
+        );
     }
 
     #[test]
@@ -1199,6 +1334,7 @@ mod tests {
             None,
             None,
             &[],
+            &SdOptions::default(),
         );
         assert_eq!(&args[..files.len()], &files[..]);
         assert_eq!(&args[args.len() - flags.len()..], &flags[..]);
@@ -1211,7 +1347,7 @@ mod tests {
         params.seed = Some(42);
         params.negative_prompt = Some(String::new());
         params.ext = "jpg".into();
-        let request = warm_request(&params, &source);
+        let request = warm_request(&params, &source, &SdOptions::default());
         let argv = args_to_strings(&build_sdcli_args(
             &params,
             &source,
@@ -1221,6 +1357,7 @@ mod tests {
             None,
             None,
             &[],
+            &SdOptions::default(),
         ));
         assert_eq!(
             request.steps.to_string(),
@@ -1242,6 +1379,128 @@ mod tests {
         assert_eq!(request.negative_prompt, None);
         assert_eq!(request.output_format, "jpeg");
         assert_eq!(request.prompt, "a lighthouse");
+    }
+
+    // -----------------------------------------------------------------
+    // Model options (docs/engines/sdcpp.md#model-options)
+    // -----------------------------------------------------------------
+
+    fn options(value: serde_json::Value) -> crate::engine::options::ModelOptions {
+        serde_json::from_value(value).unwrap()
+    }
+
+    fn parsed(value: serde_json::Value) -> SdOptions {
+        SdOptions::parse(&options(value)).unwrap()
+    }
+
+    fn argv_with(options: &SdOptions) -> Vec<String> {
+        args_to_strings(&build_sdcli_args(
+            &plain_params(),
+            &fake_source(vec![]),
+            &ImageModelFiles::of(Path::new("/flux.gguf")),
+            Path::new("/tmp/out.webp"),
+            None,
+            None,
+            None,
+            &[],
+            options,
+        ))
+    }
+
+    #[test]
+    fn each_option_becomes_its_sd_cli_flag() {
+        let argv = argv_with(&parsed(serde_json::json!({
+            "scheduler": "karras", "clip_skip": 2, "guidance": 3.5, "eta": 0.5,
+            "img_cfg_scale": 1.5, "slg_scale": 2.5, "skip_layer_start": 0.01,
+            "skip_layer_end": 0.2, "rng": "cpu", "sampler_rng": "cuda", "timestep_shift": 250
+        })));
+        for (flag, value) in [
+            ("--scheduler", "karras"),
+            ("--clip-skip", "2"),
+            ("--guidance", "3.5"),
+            ("--eta", "0.5"),
+            ("--img-cfg-scale", "1.5"),
+            ("--slg-scale", "2.5"),
+            ("--skip-layer-start", "0.01"),
+            ("--skip-layer-end", "0.2"),
+            ("--rng", "cpu"),
+            ("--sampler-rng", "cuda"),
+            ("--timestep-shift", "250"),
+        ] {
+            assert_eq!(argv[idx_after(&argv, flag).unwrap()], value, "{flag}");
+        }
+    }
+
+    #[test]
+    fn every_key_on_the_allowlist_has_a_flag_or_a_typed_field() {
+        for key in crate::engine::options::SD_CPP_KEYS {
+            let value = match key {
+                "scheduler" | "rng" | "sampler_rng" | "sampling_method" => {
+                    serde_json::json!("euler")
+                }
+                _ => serde_json::json!(2),
+            };
+            let one = SdOptions::parse(&options(serde_json::json!({ key: value })));
+            assert!(one.is_ok(), "{key}: {one:?}");
+        }
+    }
+
+    #[test]
+    fn steps_guidance_and_sampler_options_override_the_job_and_the_model() {
+        let mut params = plain_params();
+        params.steps = 30;
+        params.cfg_scale = Some(7.0);
+        params.sampling_method = Some("euler_a".into());
+        let opts = parsed(serde_json::json!({
+            "steps": 20, "cfg_scale": 4.5, "sampling_method": "dpm++2m"
+        }));
+        let resolved = resolve_image_args(&params, &fake_source(vec![]), &opts);
+        assert_eq!(resolved.steps, 20);
+        assert_eq!(resolved.cfg_scale, 4.5);
+        assert_eq!(resolved.sampling_method.as_deref(), Some("dpm++2m"));
+        assert!(opts.flags.is_empty());
+    }
+
+    #[test]
+    fn an_option_of_the_wrong_shape_is_refused_by_name() {
+        for (value, needle) in [
+            (
+                serde_json::json!({ "clip_skip": "two" }),
+                "clip_skip must be a whole number",
+            ),
+            (
+                serde_json::json!({ "steps": 0 }),
+                "steps must be a whole number from 1",
+            ),
+            (
+                serde_json::json!({ "steps": 2.5 }),
+                "steps must be a whole number from 1",
+            ),
+            (serde_json::json!({ "eta": "x" }), "eta must be a number"),
+            (
+                serde_json::json!({ "scheduler": "--output" }),
+                "scheduler must be a word",
+            ),
+            (
+                serde_json::json!({ "scheduler": 3 }),
+                "scheduler must be a word",
+            ),
+            (serde_json::json!({ "made_up": 1 }), "made_up"),
+        ] {
+            let refusal = SdOptions::parse(&options(value)).unwrap_err();
+            assert!(refusal.0.contains(needle), "{refusal} lacks {needle}");
+        }
+    }
+
+    #[test]
+    fn a_job_with_flag_options_skips_the_warm_server_and_one_with_overrides_keeps_it() {
+        let source = warm_source(Some(300));
+        let flags = parsed(serde_json::json!({ "scheduler": "karras" }));
+        assert_eq!(warm_keep(&plain_params(), &source, false, &flags), None);
+        let overrides = parsed(serde_json::json!({ "steps": 12, "cfg_scale": 2.0 }));
+        assert!(warm_keep(&plain_params(), &source, false, &overrides).is_some());
+        let request = warm_request(&plain_params(), &source, &overrides);
+        assert_eq!((request.steps, request.cfg_scale), (12, 2.0));
     }
 
     // -----------------------------------------------------------------
@@ -1282,6 +1541,7 @@ mod tests {
             None,
             None,
             &[],
+            &SdOptions::default(),
         );
         let s = args_to_strings(&args);
         assert_eq!(s[idx_after(&s, "--diffusion-model").unwrap()], "/d.gguf");
@@ -1319,6 +1579,7 @@ mod tests {
             None,
             None,
             &[],
+            &SdOptions::default(),
         );
         let s = args_to_strings(&args);
         assert_eq!(
@@ -1344,6 +1605,7 @@ mod tests {
             None,
             None,
             &[],
+            &SdOptions::default(),
         );
         let s = args_to_strings(&args);
         assert!(!s.contains(&"--negative-prompt".to_string()));
@@ -1366,6 +1628,7 @@ mod tests {
             None,
             None,
             &[],
+            &SdOptions::default(),
         );
         let s = args_to_strings(&args);
         assert_eq!(s[idx_after(&s, "--init-img").unwrap()], "/tmp/init.webp");
@@ -1391,6 +1654,7 @@ mod tests {
             Some(Path::new("/tmp/mask.png")),
             None,
             &[],
+            &SdOptions::default(),
         );
         let s = args_to_strings(&args);
         assert_eq!(s[idx_after(&s, "--init-img").unwrap()], "/tmp/init.webp");
@@ -1418,6 +1682,7 @@ mod tests {
             None,
             None,
             &[],
+            &SdOptions::default(),
         );
         let s = args_to_strings(&args);
         // A full checkpoint loads via -m/--model, not --diffusion-model.
@@ -1445,6 +1710,7 @@ mod tests {
             None,
             None,
             &[],
+            &SdOptions::default(),
         );
         let s = args_to_strings(&args);
         assert_eq!(s[idx_after(&s, "--strength").unwrap()], "0.75");
@@ -1467,6 +1733,7 @@ mod tests {
             None,
             None,
             &[],
+            &SdOptions::default(),
         );
         let s = args_to_strings(&args);
         assert_eq!(s[idx_after(&s, "--cfg-scale").unwrap()], "7.5");
@@ -1489,6 +1756,7 @@ mod tests {
             None,
             None,
             &[],
+            &SdOptions::default(),
         );
         let s = args_to_strings(&args);
         assert_eq!(s[idx_after(&s, "--sampling-method").unwrap()], "dpm++2m");
@@ -1511,6 +1779,7 @@ mod tests {
             None,
             None,
             &[],
+            &SdOptions::default(),
         );
         let s = args_to_strings(&args);
         assert_eq!(s[idx_after(&s, "--steps").unwrap()], "30");
@@ -1533,6 +1802,7 @@ mod tests {
             None,
             None,
             &[],
+            &SdOptions::default(),
         );
         let s = args_to_strings(&args);
         assert_eq!(s[idx_after(&s, "--seed").unwrap()], "42");
@@ -1579,6 +1849,7 @@ mod tests {
             Some(Path::new("/tmp/mask.png")),
             Some(Path::new("/tmp/ref.webp")),
             &[],
+            &SdOptions::default(),
         );
         let s = args_to_strings(&args);
         // Reference mode: `-r` set, a `--mask` constrains the edit region, and the img2img-only
@@ -1622,6 +1893,7 @@ mod tests {
             None,
             Some(Path::new("/tmp/ref.webp")),
             &[],
+            &SdOptions::default(),
         );
         let s = args_to_strings(&args);
         assert!(s.contains(&"--mmap".to_string()));
@@ -1647,6 +1919,7 @@ mod tests {
             None,
             None,
             &[],
+            &SdOptions::default(),
         );
         let s = args_to_strings(&args);
         assert!(!s.contains(&"--flow-shift".to_string()));
@@ -1676,6 +1949,7 @@ mod tests {
             None,
             None,
             &loras,
+            &SdOptions::default(),
         );
         let s = args_to_strings(&args);
         assert_eq!(s[idx_after(&s, "--lora-model-dir").unwrap()], "/models");
@@ -1702,6 +1976,7 @@ mod tests {
             None,
             None,
             &loras,
+            &SdOptions::default(),
         );
         let s = args_to_strings(&args);
         assert_eq!(s[idx_after(&s, "--lora-model-dir").unwrap()], "/models");
@@ -1729,6 +2004,7 @@ mod tests {
             None,
             None,
             &loras,
+            &SdOptions::default(),
         );
         let s = args_to_strings(&args);
         assert_eq!(
@@ -1753,6 +2029,7 @@ mod tests {
             None,
             None,
             &[],
+            &SdOptions::default(),
         );
         let s = args_to_strings(&args);
         assert!(!s.contains(&"--lora-model-dir".to_string()));
@@ -1781,6 +2058,7 @@ mod tests {
             None,
             None,
             &loras,
+            &SdOptions::default(),
         );
         let s = args_to_strings(&args);
         assert_eq!(s[idx_after(&s, "-p").unwrap()], "a cat <lora:turbo:1>");

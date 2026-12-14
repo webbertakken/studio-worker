@@ -48,6 +48,8 @@ struct MusicBody {
     format: Option<String>,
     #[serde(default, rename = "loop")]
     looped: bool,
+    #[serde(default)]
+    options: crate::engine::options::ModelOptions,
 }
 
 impl MusicBody {
@@ -69,6 +71,7 @@ impl MusicBody {
                 cfg_scale: self.cfg_scale,
                 looped: self.looped,
                 ext: self.format.unwrap_or_else(|| "mp3".into()),
+                options: self.options,
             },
             self.model,
         )

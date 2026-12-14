@@ -71,7 +71,8 @@ impl Layout {
 }
 
 /// The `POST /api/sessions` body for `params`: only what is set, so the service's evaluated
-/// defaults apply to the rest.  One song, rendered as it streams.
+/// defaults apply to the rest, then the job's options untouched over it (the service checks
+/// them).  One song, rendered as it streams.
 pub fn session_body(params: &MusicParams) -> Value {
     let mut body = Map::new();
     body.insert("caption".into(), json!(params.caption));
@@ -104,6 +105,9 @@ pub fn session_body(params: &MusicParams) -> Value {
         if !stages.is_empty() {
             body.insert("sampling".into(), Value::Object(stages));
         }
+    }
+    for (key, value) in &params.options {
+        body.insert(key.clone(), value.clone());
     }
     body.insert("batch".into(), json!(1));
     Value::Object(body)
@@ -395,6 +399,7 @@ mod tests {
             cfg_scale: Some(1.5),
             looped: false,
             ext: "flac".into(),
+            options: Default::default(),
         });
         assert_eq!(
             body,
@@ -407,6 +412,39 @@ mod tests {
                     "window": 40
                 } },
                 "batch": 1
+            })
+        );
+    }
+
+    #[test]
+    fn the_options_reach_the_service_untouched_over_the_typed_fields() {
+        let options = [
+            ("redo", json!(32)),
+            ("sampler", json!("euler50")),
+            ("abc", json!(false)),
+            ("sampling", json!({ "plan": { "top_k": 40 } })),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v))
+        .collect();
+        let body = session_body(&MusicParams {
+            caption: "lofi".into(),
+            sampler: Some("ab3".into()),
+            sampling: Some(MusicSampling {
+                music: Some(StageSampling {
+                    top_k: Some(80),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }),
+            options,
+            ..Default::default()
+        });
+        assert_eq!(
+            body,
+            json!({
+                "caption": "lofi", "lyrics": "", "redo": 32, "sampler": "euler50",
+                "abc": false, "sampling": { "plan": { "top_k": 40 } }, "batch": 1
             })
         );
     }
