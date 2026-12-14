@@ -100,7 +100,7 @@ tungstenite = { version = "0.30", default-features = false, features = ["handsha
 # transitive copy so only one rustls ends up in the build.
 # Below 0.23.48: that release deprecates `ring::default_provider` (no
 # post-quantum); the move to aws-lc-rs is a separate decision.
-rustls = { version = ">=0.23, <0.23.48", default-features = false, features = ["ring", "std", "logging", "tls12"] }
+rustls = { version = ">=0.23, <0.23.50", default-features = false, features = ["ring", "std", "logging", "tls12"] }
 # The stream listener's self-signed certificate, made once and pinned by its
 # clients.  ring, like rustls above, so no aws-lc-rs build.
 rcgen = { version = "0.14.10", default-features = false, features = ["ring", "pem"] }
