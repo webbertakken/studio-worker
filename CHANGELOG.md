@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.4.50](https://github.com/webbertakken/studio-worker/compare/studio-worker-v0.4.49...studio-worker-v0.4.50) (2026-12-14)
+
+
+### Features
+
+* pass model options through to the engines ([#336](https://github.com/webbertakken/studio-worker/issues/336)) ([d840052](https://github.com/webbertakken/studio-worker/commit/d8400526631980427bf7fa734a2cbb0da2c48f62))
+
+
+### Bug Fixes
+
+* admission never waits on a busy warm model ([#335](https://github.com/webbertakken/studio-worker/issues/335)) ([cb42179](https://github.com/webbertakken/studio-worker/commit/cb421790c6596bbd20208538fb8094d0ea4c785a))
+* **torch:** a looping magic prompt draws again ([#333](https://github.com/webbertakken/studio-worker/issues/333)) ([2487744](https://github.com/webbertakken/studio-worker/commit/2487744b6e5b3b8ac9793b16b34a3e0d1cb307cc))
+
 ## [0.4.49](https://github.com/webbertakken/studio-worker/compare/studio-worker-v0.4.48...studio-worker-v0.4.49) (2026-12-14)
 
 
