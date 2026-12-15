@@ -1,7 +1,9 @@
 """Unlimited-SVG (`baidu/Unlimited-SVG`): a picture in, a structured SVG out (docs/engines/torch.md,
-"The svg kind").  Upstream's Transformers inference, greedy unless a temperature is asked."""
+"The svg kind").  Upstream's Transformers inference, greedy unless a temperature is asked; a draw with no
+usable drawing is made again, sampled."""
 
 import os
+import secrets
 import tempfile
 from pathlib import Path
 
@@ -12,6 +14,7 @@ from .svg_drawing import (
     PADDED_PX,
     NoDrawing,
     crop_to_picture,
+    draw_until_usable,
     drawing_of,
     sanitise,
     serialise,
@@ -78,20 +81,23 @@ def _load(model_dir):
     return model, tokenizer
 
 
-def _sampling(model, temperature):
-    """Upstream's generation settings around the model's own `generate`: greedy at 0, else sampled."""
+def _sampling(model):
+    """Upstream's generation settings around the model's own `generate`: greedy at 0, else sampled.  The
+    temperature is read on each call from the dict returned, so one loaded model draws at each attempt's."""
     original = model.generate
+    settings = {"temperature": 0.0}
 
     def generate(*args, **kwargs):
         kwargs.pop("temperature", None)
         kwargs.update(max_new_tokens=MAX_NEW_TOKENS, no_repeat_ngram_size=0, repetition_penalty=1)
-        if temperature > 0:
-            kwargs.update(do_sample=True, temperature=temperature)
+        if settings["temperature"] > 0:
+            kwargs.update(do_sample=True, temperature=settings["temperature"])
         else:
             kwargs.update(do_sample=False)
         return original(*args, **kwargs)
 
     model.generate = generate
+    return settings
 
 
 def run(request, stage):
@@ -102,7 +108,7 @@ def run(request, stage):
     common.offline()
     model, tokenizer = _load(model_dir)
     temperature = float(request.get("temperature") or 0.0)
-    _sampling(model, temperature)
+    settings = _sampling(model)
 
     stage("preprocess")
     picture = _picture(request["image"])
@@ -112,26 +118,37 @@ def run(request, stage):
         ImageOps.pad(picture, (PADDED_PX, PADDED_PX), method=Image.Resampling.BICUBIC,
                      color=PAD_COLOUR).save(padded)
 
+        def draw(each):
+            settings["temperature"] = each
+            seed = secrets.randbits(31)
+            torch.manual_seed(seed)
+            common.log(f"drawing at temperature {each}, seed {seed}")
+            with torch.inference_mode():
+                raw = model.infer(
+                    tokenizer, prompt=PROMPT, image_file=str(padded), output_path=scratch,
+                    base_size=PADDED_PX, image_size=PADDED_PX, crop_mode=False, eval_mode=True,
+                )
+            tokens = len(tokenizer.encode(raw, add_special_tokens=False))
+            try:
+                svg = drawing_of(raw)
+                crop_to_picture(svg, width, height)
+            except NoDrawing:
+                common.log(f"no drawing in {tokens} tokens; the output ends: {raw[-300:]!r}")
+                raise
+            return svg, tokens
+
         stage("generate")
-        with torch.inference_mode():
-            raw = model.infer(
-                tokenizer, prompt=PROMPT, image_file=str(padded), output_path=scratch,
-                base_size=PADDED_PX, image_size=PADDED_PX, crop_mode=False, eval_mode=True,
-            )
+        try:
+            (svg, tokens), drawn_at = draw_until_usable(draw, temperature, common.log)
+        except NoDrawing as error:
+            raise common.BadInput(str(error)) from error
 
     stage("export")
-    tokens = len(tokenizer.encode(raw, add_special_tokens=False))
-    try:
-        svg = drawing_of(raw)
-        crop_to_picture(svg, width, height)
-    except NoDrawing as error:
-        common.log(f"no drawing in {tokens} tokens; the output ends: {raw[-300:]!r}")
-        raise common.BadInput(str(error)) from error
     dropped = sanitise(svg)
     if dropped:
         common.log(f"dropped {dropped} active elements or attributes")
     with open(request["output"], "wb") as file:
         file.write(serialise(svg))
-    common.log(f"{width}x{height} picture, temperature {temperature}, {tokens} tokens, "
-               f"{os.path.getsize(request['output'])} bytes")
+    common.log(f"{width}x{height} picture, temperature {drawn_at} (asked {temperature}), "
+               f"{tokens} tokens, {os.path.getsize(request['output'])} bytes")
     return tokens

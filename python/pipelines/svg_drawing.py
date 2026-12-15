@@ -7,6 +7,13 @@ from xml.etree import ElementTree
 
 # The square the picture is padded to before the model sees it (upstream's 2048 x 2048 global view).
 PADDED_PX = 2048
+# Draws of one picture before it is refused, each on a seed of its own.  Greedy decoding falls into loops on texture-heavy pictures (woodcut
+# specks counted out `y=685, 690, 695...`, a path's numbers counted to 1024): measured, a looping draw ends at the
+# token limit after about 8 minutes, so two stay well inside the 30-minute run limit.
+ATTEMPTS = 2
+# The temperature a draw after a greedy one samples at: the top of upstream's band for flat art (0 to 0.3), which it
+# advises against loops.  Measured, it drew both pictures whose greedy draws looped.
+RESCUE_TEMPERATURE = 0.3
 
 SVG_NS = "http://www.w3.org/2000/svg"
 XLINK_NS = "http://www.w3.org/1999/xlink"
@@ -37,6 +44,21 @@ def drawing_of(raw):
         return ElementTree.fromstring(match.group())
     except ElementTree.ParseError as error:
         raise NoDrawing(f"the SVG does not parse: {error}") from error
+
+
+def draw_until_usable(draw, temperature, log):
+    """The first usable drawing `draw(temperature)` makes, with the temperature it was drawn at.  A draw with no
+    usable drawing (`NoDrawing`) is made again, sampled at least at `RESCUE_TEMPERATURE`."""
+    reasons = []
+    for attempt in range(1, ATTEMPTS + 1):
+        each = temperature if attempt == 1 else max(temperature, RESCUE_TEMPERATURE)
+        try:
+            return draw(each), each
+        except NoDrawing as error:
+            reason = f"attempt {attempt}, temperature {each:g}: {error}"
+            reasons.append(reason)
+            log(f"no usable drawing at {reason}")
+    raise NoDrawing(f"no usable drawing in {ATTEMPTS} attempts ({'; '.join(reasons)})")
 
 
 def padded_area(width, height):

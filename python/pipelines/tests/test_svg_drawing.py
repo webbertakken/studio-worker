@@ -2,9 +2,12 @@ import unittest
 from xml.etree import ElementTree
 
 from pipelines.svg_drawing import (
+    ATTEMPTS,
     NoDrawing,
     PADDED_PX,
+    RESCUE_TEMPERATURE,
     crop_to_picture,
+    draw_until_usable,
     drawing_of,
     padded_area,
     sanitise,
@@ -98,6 +101,61 @@ class SanitiseTest(unittest.TestCase):
         self.assertEqual(sanitise(svg), 0)
         self.assertEqual(ElementTree.tostring(svg, encoding="unicode"),
                          ElementTree.tostring(parse(source), encoding="unicode"))
+
+
+class DrawUntilUsableTest(unittest.TestCase):
+    def setUp(self):
+        self.logged = []
+        self.asked = []
+
+    def draws(self, outcomes):
+        """A drawer answering each attempt from `outcomes` in turn: a drawing, or a reason it has none."""
+        answers = iter(outcomes)
+
+        def draw(temperature):
+            self.asked.append(temperature)
+            answer = next(answers)
+            if isinstance(answer, NoDrawing):
+                raise answer
+            return answer
+
+        return draw
+
+    def test_keeps_the_first_drawing_at_the_temperature_asked(self):
+        drawn = draw_until_usable(self.draws(["drawing"]), 0.0, self.logged.append)
+        self.assertEqual(drawn, ("drawing", 0.0))
+        self.assertEqual(self.asked, [0.0])
+        self.assertEqual(self.logged, [])
+
+    def test_samples_again_when_greedy_decoding_draws_nothing_usable(self):
+        draw = self.draws([NoDrawing("no SVG in the output"), "drawing"])
+        drawn = draw_until_usable(draw, 0.0, self.logged.append)
+        self.assertEqual(drawn, ("drawing", RESCUE_TEMPERATURE))
+        self.assertEqual(self.asked, [0.0, RESCUE_TEMPERATURE])
+        self.assertEqual(len(self.logged), 1)
+        self.assertIn("attempt 1, temperature 0: no SVG in the output", self.logged[0])
+
+    def test_keeps_a_higher_temperature_asked_when_it_draws_again(self):
+        draw = self.draws([NoDrawing("the SVG does not parse"), "drawing"])
+        drawn = draw_until_usable(draw, 0.7, self.logged.append)
+        self.assertEqual(drawn, ("drawing", 0.7))
+        self.assertEqual(self.asked, [0.7, 0.7])
+
+    def test_names_every_attempt_when_none_draws(self):
+        draw = self.draws([NoDrawing("no SVG in the output")] * ATTEMPTS)
+        with self.assertRaises(NoDrawing) as raised:
+            draw_until_usable(draw, 0.0, self.logged.append)
+        self.assertEqual(len(self.asked), ATTEMPTS)
+        self.assertIn(f"no usable drawing in {ATTEMPTS} attempts", str(raised.exception))
+        self.assertIn(f"attempt 2, temperature {RESCUE_TEMPERATURE:g}: no SVG in the output",
+                      str(raised.exception))
+
+    def test_lets_any_other_failure_through(self):
+        def draw(temperature):
+            raise RuntimeError("CUDA error")
+
+        with self.assertRaises(RuntimeError):
+            draw_until_usable(draw, 0.0, self.logged.append)
 
 
 if __name__ == "__main__":
