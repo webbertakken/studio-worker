@@ -46,9 +46,14 @@ Decisions and licences: `DECISIONS.md`, "Image to 3D".
   generates at most `SVG_MAX_NEW_TOKENS` (30 000) tokens.
 - The model draws in the padded square's coordinates (1024 units a side): the pipeline crops the `viewBox` back to
   the picture's own area and sets `width` and `height` to the picture's pixels.
+- Greedy decoding falls into loops on texture-heavy pictures (a woodcut's specks counted out one by one, a path's
+  numbers counted to 1024): the output reaches the token limit without an `</svg>`, or closes a group twice. A draw
+  with no usable drawing is made again once (`ATTEMPTS`, 2), sampled at least at `RESCUE_TEMPERATURE` (0.3, the top
+  of upstream's flat-art band). Each draw takes a random seed, logged with its temperature, so a take can be
+  repeated by hand and a next take still differs; the log names each failed draw; when both fail, the job fails as bad
+  input naming both ("no usable drawing in 2 attempts (...)").
 - An SVG is active content, so the pipeline sanitises it: it drops `script` and `foreignObject` elements, every
-  `on*` attribute and every `href` that is not a `#fragment`; a picture whose output holds no `<svg>` root fails as
-  bad input ("no SVG in the output").
+  `on*` attribute and every `href` that is not a `#fragment`.
 - The result is `TaskResult::Svg { bytes, ext: "svg" }`, at most `MAX_SVG_BYTES` (5 MiB), checked to start with
   an `<svg` root, uploaded through the multipart `/complete` route.
 - The synthetic engine serves `synthetic-svg`: a square in the picture's average colour.
