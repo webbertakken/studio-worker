@@ -47,11 +47,15 @@ Decisions and licences: `DECISIONS.md`, "Image to 3D".
 - The model draws in the padded square's coordinates (1024 units a side): the pipeline crops the `viewBox` back to
   the picture's own area and sets `width` and `height` to the picture's pixels.
 - Greedy decoding falls into loops on texture-heavy pictures (a woodcut's specks counted out one by one, a path's
-  numbers counted to 1024): the output reaches the token limit without an `</svg>`, or closes a group twice. A draw
-  with no usable drawing is made again once (`ATTEMPTS`, 2), sampled at least at `RESCUE_TEMPERATURE` (0.3, the top
-  of upstream's flat-art band). Each draw takes a random seed, logged with its temperature, so a take can be
-  repeated by hand and a next take still differs; the log names each failed draw; when both fail, the job fails as bad
-  input naming both ("no usable drawing in 2 attempts (...)").
+  numbers counted to 1024), and a sampled draw may trace every speck until the token limit, which is the model's own
+  context (32 768): the output ends without an `</svg>`, or closes a group twice. A draw with no usable drawing is
+  made again, up to `ATTEMPTS` (3) in all, sampled at least at `RESCUE_TEMPERATURE` (0.5, the bottom of upstream's
+  band against loops); a draw starts only within `LAST_START_SECONDS` (18 min) of the first, so three that each run
+  to the limit (about 9 min) end inside the 30-minute run. Measured on a woodcut seedling: at 0.3, 2 of 5 draws gave a
+  drawing; at 0.5, 3 of 3, one with a wrong fill.
+- Each draw takes a random seed, logged with its temperature, so a take can be repeated by hand and a next take still
+  differs; the log names each failed draw; when none draws, the job fails as bad input naming each ("no usable
+  drawing in 3 attempts (...)").
 - An SVG is active content, so the pipeline sanitises it: it drops `script` and `foreignObject` elements, every
   `on*` attribute and every `href` that is not a `#fragment`.
 - The result is `TaskResult::Svg { bytes, ext: "svg" }`, at most `MAX_SVG_BYTES` (5 MiB), checked to start with

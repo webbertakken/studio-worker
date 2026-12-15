@@ -3,17 +3,20 @@ the model's text, cropped from the padded square back to the picture, and stripp
 browser would run or fetch.  Standard library only, so its tests need no torch."""
 
 import re
+import time
 from xml.etree import ElementTree
 
 # The square the picture is padded to before the model sees it (upstream's 2048 x 2048 global view).
 PADDED_PX = 2048
-# Draws of one picture before it is refused, each on a seed of its own.  Greedy decoding falls into loops on texture-heavy pictures (woodcut
-# specks counted out `y=685, 690, 695...`, a path's numbers counted to 1024): measured, a looping draw ends at the
-# token limit after about 8 minutes, so two stay well inside the 30-minute run limit.
-ATTEMPTS = 2
-# The temperature a draw after a greedy one samples at: the top of upstream's band for flat art (0 to 0.3), which it
-# advises against loops.  Measured, it drew both pictures whose greedy draws looped.
-RESCUE_TEMPERATURE = 0.3
+# Draws of one picture before it is refused, each on a seed of its own.  Greedy decoding falls into loops on
+# texture-heavy pictures (woodcut specks counted out `y=685, 690, 695...`, a path's numbers counted to 1024), and a
+# sampled draw may trace every speck until the token limit, the model's own context: either ends in no drawing.
+ATTEMPTS = 3
+# The temperature every draw after the first samples at least at: upstream advises 0.5 to 0.8 against loops.
+# Measured on a woodcut seedling: at 0.3, 2 of 5 draws gave a drawing; at 0.5, 3 of 3 (one with a wrong fill).
+RESCUE_TEMPERATURE = 0.5
+# A draw that runs to the token limit takes about 9 minutes; one starts only this long into the 30-minute run.
+LAST_START_SECONDS = 18 * 60
 
 SVG_NS = "http://www.w3.org/2000/svg"
 XLINK_NS = "http://www.w3.org/1999/xlink"
@@ -46,11 +49,16 @@ def drawing_of(raw):
         raise NoDrawing(f"the SVG does not parse: {error}") from error
 
 
-def draw_until_usable(draw, temperature, log):
+def draw_until_usable(draw, temperature, log, clock=time.monotonic):
     """The first usable drawing `draw(temperature)` makes, with the temperature it was drawn at.  A draw with no
-    usable drawing (`NoDrawing`) is made again, sampled at least at `RESCUE_TEMPERATURE`."""
+    usable drawing (`NoDrawing`) is made again, sampled at least at `RESCUE_TEMPERATURE`, while the run has time
+    for it (`LAST_START_SECONDS` by `clock`)."""
+    started = clock()
     reasons = []
     for attempt in range(1, ATTEMPTS + 1):
+        if attempt > 1 and clock() - started > LAST_START_SECONDS:
+            log(f"no time for another draw after {round(clock() - started)} s")
+            break
         each = temperature if attempt == 1 else max(temperature, RESCUE_TEMPERATURE)
         try:
             return draw(each), each
@@ -58,7 +66,7 @@ def draw_until_usable(draw, temperature, log):
             reason = f"attempt {attempt}, temperature {each:g}: {error}"
             reasons.append(reason)
             log(f"no usable drawing at {reason}")
-    raise NoDrawing(f"no usable drawing in {ATTEMPTS} attempts ({'; '.join(reasons)})")
+    raise NoDrawing(f"no usable drawing in {len(reasons)} attempts ({'; '.join(reasons)})")
 
 
 def padded_area(width, height):
