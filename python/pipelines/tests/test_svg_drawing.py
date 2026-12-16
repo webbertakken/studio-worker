@@ -6,7 +6,7 @@ from pipelines.svg_drawing import (
     LAST_START_SECONDS,
     NoDrawing,
     PADDED_PX,
-    RESCUE_TEMPERATURE,
+    RESCUE_TEMPERATURES,
     crop_to_picture,
     draw_until_usable,
     drawing_of,
@@ -138,8 +138,8 @@ class DrawUntilUsableTest(unittest.TestCase):
     def test_samples_again_when_greedy_decoding_draws_nothing_usable(self):
         draw = self.draws([NoDrawing("no SVG in the output"), "drawing"])
         drawn = self.usable(draw, 0.0)
-        self.assertEqual(drawn, ("drawing", RESCUE_TEMPERATURE))
-        self.assertEqual(self.asked, [0.0, RESCUE_TEMPERATURE])
+        self.assertEqual(drawn, ("drawing", 0.3))
+        self.assertEqual(self.asked, [0.0, 0.3])
         self.assertEqual(len(self.logged), 1)
         self.assertIn("attempt 1, temperature 0: no SVG in the output", self.logged[0])
 
@@ -155,14 +155,15 @@ class DrawUntilUsableTest(unittest.TestCase):
             self.usable(draw, 0.0)
         self.assertEqual(len(self.asked), ATTEMPTS)
         self.assertIn(f"no usable drawing in {ATTEMPTS} attempts", str(raised.exception))
-        self.assertIn(f"attempt 2, temperature {RESCUE_TEMPERATURE:g}: no SVG in the output",
+        self.assertIn("attempt 2, temperature 0.3: no SVG in the output",
                       str(raised.exception))
 
     def test_samples_once_more_after_two_draws_that_fit_the_run(self):
         draw = self.draws([NoDrawing("no SVG in the output")] * 2 + ["drawing"])
         drawn = self.usable(draw, 0.0)
-        self.assertEqual(drawn, ("drawing", RESCUE_TEMPERATURE))
-        self.assertEqual(self.asked, [0.0, RESCUE_TEMPERATURE, RESCUE_TEMPERATURE])
+        self.assertEqual(drawn, ("drawing", 0.5))
+        self.assertEqual(self.asked, [0.0, 0.3, 0.5])
+        self.assertEqual(RESCUE_TEMPERATURES, (0.3, 0.5))
 
     def test_starts_no_draw_that_could_outlast_the_run(self):
         outcomes = iter([NoDrawing("no SVG in the output")] * ATTEMPTS)

@@ -49,10 +49,12 @@ Decisions and licences: `DECISIONS.md`, "Image to 3D".
 - Greedy decoding falls into loops on texture-heavy pictures (a woodcut's specks counted out one by one, a path's
   numbers counted to 1024), and a sampled draw may trace every speck until the token limit, which is the model's own
   context (32 768): the output ends without an `</svg>`, or closes a group twice. A draw with no usable drawing is
-  made again, up to `ATTEMPTS` (3) in all, sampled at least at `RESCUE_TEMPERATURE` (0.5, the bottom of upstream's
-  band against loops); a draw starts only within `LAST_START_SECONDS` (18 min) of the first, so three that each run
+  made again, up to `ATTEMPTS` (3) in all, sampled at least at the next of `RESCUE_TEMPERATURES`: 0.3 first (the top of
+  upstream's band for flat art, the most faithful), then 0.5 (the bottom of its band against loops, which finishes more
+  often); a draw starts only within `LAST_START_SECONDS` (18 min) of the first, so three that each run
   to the limit (about 9 min) end inside the 30-minute run. Measured on a woodcut seedling: at 0.3, 2 of 5 draws gave a
-  drawing; at 0.5, 3 of 3, one with a wrong fill.
+  drawing, each faithful; at 0.5, 3 of 3, but over live and measured takes 3 of 9 were unfaithful. Trying 0.3 first
+  costs about 5 minutes more on average for a picture greedy decoding cannot draw, 9 at most.
 - Each draw takes a random seed, logged with its temperature, so a take can be repeated by hand and a next take still
   differs; the log names each failed draw; when none draws, the job fails as bad input naming each ("no usable
   drawing in 3 attempts (...)").
