@@ -70,4 +70,8 @@ ignore = [
     # xet-runtime does.
     "RUSTSEC-2026-0543", # chrono         — unmaintained (ours + hf-hub xet)
     "RUSTSEC-2026-0542", # humantime      — unmaintained (hf-hub xet)
+    # fxhash is unmaintained.  tokenizers 1.0 reaches it through tk-encode → ptr_hash
+    # (image-candle, opt-in, not shipped); no tokenizers release avoids it.
+    # Drop this when ptr_hash moves off fxhash.
+    "RUSTSEC-2025-0057", # fxhash         — unmaintained (tokenizers → ptr_hash, candle)
 ]
