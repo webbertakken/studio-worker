@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.52](https://github.com/webbertakken/studio-worker/compare/studio-worker-v0.4.51...studio-worker-v0.4.52) (2026-12-16)
+
+
+### Bug Fixes
+
+* svg redraws at 0.3 before 0.5 ([#340](https://github.com/webbertakken/studio-worker/issues/340)) ([813a6c2](https://github.com/webbertakken/studio-worker/commit/813a6c23303101382ed964dcd90b918791c96dd9))
+
 ## [0.4.51](https://github.com/webbertakken/studio-worker/compare/studio-worker-v0.4.50...studio-worker-v0.4.51) (2026-12-15)
 
 
