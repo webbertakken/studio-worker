@@ -17,7 +17,7 @@ use std::io::Cursor;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
-use tokenizers::Tokenizer;
+use tokenizers::{EncodeOptions, Tokenizer};
 use tracing::{debug, info, warn};
 
 /// Tracing target for the candle image engine.  Stable so operators can
@@ -70,12 +70,10 @@ impl CandleImageEngine {
 
         let tokenizer_path = download_with_trace(&api, HF_TOKENIZER, "tokenizer.json")
             .context("downloading clip tokenizer")?;
-        let tokenizer =
-            Tokenizer::from_file(&tokenizer_path).map_err(|e| anyhow!("loading tokenizer: {e}"))?;
+        let tokenizer = tokenizers::from_json_file(&tokenizer_path)
+            .map_err(|e| anyhow!("loading tokenizer: {e}"))?;
         let pad_id = tokenizer
-            .get_vocab(true)
-            .get("<|endoftext|>")
-            .copied()
+            .token_to_id("<|endoftext|>")
             .ok_or_else(|| anyhow!("clip tokenizer missing <|endoftext|>"))?;
 
         let sd_config =
@@ -205,9 +203,12 @@ fn encode_text(pipeline: &Pipeline, prompt: &str) -> Result<Tensor> {
     let max_pos = pipeline.sd_config.clip.max_position_embeddings;
     let mut ids = pipeline
         .tokenizer
-        .encode(prompt, true)
+        .encode(prompt, &EncodeOptions::default())
+        .wait()
         .map_err(|e| anyhow!("tokenize: {e}"))?
-        .get_ids()
+        .first()
+        .ok_or_else(|| anyhow!("tokenizer returned no encoding"))?
+        .ids()
         .to_vec();
     if ids.len() > max_pos {
         ids.truncate(max_pos);
@@ -221,9 +222,12 @@ fn encode_text(pipeline: &Pipeline, prompt: &str) -> Result<Tensor> {
     // Unconditional embeddings (empty prompt) for classifier-free guidance.
     let mut uncond_ids = pipeline
         .tokenizer
-        .encode("", true)
+        .encode("", &EncodeOptions::default())
+        .wait()
         .map_err(|e| anyhow!("tokenize uncond: {e}"))?
-        .get_ids()
+        .first()
+        .ok_or_else(|| anyhow!("tokenizer returned no encoding"))?
+        .ids()
         .to_vec();
     while uncond_ids.len() < max_pos {
         uncond_ids.push(pipeline.pad_id);
