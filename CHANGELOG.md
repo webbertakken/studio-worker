@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.4.51](https://github.com/webbertakken/studio-worker/compare/studio-worker-v0.4.50...studio-worker-v0.4.51) (2026-12-15)
+
+
+### Bug Fixes
+
+* svg draws again, sampled, after a loop ([#337](https://github.com/webbertakken/studio-worker/issues/337)) ([cea2323](https://github.com/webbertakken/studio-worker/commit/cea23238aab46565d2c69f475b93f2af6781f275))
+* svg samples at 0.5, up to three draws ([#339](https://github.com/webbertakken/studio-worker/issues/339)) ([0f6cf20](https://github.com/webbertakken/studio-worker/commit/0f6cf2027239792871f857b9ef136b8e1413c93a))
+
 ## [0.4.50](https://github.com/webbertakken/studio-worker/compare/studio-worker-v0.4.49...studio-worker-v0.4.50) (2026-12-14)
 
 
