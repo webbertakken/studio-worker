@@ -12,9 +12,11 @@ PADDED_PX = 2048
 # texture-heavy pictures (woodcut specks counted out `y=685, 690, 695...`, a path's numbers counted to 1024), and a
 # sampled draw may trace every speck until the token limit, the model's own context: either ends in no drawing.
 ATTEMPTS = 3
-# The temperature every draw after the first samples at least at: upstream advises 0.5 to 0.8 against loops.
-# Measured on a woodcut seedling: at 0.3, 2 of 5 draws gave a drawing; at 0.5, 3 of 3 (one with a wrong fill).
-RESCUE_TEMPERATURE = 0.5
+# The temperatures the draws after the first sample at least at, in turn: 0.3 first, the top of upstream's band for
+# flat art and the most faithful, then 0.5, the bottom of its band against loops, which finishes more often.
+# Measured on a woodcut seedling: at 0.3, 2 of 5 draws gave a drawing, each faithful; at 0.5, 3 of 3 did, but over
+# the live and measured takes 3 of 9 were unfaithful (a lost black ground, a broken anchor ring).
+RESCUE_TEMPERATURES = (0.3, 0.5)
 # A draw that runs to the token limit takes about 9 minutes; one starts only this long into the 30-minute run.
 LAST_START_SECONDS = 18 * 60
 
@@ -51,7 +53,7 @@ def drawing_of(raw):
 
 def draw_until_usable(draw, temperature, log, clock=time.monotonic):
     """The first usable drawing `draw(temperature)` makes, with the temperature it was drawn at.  A draw with no
-    usable drawing (`NoDrawing`) is made again, sampled at least at `RESCUE_TEMPERATURE`, while the run has time
+    usable drawing (`NoDrawing`) is made again, sampled at least at the next of `RESCUE_TEMPERATURES`, while the run has time
     for it (`LAST_START_SECONDS` by `clock`)."""
     started = clock()
     reasons = []
@@ -59,7 +61,7 @@ def draw_until_usable(draw, temperature, log, clock=time.monotonic):
         if attempt > 1 and clock() - started > LAST_START_SECONDS:
             log(f"no time for another draw after {round(clock() - started)} s")
             break
-        each = temperature if attempt == 1 else max(temperature, RESCUE_TEMPERATURE)
+        each = temperature if attempt == 1 else max(temperature, RESCUE_TEMPERATURES[attempt - 2])
         try:
             return draw(each), each
         except NoDrawing as error:
