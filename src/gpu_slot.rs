@@ -21,6 +21,7 @@ pub const POOL: &str = "gpu";
 /// What took the ticket, as Spinner's readers see it; gaming mode never freezes this holder.
 pub const HOLDER: &str = "studio-worker";
 /// The environment mark a process inside a held gpu slot carries (Spinner's `slotEnvName`).
+#[cfg(target_os = "linux")]
 const MARK: &str = "SPINNER_SLOT_GPU";
 /// A pause after writing a ticket, so a ticket written alongside it is on disk when the pool is read
 /// (Spinner's `SETTLE_MS`).
@@ -198,6 +199,7 @@ impl ProcessTable for Proc {
 
 /// The start time (field 22) of a `/proc/<pid>/stat` line, whose command name may hold spaces and
 /// parentheses; empty when the line is cut short.
+#[cfg(any(target_os = "linux", test))]
 fn start_from_stat(line: &str) -> String {
     let after = line
         .rfind(')')
