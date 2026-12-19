@@ -71,7 +71,7 @@ impl LocalApi {
         if let Err(err) = crate::sound::check(&params, max_seconds) {
             return respond(request, 400, "text/plain", err.to_string().as_bytes());
         }
-        let Some(_reservation) = self.gate.try_reserve() else {
+        let Some(_job) = self.reserve_job(TaskKind::Sound, parsed.model.as_deref()) else {
             return super::respond_busy(request);
         };
         match run_kind(

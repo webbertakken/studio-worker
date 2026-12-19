@@ -135,6 +135,9 @@ CI.
 - `src/job_run.rs`, `src/job_log.rs`, `src/thumbnail.rs`, `src/job_gate.rs` —
   one job's bookkeeping (running list, `job` span, rings), per-job logs and
   the worker log ring, image thumbnails, the one-transient-job gate.
+- `src/gpu_slot.rs` — the machine's gpu slot: a ticket in Spinner's `gpu` pool for every job,
+  taken at once for a studio offer or waited on for a local request.  See
+  [`docs/runtime/gpu-slot.md`](docs/runtime/gpu-slot.md).
 - `src/stt_stream/` — the LAN streaming speech-to-text listener
   (`server`, `session`, `vad`, `tokens`).
 - `src/stt_stream/tls.rs` — the listener's self-signed, pinned certificate.

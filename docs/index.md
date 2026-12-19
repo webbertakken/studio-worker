@@ -28,6 +28,8 @@ top-level [`README.md`](../README.md).  For active plans, see
   recognise a reinstall and keep its contribution together.
 - [Memory ceiling](runtime/memory-ceiling.md) — on Linux the worker runs in a capped systemd
   user scope; admission checks host memory for jobs that offload their weights.
+- [Gpu slot](runtime/gpu-slot.md) — on a machine with Spinner, every job holds a ticket in its `gpu`
+  pool: a studio offer is turned away while the pool is full, a local request waits in line.
 - [Local API](local-api.md) — loopback HTTP API: generation, catalogue, lifecycle,
   daemon control.
 

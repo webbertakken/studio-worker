@@ -914,6 +914,7 @@ fn handle_offer(ctx: &SessionContext, claim: JobOfferClaim) {
     };
     let job = claim.into_job_claim();
     let task_kind = job.task.kind();
+    let slot_label = format!("{} {task_kind}", job.model);
     // Mirror the studio's model into the local catalog so the local
     // API can serve it too (studio admins add models from HF; a local
     // API user then gets the same models).  Best-effort, never fails
@@ -935,6 +936,11 @@ fn handle_offer(ctx: &SessionContext, claim: JobOfferClaim) {
         // Held for the whole job; its Drop frees the worker slot on
         // every exit path (accept failure, success, or a panic).
         let _reservation = reservation;
+        // The machine's gpu slot (docs/runtime/gpu-slot.md): a free one now, or the studio offers the
+        // job elsewhere.  Held, like the reservation, for the whole job.
+        let Some(_gpu_ticket) = take_offer_slot(&ctx, &job_id, slot_label).await else {
+            return;
+        };
         let accept_result = ctx
             .sender
             .send(&WorkerInbound::Accept {
@@ -974,6 +980,51 @@ fn handle_offer(ctx: &SessionContext, claim: JobOfferClaim) {
             .instrument(span)
             .await;
     });
+}
+
+/// The gpu slot for a studio offer: `Some` runs the job (with a ticket, or ungated without Spinner);
+/// `None` has turned the offer away because every slot of the machine's gpu pool is held.
+async fn take_offer_slot(
+    ctx: &SessionContext,
+    job_id: &str,
+    label: String,
+) -> Option<Option<crate::gpu_slot::GpuTicket>> {
+    let pool = ctx.observers.gpu_pool.clone();
+    if !pool.is_present() {
+        return Some(None);
+    }
+    let taken = tokio::task::spawn_blocking(move || pool.offer(&label)).await;
+    let holders = match taken {
+        Ok(crate::gpu_slot::OfferSlot::Taken(ticket)) => return Some(Some(ticket)),
+        Ok(crate::gpu_slot::OfferSlot::Ungated) => return Some(None),
+        Ok(crate::gpu_slot::OfferSlot::Full(holders)) => holders,
+        Err(err) => {
+            warn!(target: "studio_worker::gpu_slot", error = %err, "gpu slot: the check panicked; running ungated");
+            return Some(None);
+        }
+    };
+    let held_by = if holders.is_empty() {
+        "Spinner's gaming mode is on".to_string()
+    } else {
+        holders.join(", ")
+    };
+    push_log_with_observers(
+        &ctx.logs,
+        Some(&ctx.observers),
+        "info",
+        "ws",
+        &format!("rejecting offer {job_id}: the gpu pool is full ({held_by})"),
+        Some(job_id.to_string()),
+    );
+    spawn_reject_offer(
+        ctx.sender.clone(),
+        ctx.logs.clone(),
+        ctx.observers.clone(),
+        job_id.to_string(),
+        "the machine's gpu is in use by other work",
+        crate::ws::types::RejectCode::Busy,
+    );
+    None
 }
 
 /// Admit a studio offer through the model host, which counts the models it holds loaded.  Without a
