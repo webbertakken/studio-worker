@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.53](https://github.com/webbertakken/studio-worker/compare/studio-worker-v0.4.52...studio-worker-v0.4.53) (2026-12-19)
+
+
+### Features
+
+* hold Spinner's gpu slot for every job ([#343](https://github.com/webbertakken/studio-worker/issues/343)) ([9997661](https://github.com/webbertakken/studio-worker/commit/9997661da6c668edd03e0f608cae152c2aa5c73b))
+
 ## [0.4.52](https://github.com/webbertakken/studio-worker/compare/studio-worker-v0.4.51...studio-worker-v0.4.52) (2026-12-16)
 
 
