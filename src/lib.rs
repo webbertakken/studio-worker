@@ -32,6 +32,7 @@ pub mod daemon_lock;
 pub mod engine;
 pub mod exe_watch;
 pub mod glb;
+pub mod gpu_slot;
 pub mod host;
 pub mod http;
 pub mod job_gate;

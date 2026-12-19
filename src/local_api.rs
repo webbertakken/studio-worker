@@ -689,7 +689,7 @@ impl LocalApi {
         // One GPU, one job: reserve the shared gate so a local
         // generation never runs alongside a studio job.  Busy → 503 +
         // Retry-After so the caller backs off instead of OOMing.
-        let Some(_reservation) = self.gate.try_reserve() else {
+        let Some(_job) = self.reserve_job(TaskKind::Image, req.model.as_deref()) else {
             return respond_busy(request);
         };
 
@@ -707,6 +707,17 @@ impl LocalApi {
     /// the catalog (explicit `model` or the default), dispatches, and
     /// returns the engine's JSON verbatim (the synthetic + llama
     /// engines already emit a `chat.completion`-shaped body).
+    /// The one-job gate (`None` when another job of this worker runs), then the machine's gpu slot,
+    /// waited on in line (docs/runtime/gpu-slot.md).
+    pub(crate) fn reserve_job(&self, kind: TaskKind, model: Option<&str>) -> Option<LocalJobHold> {
+        let reservation = self.gate.try_reserve()?;
+        let label = format!("{} {kind}", model.unwrap_or("default"));
+        Some(LocalJobHold {
+            _reservation: reservation,
+            _gpu_ticket: self.observers.gpu_pool.wait(&label),
+        })
+    }
+
     fn handle_chat(&self, mut request: Request) -> std::io::Result<()> {
         let received = std::time::Instant::now();
         let body = match read_body_capped(&mut request, MAX_IMAGE_BODY_BYTES)? {
@@ -782,7 +793,7 @@ impl LocalApi {
         ) {
             return respond_llm(request, result);
         }
-        let Some(_reservation) = self.gate.try_reserve() else {
+        let Some(_job) = self.reserve_job(TaskKind::Llm, parsed.model.as_deref()) else {
             return respond_busy(request);
         };
         let outcome = run_kind(
@@ -941,7 +952,7 @@ impl LocalApi {
             language: parsed.language,
             ext: parsed.ext.unwrap_or_else(|| "wav".into()),
         };
-        let Some(_reservation) = self.gate.try_reserve() else {
+        let Some(_job) = self.reserve_job(TaskKind::AudioTts, parsed.model.as_deref()) else {
             return respond_busy(request);
         };
         let catalog = self.catalog.lock().clone();
@@ -984,7 +995,7 @@ impl LocalApi {
             language: parsed.language,
             ..Default::default()
         };
-        let Some(_reservation) = self.gate.try_reserve() else {
+        let Some(_job) = self.reserve_job(TaskKind::AudioStt, parsed.model.as_deref()) else {
             return respond_busy(request);
         };
         let catalog = self.catalog.lock().clone();
@@ -1037,7 +1048,7 @@ impl LocalApi {
             ext: parsed.ext.unwrap_or_else(|| "mp4".into()),
             ..Default::default()
         };
-        let Some(_reservation) = self.gate.try_reserve() else {
+        let Some(_job) = self.reserve_job(TaskKind::Video, parsed.model.as_deref()) else {
             return respond_busy(request);
         };
         let catalog = self.catalog.lock().clone();
@@ -1470,6 +1481,12 @@ fn respond_too_large_capped(request: Request, cap: usize) -> std::io::Result<()>
     )
 }
 
+/// What a local job holds while it runs: the worker's one-job gate, then the machine's gpu slot.
+pub(crate) struct LocalJobHold {
+    _reservation: crate::job_gate::JobReservation,
+    _gpu_ticket: Option<crate::gpu_slot::GpuTicket>,
+}
+
 /// 503 when the single job slot is taken by another job (studio or
 /// local).  Carries `Retry-After: 2` so a client polls back rather
 /// than hammering.
@@ -1752,8 +1769,17 @@ mod tests {
         }
 
         fn start_full(catalog: Catalog, gate: JobGate, free_gib: f32) -> Self {
+            Self::start_observed(catalog, gate, free_gib, WorkerObservers::default())
+        }
+
+        /// Start with the given observers (a gpu pool, say).
+        fn start_observed(
+            catalog: Catalog,
+            gate: JobGate,
+            free_gib: f32,
+            observers: WorkerObservers,
+        ) -> Self {
             let engine: Arc<dyn Engine> = Arc::new(SyntheticEngine::new());
-            let observers = WorkerObservers::default();
             let catalog = Arc::new(Mutex::new(catalog));
             let host = crate::host::ModelHost::new(
                 catalog.clone(),
@@ -1850,6 +1876,66 @@ mod tests {
         assert!(!bytes.is_empty());
 
         assert_eq!(h.observers.local_jobs.lock().len(), 1);
+    }
+
+    /// docs/runtime/gpu-slot.md: a local request waits in line for the machine's gpu slot while an
+    /// agent holds it, then runs holding a ticket, and gives it back when it ends.
+    #[test]
+    fn post_image_waits_in_line_for_the_gpu_slot() {
+        let home = tempfile::tempdir().unwrap();
+        let pool_dir = home.path().join("slots").join("gpu");
+        std::fs::create_dir_all(&pool_dir).unwrap();
+        let agent = pool_dir.join(format!("000000000000001-{}-agent.json", std::process::id()));
+        let held = serde_json::json!({
+            "pid": std::process::id(), "pool": "gpu", "label": "Pixal3D 1024", "takerStart": "",
+            "heldSinceMs": 1
+        });
+        std::fs::write(&agent, held.to_string()).unwrap();
+        let observers = WorkerObservers {
+            gpu_pool: crate::gpu_slot::GpuPool::at(home.path().to_path_buf()),
+            ..WorkerObservers::default()
+        };
+        let h = Harness::start_observed(seeded_catalog(), JobGate::new(), 20.0, observers);
+        let freed = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            std::fs::remove_file(agent).unwrap();
+        });
+
+        let asked = std::time::Instant::now();
+        let res = h
+            .post("/image")
+            .json(&serde_json::json!({ "prompt": "a blue bird" }))
+            .send()
+            .unwrap();
+        freed.join().unwrap();
+        assert_eq!(res.status(), 200);
+        assert!(
+            asked.elapsed() >= std::time::Duration::from_millis(300),
+            "it waited for the slot"
+        );
+        // The handler answers, then drops its hold: wait for the ticket's `end`, not for the clock.
+        let log_path = home.path().join("slots").join("log.jsonl");
+        let ended = || std::fs::read_to_string(&log_path).is_ok_and(|log| log.contains("\"end\""));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !ended() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(
+            std::fs::read_dir(&pool_dir).unwrap().next().is_none(),
+            "the ticket went with the job"
+        );
+        let log = std::fs::read_to_string(&log_path).unwrap();
+        let events: Vec<serde_json::Value> = log
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        let kinds: Vec<&str> = events
+            .iter()
+            .map(|e| e["event"].as_str().unwrap())
+            .collect();
+        assert_eq!(kinds, ["queued", "start", "end"]);
+        assert_eq!(events[1]["waited"], true);
+        assert_eq!(events[1]["label"], "default image");
     }
 
     #[test]

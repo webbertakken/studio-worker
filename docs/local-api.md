@@ -412,6 +412,8 @@ missing/wrong token returns `401`; a non-loopback `Host`/`Origin` returns
 `403`; a body over its cap returns `413`; a busy worker (a studio or local
 job already running) returns `503` with `Retry-After`; an engine failure
 returns `500`.
+On a machine where Spinner runs, a generation first waits in line for Spinner's gpu slot, so the
+answer comes once the slot frees and the job has run ([gpu slot](runtime/gpu-slot.md)).
 
 ### Studio-synced models
 

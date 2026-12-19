@@ -57,11 +57,11 @@ impl LocalApi {
             Ok(task) => task,
             Err(refusal) => return picture::refuse(request, "mesh", refusal),
         };
-        let Some(_reservation) = self.gate.try_reserve() else {
+        let model = parsed.options.get("model").map(String::as_str);
+        let Some(_job) = self.reserve_job(TaskKind::Mesh, model) else {
             return super::respond_busy(request);
         };
         let catalog = self.catalog.lock().clone();
-        let model = parsed.options.get("model").map(String::as_str);
         match run_kind(
             self.engine.as_ref(),
             &catalog,

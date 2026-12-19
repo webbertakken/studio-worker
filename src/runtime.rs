@@ -228,6 +228,9 @@ pub struct WorkerObservers {
     /// Studio jobs completed today and in total, per kind; the daemon loads
     /// it from `job-tally.json` at start.
     pub job_tally: crate::job_tally::SharedTally,
+    /// Spinner's gpu pool on this machine (docs/runtime/gpu-slot.md); absent by default, so a job
+    /// takes no ticket unless the daemon found Spinner.
+    pub gpu_pool: crate::gpu_slot::GpuPool,
 }
 
 /// Entries of `recent_logs` newer than sequence number `after`, and the
@@ -617,7 +620,10 @@ pub async fn run(config_path: Option<&str>) -> Result<()> {
     );
     let busy = Arc::new(AtomicBool::new(false));
     let logs: Arc<Mutex<Vec<LogEntry>>> = Arc::new(Mutex::new(Vec::new()));
-    let observers = WorkerObservers::with_global_worker_log();
+    let observers = WorkerObservers {
+        gpu_pool: crate::gpu_slot::GpuPool::of_this_machine(),
+        ..WorkerObservers::with_global_worker_log()
+    };
     *observers.config_path.lock() = Some(control.config_path.clone());
     observers
         .job_tally
