@@ -1913,11 +1913,18 @@ mod tests {
             asked.elapsed() >= std::time::Duration::from_millis(300),
             "it waited for the slot"
         );
+        // The handler answers, then drops its hold: wait for the ticket's `end`, not for the clock.
+        let log_path = home.path().join("slots").join("log.jsonl");
+        let ended = || std::fs::read_to_string(&log_path).is_ok_and(|log| log.contains("\"end\""));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !ended() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
         assert!(
             std::fs::read_dir(&pool_dir).unwrap().next().is_none(),
             "the ticket went with the job"
         );
-        let log = std::fs::read_to_string(home.path().join("slots").join("log.jsonl")).unwrap();
+        let log = std::fs::read_to_string(&log_path).unwrap();
         let events: Vec<serde_json::Value> = log
             .lines()
             .map(|l| serde_json::from_str(l).unwrap())
