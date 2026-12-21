@@ -1,6 +1,6 @@
-//! The torch engine: PyTorch models with custom CUDA extensions, one child process per job
+//! The torch engine: PyTorch models with custom CUDA extensions, a child process per run
 //! (`docs/engines/torch.md`).  It serves the `mesh` kind (a picture in, a GLB out, with Pixal3D,
-//! TRELLIS.2 and Hunyuan3D 2.1), the `svg` kind (a picture in, a drawing out, with
+//! TRELLIS.2, Hunyuan3D 2.1, and TRELLIS.2 refined by UltraShape as a chain), the `svg` kind (a picture in, a drawing out, with
 //! Unlimited-SVG) and the `image` kind (words and a reference picture in, a picture out, with
 //! Ideogram 4.6 dev).
 //!
@@ -8,6 +8,7 @@
 //! the weights), caps each run at the model's device-memory budget and never unloads a model it
 //! did not load: admission happens before a job reaches it, as for every transient job.
 
+pub mod chain;
 pub mod cuda;
 pub mod error;
 pub mod layout;
@@ -25,6 +26,7 @@ use anyhow::{bail, Context as _, Result};
 
 pub use error::TorchError;
 
+use super::options::ModelOptions;
 use super::{Engine, EngineCapabilities, UnsupportedTask};
 use crate::types::{
     ImageParams, MeshParams, ModelEngine, ModelSource, SvgParams, Task, TaskKind, TaskResult,
@@ -59,12 +61,14 @@ pub const MODEL_SENTINEL: &str = "torch:*";
 /// The kinds the engine serves where it can run.
 const KINDS: [TaskKind; 3] = [TaskKind::Mesh, TaskKind::Svg, TaskKind::Image];
 
-/// A model's adapter in `python/pipelines/`.
+/// How a model runs: its adapter in `python/pipelines/`, or a chain of them ([`chain`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Pipeline {
     Pixal3d,
     Trellis2,
     Hunyuan3d,
+    /// TRELLIS.2's shape, refined by UltraShape, textured by TRELLIS.2.
+    Trellis2Ultrashape,
     UnlimitedSvg,
     Ideogram46,
 }
@@ -75,6 +79,7 @@ impl Pipeline {
             "pixal3d" => Ok(Pipeline::Pixal3d),
             "trellis2" => Ok(Pipeline::Trellis2),
             "hunyuan3d" => Ok(Pipeline::Hunyuan3d),
+            "trellis2_ultrashape" => Ok(Pipeline::Trellis2Ultrashape),
             "unlimited_svg" => Ok(Pipeline::UnlimitedSvg),
             "ideogram46" => Ok(Pipeline::Ideogram46),
             other => Err(TorchError::UnknownPipeline(other.to_string())),
@@ -86,6 +91,7 @@ impl Pipeline {
             Pipeline::Pixal3d => "pixal3d",
             Pipeline::Trellis2 => "trellis2",
             Pipeline::Hunyuan3d => "hunyuan3d",
+            Pipeline::Trellis2Ultrashape => "trellis2_ultrashape",
             Pipeline::UnlimitedSvg => "unlimited_svg",
             Pipeline::Ideogram46 => "ideogram46",
         }
@@ -94,19 +100,23 @@ impl Pipeline {
     /// The kind of job it makes.
     pub fn kind(self) -> TaskKind {
         match self {
-            Pipeline::Pixal3d | Pipeline::Trellis2 | Pipeline::Hunyuan3d => TaskKind::Mesh,
+            Pipeline::Pixal3d
+            | Pipeline::Trellis2
+            | Pipeline::Hunyuan3d
+            | Pipeline::Trellis2Ultrashape => TaskKind::Mesh,
             Pipeline::UnlimitedSvg => TaskKind::Svg,
             Pipeline::Ideogram46 => TaskKind::Image,
         }
     }
 
-    /// The environment it runs in.
-    pub fn recipe(self) -> &'static Recipe {
+    /// The environment it runs in; none for a chain, whose steps each run in their own.
+    pub fn recipe(self) -> Option<&'static Recipe> {
         match self {
-            Pipeline::Pixal3d | Pipeline::Trellis2 => &recipe::TRELLIS,
-            Pipeline::Hunyuan3d => &recipe::HUNYUAN3D,
-            Pipeline::UnlimitedSvg => &recipe::UNLIMITED_SVG,
-            Pipeline::Ideogram46 => &recipe::IDEOGRAM46,
+            Pipeline::Pixal3d | Pipeline::Trellis2 => Some(&recipe::TRELLIS),
+            Pipeline::Hunyuan3d => Some(&recipe::HUNYUAN3D),
+            Pipeline::Trellis2Ultrashape => None,
+            Pipeline::UnlimitedSvg => Some(&recipe::UNLIMITED_SVG),
+            Pipeline::Ideogram46 => Some(&recipe::IDEOGRAM46),
         }
     }
 }
@@ -201,7 +211,8 @@ impl TorchEngine {
     }
 
     /// Run `settings`' pipeline on `inputs`: fetch and check the job's picture when it has one,
-    /// provision, run.  Answers the output's bytes and the runner's report.
+    /// then provision and run each of its steps, a step working on what the one before it wrote.
+    /// Answers the last step's output and the report of the whole job.
     fn run_job(
         &self,
         model: &str,
@@ -209,6 +220,7 @@ impl TorchEngine {
         settings: &Settings,
         inputs: JobInputs<'_>,
     ) -> Result<(Vec<u8>, Report)> {
+        let steps = chain::steps(settings, inputs.options)?;
         let Some(capability) = self.platform.capability() else {
             return Err(UnsupportedTask::new("torch", kind).into());
         };
@@ -230,6 +242,7 @@ impl TorchEngine {
             temperature = inputs.temperature,
             picture = image.is_some(),
             budget_gib = settings.budget_gib,
+            steps = steps.len(),
             "job started"
         );
         let provisioner = Provisioner {
@@ -238,33 +251,45 @@ impl TorchEngine {
             uv: self.uv.clone(),
             cuda: self.cuda.clone(),
         };
-        let environment = provisioner.ensure(settings.pipeline.recipe())?;
         let output = work.path().join(format!("output.{}", inputs.output_ext));
-        let request = RunRequest {
-            pipeline: settings.pipeline.name().into(),
-            image,
-            prompt: inputs.prompt.map(str::to_string),
-            width: inputs.size.map(|(width, _)| width),
-            height: inputs.size.map(|(_, height)| height),
-            output: output.clone(),
-            work_dir: work.path().to_path_buf(),
-            seed: inputs.seed,
-            steps: settings.steps,
-            guidance: settings.guidance,
-            resolution: settings.resolution,
-            low_vram: settings.low_vram,
-            decimation_target: settings.decimation_target,
-            texture_size: settings.texture_size,
-            temperature: inputs.temperature,
-            budget_gib: settings.budget_gib,
-            sources: environment
-                .sources
-                .iter()
-                .cloned()
-                .collect::<BTreeMap<_, _>>(),
-            pipelines_dir: self.layout.pipelines(),
-        };
-        let report = runner::run(&provisioner, &environment, &request, self.run_timeout)?;
+        let report = chain::run(
+            &steps,
+            work.path(),
+            image.as_deref(),
+            &output,
+            |step, files| {
+                let environment = provisioner.ensure(step.recipe)?;
+                let request = RunRequest {
+                    pipeline: step.module.into(),
+                    image: files.image,
+                    mesh: files.mesh,
+                    cutout: files.cutout,
+                    shape_only: step.shape_only,
+                    prompt: inputs.prompt.map(str::to_string),
+                    width: inputs.size.map(|(width, _)| width),
+                    height: inputs.size.map(|(_, height)| height),
+                    output: files.output,
+                    work_dir: work.path().to_path_buf(),
+                    seed: inputs.seed,
+                    steps: step.steps,
+                    guidance: step.guidance,
+                    resolution: step.resolution,
+                    latents: step.latents,
+                    low_vram: settings.low_vram,
+                    decimation_target: step.decimation_target,
+                    texture_size: step.texture_size,
+                    temperature: inputs.temperature,
+                    budget_gib: settings.budget_gib,
+                    sources: environment
+                        .sources
+                        .iter()
+                        .cloned()
+                        .collect::<BTreeMap<_, _>>(),
+                    pipelines_dir: self.layout.pipelines(),
+                };
+                runner::run(&provisioner, &environment, &request, self.run_timeout)
+            },
+        )?;
         let bytes = std::fs::read(&output)
             .with_context(|| format!("reading the runner's output {}", output.display()))?;
         Ok((bytes, report))
@@ -279,7 +304,10 @@ impl TorchEngine {
                 model,
                 TaskKind::Mesh,
                 &settings,
-                JobInputs::picture(&params.image_url, seed, None, "glb"),
+                JobInputs {
+                    options: &params.options,
+                    ..JobInputs::picture(&params.image_url, seed, None, "glb")
+                },
             )
             .and_then(|(bytes, report)| {
                 crate::glb::check(&bytes).map_err(|e| TorchError::InvalidGlb(e.to_string()))?;
@@ -358,6 +386,7 @@ impl TorchEngine {
                     seed,
                     temperature: None,
                     output_ext: ext,
+                    options: &NO_OPTIONS,
                 },
             )
             .and_then(|(bytes, report)| {
@@ -391,7 +420,12 @@ struct JobInputs<'a> {
     temperature: Option<f32>,
     /// The extension of the file the pipeline writes.
     output_ext: &'a str,
+    /// The job's model options: a chain's stages ([`chain::steps`]).
+    options: &'a ModelOptions,
 }
+
+/// The options of a job that carries none.
+static NO_OPTIONS: ModelOptions = ModelOptions::new();
 
 impl<'a> JobInputs<'a> {
     /// A job made from one picture (a mesh, a drawing).
@@ -403,6 +437,7 @@ impl<'a> JobInputs<'a> {
             seed,
             temperature,
             output_ext,
+            options: &NO_OPTIONS,
         }
     }
 }
@@ -579,6 +614,7 @@ mod tests {
             image_url: url.into(),
             seed: Some(1),
             ext: "glb".into(),
+            ..Default::default()
         })
     }
 
@@ -606,7 +642,7 @@ mod tests {
             ),
             (100_000, 2048, true, Some(512))
         );
-        assert_eq!(settings.pipeline.recipe().name, "hunyuan3d");
+        assert_eq!(settings.pipeline.recipe().unwrap().name, "hunyuan3d");
     }
 
     #[test]
@@ -652,9 +688,57 @@ mod tests {
         ] {
             let pipeline = Pipeline::parse(name).unwrap();
             assert_eq!(pipeline.name(), name);
-            assert_eq!(pipeline.recipe().name, environment);
+            assert_eq!(pipeline.recipe().unwrap().name, environment);
             assert_eq!(pipeline.kind(), kind);
         }
+    }
+
+    #[test]
+    fn the_chain_makes_meshes_and_has_no_environment_of_its_own() {
+        let chain = Pipeline::parse("trellis2_ultrashape").unwrap();
+        assert_eq!(chain.name(), "trellis2_ultrashape");
+        assert_eq!(chain.kind(), TaskKind::Mesh);
+        assert!(chain.recipe().is_none());
+    }
+
+    #[test]
+    fn options_a_pipeline_does_not_take_are_refused_for_good_before_provisioning() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = TorchEngine::with_platform(dir.path(), ADA);
+        let picture = {
+            use base64::Engine as _;
+            let mut png = std::io::Cursor::new(Vec::new());
+            image::RgbImage::from_pixel(64, 64, image::Rgb([9, 9, 9]))
+                .write_to(&mut png, image::ImageFormat::Png)
+                .unwrap();
+            format!(
+                "data:image/png;base64,{}",
+                base64::engine::general_purpose::STANDARD.encode(png.into_inner())
+            )
+        };
+        let asked = |pipeline: &str, key: &str, value: serde_json::Value| {
+            let task = Task::Mesh(MeshParams {
+                image_url: picture.clone(),
+                options: [(key.to_string(), value)].into(),
+                ..Default::default()
+            });
+            engine
+                .dispatch_with_source("x", task, &source(Some(pipeline), Some(13.0)))
+                .unwrap_err()
+        };
+        let on_one_run = asked("trellis2", "refine", serde_json::json!(false));
+        assert!(crate::runtime::is_permanent_failure(&on_one_run));
+        assert_eq!(
+            on_one_run.to_string(),
+            "the trellis2 pipeline takes no options (it was given refine)"
+        );
+        let out_of_range = asked("trellis2_ultrashape", "refine_steps", serde_json::json!(0));
+        assert!(crate::runtime::is_permanent_failure(&out_of_range));
+        assert!(out_of_range.to_string().contains("refine_steps"));
+        assert!(
+            !dir.path().join("torch").exists(),
+            "nothing was provisioned"
+        );
     }
 
     #[test]

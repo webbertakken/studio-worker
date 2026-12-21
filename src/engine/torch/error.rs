@@ -9,7 +9,7 @@ pub enum TorchError {
     #[error("the torch engine needs `{field}` in the model's cliDefaults")]
     MissingDefault { field: &'static str },
     /// The model names a pipeline this worker does not have.
-    #[error("unknown torch pipeline `{0}` (this worker has: pixal3d, trellis2, hunyuan3d, unlimited_svg, ideogram46)")]
+    #[error("unknown torch pipeline `{0}` (this worker has: pixal3d, trellis2, hunyuan3d, trellis2_ultrashape, unlimited_svg, ideogram46)")]
     UnknownPipeline(String),
     /// The model's pipeline makes another kind than the job asks (an svg job on a mesh pipeline).
     #[error("the torch pipeline `{pipeline}` makes {makes} jobs, not {asked}")]

@@ -9,7 +9,9 @@
 //! - `MESH_OUT`: a directory the GLBs are copied to (optional);
 //! - `MESH_BUDGET_GIB`: a device-memory budget for every pipeline, to measure one (optional);
 //! - `MESH_RESOLUTION`: a pipeline resolution for every pipeline (optional);
-//! - `MESH_LOW_VRAM`: `1` or `0`, low-VRAM mode for every pipeline (optional).
+//! - `MESH_LOW_VRAM`: `1` or `0`, low-VRAM mode for every pipeline (optional);
+//! - `MESH_OPTIONS`: the model options of a chained pipeline, a JSON object (optional);
+//! - `MESH_TRIANGLES`, `MESH_TEXTURE_PX`: the GLB's triangles and texture pixels (optional).
 //!
 //! Run it through PM2: the first run builds an environment for about 15 minutes.
 
@@ -27,6 +29,7 @@ fn source(pipeline: &str) -> ModelSource {
         "pixal3d" => (15.0, 12, 7.5, true, Some(1024)),
         "trellis2" => (8.0, 12, 7.5, true, Some(512)),
         "hunyuan3d" => (14.5, 30, 5.0, false, None),
+        "trellis2_ultrashape" => (13.0, 12, 7.5, true, Some(512)),
         other => panic!("unknown pipeline {other}"),
     };
     ModelSource {
@@ -53,11 +56,16 @@ fn source(pipeline: &str) -> ModelSource {
                 .ok()
                 .and_then(|v| v.parse().ok())
                 .or(resolution),
-            decimation_target: Some(WEB_GLB_TRIANGLES),
-            texture_size: Some(WEB_GLB_TEXTURE_PX),
+            decimation_target: Some(number("MESH_TRIANGLES").unwrap_or(WEB_GLB_TRIANGLES)),
+            texture_size: Some(number("MESH_TEXTURE_PX").unwrap_or(WEB_GLB_TEXTURE_PX)),
             ..Default::default()
         },
     }
+}
+
+/// A whole number from the environment.
+fn number(name: &str) -> Option<u32> {
+    std::env::var(name).ok().and_then(|v| v.parse().ok())
 }
 
 #[test]
@@ -83,14 +91,24 @@ fn a_picture_becomes_a_web_sized_glb() {
         if media == "jpg" { "jpeg" } else { media },
         base64::engine::general_purpose::STANDARD.encode(&bytes)
     );
+    let options: studio_worker::engine::options::ModelOptions = std::env::var("MESH_OPTIONS")
+        .map(|json| serde_json::from_str(&json).expect("MESH_OPTIONS is a JSON object"))
+        .unwrap_or_default();
     let engine = TorchEngine::new(&models_root);
     let pipelines = std::env::var("MESH_PIPELINES").unwrap_or_else(|_| "pixal3d".into());
     for pipeline in pipelines.split(',').map(str::trim) {
         let started = std::time::Instant::now();
+        // Only a chain takes options: the other pipelines refuse them.
+        let options = if pipeline == "trellis2_ultrashape" {
+            options.clone()
+        } else {
+            Default::default()
+        };
         let task = Task::Mesh(MeshParams {
             image_url: image_url.clone(),
             seed: Some(42),
             ext: "glb".into(),
+            options,
         });
         let result = engine
             .dispatch_with_source(pipeline, task, &source(pipeline))

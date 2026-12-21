@@ -13,7 +13,7 @@ use super::stream::{self, Ended, Pipe};
 use super::TRACE_TARGET;
 
 /// The runner's Python files, embedded so a worker carries the version it was built with.
-pub const FILES: [(&str, &str); 12] = [
+pub const FILES: [(&str, &str); 14] = [
     ("runner.py", include_str!("../../../python/runner.py")),
     (
         "pipelines/__init__.py",
@@ -34,6 +34,14 @@ pub const FILES: [(&str, &str); 12] = [
     (
         "pipelines/trellis2.py",
         include_str!("../../../python/pipelines/trellis2.py"),
+    ),
+    (
+        "pipelines/trellis2_texture.py",
+        include_str!("../../../python/pipelines/trellis2_texture.py"),
+    ),
+    (
+        "pipelines/ultrashape.py",
+        include_str!("../../../python/pipelines/ultrashape.py"),
     ),
     (
         "pipelines/hunyuan3d.py",
@@ -71,8 +79,15 @@ const EXIT_DEVICE_BUSY: i32 = 4;
 #[serde(rename_all = "camelCase")]
 pub struct RunRequest {
     pub pipeline: String,
-    /// The job's picture: what a mesh or a drawing is made from, an image job's reference.
+    /// The job's picture: what a mesh or a drawing is made from, an image job's reference; in a
+    /// chain's later steps, the picture its first step cut out.
     pub image: Option<PathBuf>,
+    /// The mesh a refine or texture step works on: what the step before it wrote.
+    pub mesh: Option<PathBuf>,
+    /// Where a chain's first step keeps the picture with its background removed.
+    pub cutout: Option<PathBuf>,
+    /// Stop at the shape: the output is the untextured mesh.
+    pub shape_only: bool,
     /// What an image job draws, or how it edits its reference.
     pub prompt: Option<String>,
     /// The size of an image job's picture.
@@ -84,6 +99,8 @@ pub struct RunRequest {
     pub steps: u32,
     pub guidance: f32,
     pub resolution: Option<u32>,
+    /// Voxel tokens of a refine step.
+    pub latents: Option<u32>,
     pub low_vram: bool,
     pub decimation_target: u32,
     pub texture_size: u32,
@@ -145,6 +162,18 @@ pub struct Report {
     pub bytes: u64,
     pub vram_peak_gib: f32,
     pub seconds: f32,
+}
+
+impl Report {
+    /// The report of this run and the `next` one of the same job: what the job made last, the
+    /// most device memory it held, all its time.
+    pub fn then(self, next: Report) -> Report {
+        Report {
+            vram_peak_gib: self.vram_peak_gib.max(next.vram_peak_gib),
+            seconds: self.seconds + next.seconds,
+            ..next
+        }
+    }
 }
 
 /// Whether a line is a progress bar's intermediate frame (`Sampling:  42%|████ | 5/12 [..., 3.6it/s]`):
@@ -551,6 +580,9 @@ mod tests {
         let request = RunRequest {
             pipeline: "fake".into(),
             image: Some(work.join("input.png")),
+            mesh: None,
+            cutout: None,
+            shape_only: false,
             prompt: None,
             width: None,
             height: None,
@@ -560,6 +592,7 @@ mod tests {
             steps: 1,
             guidance: 1.0,
             resolution: None,
+            latents: None,
             low_vram: true,
             decimation_target: 40_000,
             texture_size: 1024,
@@ -623,10 +656,42 @@ echo '{"event":"stage","name":"export"}'"#,
     }
 
     #[test]
+    fn a_jobs_report_is_its_last_output_its_highest_peak_and_all_its_time() {
+        let shape = Report {
+            triangles: Some(500_000),
+            tokens: None,
+            pixels: None,
+            bytes: 9_000_000,
+            vram_peak_gib: 4.0,
+            seconds: 60.0,
+        };
+        let refine = Report {
+            triangles: Some(2_000_000),
+            bytes: 80_000_000,
+            vram_peak_gib: 12.5,
+            seconds: 90.0,
+            ..shape.clone()
+        };
+        let texture = Report {
+            triangles: Some(200_000),
+            bytes: 12_000_000,
+            vram_peak_gib: 6.0,
+            seconds: 45.5,
+            ..shape.clone()
+        };
+        let whole = shape.then(refine).then(texture);
+        assert_eq!((whole.triangles, whole.bytes), (Some(200_000), 12_000_000));
+        assert_eq!((whole.vram_peak_gib, whole.seconds), (12.5, 195.5));
+    }
+
+    #[test]
     fn a_request_is_camel_case_json() {
         let request = RunRequest {
-            pipeline: "pixal3d".into(),
-            image: Some("/w/input.png".into()),
+            pipeline: "ultrashape".into(),
+            image: Some("/w/cutout.png".into()),
+            mesh: Some("/w/shape.glb".into()),
+            cutout: Some("/w/cutout.png".into()),
+            shape_only: true,
             prompt: Some("a red kite".into()),
             width: Some(1024),
             height: Some(768),
@@ -636,6 +701,7 @@ echo '{"event":"stage","name":"export"}'"#,
             steps: 12,
             guidance: 7.5,
             resolution: Some(1024),
+            latents: Some(32768),
             low_vram: true,
             decimation_target: 40_000,
             texture_size: 1024,
@@ -650,7 +716,11 @@ echo '{"event":"stage","name":"export"}'"#,
         assert_eq!(json["sources"]["Pixal3D"], "/s/p");
         assert_eq!(json["pipelinesDir"], "/m/torch/models");
         assert_eq!(json["temperature"].as_f64().map(|t| t as f32), Some(0.6));
-        assert_eq!(json["image"], "/w/input.png");
+        assert_eq!(json["image"], "/w/cutout.png");
+        assert_eq!(json["mesh"], "/w/shape.glb");
+        assert_eq!(json["cutout"], "/w/cutout.png");
+        assert_eq!(json["shapeOnly"], true);
+        assert_eq!(json["latents"], 32768);
         assert_eq!(json["prompt"], "a red kite");
         assert_eq!(
             (json["width"].as_u64(), json["height"].as_u64()),

@@ -425,6 +425,7 @@ fn frame_label(frame: &WorkerInbound) -> &'static str {
         WorkerInbound::CompleteJson { .. } => "completeJson",
         WorkerInbound::Fail { .. } => "fail",
         WorkerInbound::LogBatch { .. } => "logBatch",
+        WorkerInbound::Progress { .. } => "progress",
         WorkerInbound::ReadyForMore => "readyForMore",
     }
 }
@@ -930,6 +931,15 @@ mod tests {
         assert_eq!(
             frame_label(&WorkerInbound::LogBatch { entries: vec![] }),
             "logBatch"
+        );
+        assert_eq!(
+            frame_label(&WorkerInbound::Progress {
+                job_id: "j".into(),
+                stage: "refine".into(),
+                step: 2,
+                steps: 3,
+            }),
+            "progress"
         );
         assert_eq!(frame_label(&WorkerInbound::ReadyForMore), "readyForMore");
     }

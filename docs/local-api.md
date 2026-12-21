@@ -567,8 +567,9 @@ batch of camera trap pictures.
 
 A picture in, a 3D model out, made by the [torch engine](engines/torch.md) (Pixal3D, TRELLIS.2,
 Hunyuan3D 2.1) or, for `synthetic-mesh`, a textured cube in the picture's average colour.  The
-picture arrives in any of the three ways [vision](#vision) reads; the options are `model` and
-`seed`.  It runs as a transient job (one at a time, admitted next to the loaded models): a real
+picture arrives in any of the three ways [vision](#vision) reads; the options are `model`,
+`seed` and, for a chained model, its [model options](engines/torch.md#model-options)
+(`refine=false`, `refine_steps=12`, `triangles=200000`), each `true`, `false` or a number.  It runs as a transient job (one at a time, admitted next to the loaded models): a real
 model takes minutes, and its first job provisions its environment and weights (about 15 minutes
 once), so give the client a long timeout.
 

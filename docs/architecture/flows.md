@@ -197,6 +197,22 @@ blocking thread.  `MultiEngine::dispatch_with_source` routes
 strictly by `source.engine` — see the
 [no-fallback policy](../operations/no-fallback.md).
 
+### Stage progress
+
+A job made of stages (a torch [chain](../engines/torch.md#chains)) tells the studio each stage it
+enters, so the studio can show where a long job is.
+
+- The engine reports a stage as it starts: `job_progress::report(JobStage { name, step, steps })`,
+  from the thread its dispatch runs on ([`src/job_progress.rs`](../../src/job_progress.rs)).
+- `run_offered_job` listens for the length of the dispatch (`job_progress::listen`) and sends
+  `{ "type": "progress", "jobId", "stage", "step", "steps" }`: the stage's name, its place and
+  how many stages the job has.
+- The frame is optional: the worker sends it only when the studio's `welcome` lists `"progress"`
+  in `accepts` (the optional worker frames it takes). An older studio ends a session on a frame it
+  does not know, so it is sent none.
+- A frame that cannot be sent is logged (`progress frame send failed`) and dropped; the job goes on.
+- Local jobs have no listener: their stages show in the job log (`op="stage"`).
+
 ## 4. Model provisioning
 
 On-demand provisioning, all worker-side, all driven by the offer's `ModelSource` (see

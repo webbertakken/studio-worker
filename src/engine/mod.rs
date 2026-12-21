@@ -693,6 +693,7 @@ mod tests {
             ),
             seed: Some(7),
             ext: "glb".into(),
+            ..Default::default()
         });
         let TaskResult::Mesh { bytes, ext } = SyntheticEngine::new()
             .dispatch("synthetic-mesh", task)

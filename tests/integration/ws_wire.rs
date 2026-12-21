@@ -364,11 +364,16 @@ fn outbound_welcome_round_trips() {
             ref server_time,
             ref contribution,
             ref canonical_url,
+            ref accepts,
         } => {
             assert_eq!(worker_id, "w-1");
             assert_eq!(server_time, "2026-05-25T12:00:00Z");
             assert_eq!(*contribution, None, "an older studio sends none");
             assert_eq!(*canonical_url, None, "an older studio announces nothing");
+            assert!(
+                accepts.is_empty(),
+                "an older studio takes no optional frame"
+            );
         }
         ref other => panic!("expected Welcome, got {other:?}"),
     }
@@ -392,6 +397,73 @@ fn outbound_welcome_reads_the_announced_studio() {
         ref other => panic!("expected Welcome, got {other:?}"),
     }
     assert_eq!(serde_json::to_value(&parsed).unwrap(), json);
+}
+
+#[test]
+fn outbound_welcome_names_the_optional_frames_its_studio_takes() {
+    let json = json!({
+        "type": "welcome",
+        "workerId": "w-1",
+        "serverTime": "2026-12-21T12:00:00Z",
+        "accepts": ["progress"],
+    });
+    let parsed: WorkerOutbound = serde_json::from_value(json.clone()).unwrap();
+    match parsed {
+        WorkerOutbound::Welcome { ref accepts, .. } => {
+            assert_eq!(accepts, &[studio_worker::ws::types::PROGRESS_FRAME])
+        }
+        ref other => panic!("expected Welcome, got {other:?}"),
+    }
+    assert_eq!(serde_json::to_value(&parsed).unwrap(), json);
+}
+
+#[test]
+fn inbound_progress_names_the_stage_a_job_entered() {
+    let frame = WorkerInbound::Progress {
+        job_id: "job-1".into(),
+        stage: "refine".into(),
+        step: 2,
+        steps: 3,
+    };
+    let json = serde_json::to_value(&frame).unwrap();
+    assert_eq!(
+        json,
+        json!({ "type": "progress", "jobId": "job-1", "stage": "refine", "step": 2, "steps": 3 })
+    );
+    let back: WorkerInbound = serde_json::from_value(json).unwrap();
+    assert!(matches!(
+        back,
+        WorkerInbound::Progress {
+            step: 2,
+            steps: 3,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn a_mesh_task_carries_its_model_options() {
+    let json = json!({
+        "kind": "mesh",
+        "imageUrl": "https://studio.test/input.png",
+        "seed": 7,
+        "ext": "glb",
+        "options": { "refine": false, "refine_steps": 12, "triangles": 200000 },
+    });
+    let task: studio_worker::types::Task = serde_json::from_value(json.clone()).unwrap();
+    let studio_worker::types::Task::Mesh(ref params) = task else {
+        panic!("expected a mesh task")
+    };
+    assert_eq!(params.options["refine"], json!(false));
+    assert_eq!(serde_json::to_value(&task).unwrap(), json);
+    let plain =
+        json!({ "kind": "mesh", "imageUrl": "https://studio.test/input.png", "ext": "glb" });
+    let task: studio_worker::types::Task = serde_json::from_value(plain).unwrap();
+    assert!(!serde_json::to_value(&task)
+        .unwrap()
+        .as_object()
+        .unwrap()
+        .contains_key("options"));
 }
 
 #[test]
