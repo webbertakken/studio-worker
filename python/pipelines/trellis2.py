@@ -39,7 +39,9 @@ def pipeline_type(resolution):
 
 def snapshots(config_file):
     """TRELLIS.2's snapshot with `config_file`, and the ungated stand-ins it is pointed at."""
-    trellis = common.snapshot(*TRELLIS2, allow_patterns=[config_file, "ckpts/*"])
+    trellis = common.snapshot(
+        *TRELLIS2, allow_patterns=[config_file, "ckpts/*"], needs=[config_file]
+    )
     birefnet = common.snapshot(*BIREFNET)
     dinov3 = common.snapshot(*DINOV3)
     return trellis, birefnet, dinov3

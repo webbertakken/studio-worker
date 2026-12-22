@@ -34,8 +34,8 @@ _paths = {}
 
 
 def prepare(request):
-    weights = common.snapshot(*ULTRASHAPE, allow_patterns=[CHECKPOINT])
-    dinov2 = common.snapshot(*DINOV2, allow_patterns=["config.json"])
+    weights = common.snapshot(*ULTRASHAPE, allow_patterns=[CHECKPOINT], needs=[CHECKPOINT])
+    dinov2 = common.snapshot(*DINOV2, allow_patterns=["config.json"], needs=["config.json"])
     _paths["checkpoint"] = os.path.join(weights, CHECKPOINT)
     _paths["dinov2"] = os.path.join(dinov2, "config.json")
     common.offline()
@@ -50,12 +50,14 @@ def load(source, low_vram):
 
     config = OmegaConf.load(os.path.join(source, CONFIG))
     params = config.model.params
+    # A plain container: transformers serialises the encoder's config, which OmegaConf's lists are not.
+    conditioner_config = OmegaConf.to_container(params.conditioner_config, resolve=True)
     with open(_paths["dinov2"], encoding="utf-8") as file:
         # Built from its config: `from_pretrained` would fetch weights the checkpoint replaces.
-        params.conditioner_config.params.main_image_encoder.kwargs.config = json.load(file)
+        conditioner_config["params"]["main_image_encoder"]["kwargs"]["config"] = json.load(file)
     vae = instantiate_from_config(params.vae_config)
     dit = instantiate_from_config(params.dit_cfg)
-    conditioner = instantiate_from_config(params.conditioner_config)
+    conditioner = instantiate_from_config(conditioner_config)
     weights = torch.load(_paths["checkpoint"], map_location="cpu", weights_only=True)
     vae.load_state_dict(weights["vae"], strict=True)
     dit.load_state_dict(weights["dit"], strict=True)
@@ -63,8 +65,6 @@ def load(source, low_vram):
     del weights
     for part in (vae, dit, conditioner):
         part.eval()
-        if not low_vram:
-            part.to("cuda")
     vae.enable_flashvdm_decoder()
     pipeline = UltraShapePipeline(
         vae=vae,
@@ -72,9 +72,14 @@ def load(source, low_vram):
         scheduler=instantiate_from_config(params.scheduler_cfg),
         conditioner=conditioner,
         image_processor=instantiate_from_config(params.image_processor_cfg),
+        # The pipeline moves its parts here as it is built: with little memory they wait on the CPU.
+        device="cpu" if low_vram else "cuda",
     )
     if low_vram:
         pipeline.enable_model_cpu_offload()
+        # Offloading leaves `device` on the CPU, and the pipeline makes its tensors there; the hooks
+        # bring each part to the GPU as it runs, so that is where its tensors belong.
+        pipeline.device = torch.device("cuda")
     return pipeline, int(params.vae_config.params.voxel_query_res)
 
 

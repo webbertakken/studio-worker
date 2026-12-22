@@ -29,18 +29,22 @@ def source(request, name):
     return path
 
 
-def snapshot(repo, revision, allow_patterns=None):
+def snapshot(repo, revision, allow_patterns=None, needs=()):
     """A Hugging Face snapshot at a pinned revision in HF_HOME: the cache when it holds it, else
-    downloaded.  Returns its local directory."""
+    downloaded.  Returns its local directory.  `needs` names files the cache must hold: a snapshot
+    another pipeline fetched with other patterns is there without them."""
     from huggingface_hub import snapshot_download
 
     try:
-        return snapshot_download(
+        folder = snapshot_download(
             repo, revision=revision, allow_patterns=allow_patterns, local_files_only=True
         )
+        if all(os.path.isfile(os.path.join(folder, name)) for name in needs):
+            return folder
     except Exception:
-        log(f"downloading {repo}@{revision[:8]}")
-        return snapshot_download(repo, revision=revision, allow_patterns=allow_patterns)
+        pass
+    log(f"downloading {repo}@{revision[:8]}")
+    return snapshot_download(repo, revision=revision, allow_patterns=allow_patterns)
 
 
 def offline():
