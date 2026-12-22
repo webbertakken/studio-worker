@@ -52,19 +52,21 @@ def run(request, stage):
     resolution = int(request.get("resolution") or RESOLUTIONS[0])
     if resolution not in RESOLUTIONS:
         raise common.BadInput(f"a texture is sampled at 512 or 1024, not {resolution}")
-    torch.manual_seed(int(request["seed"]))
-    condition = pipeline.get_cond([picture], resolution)
-    shape = pipeline.encode_shape_slat(mesh, resolution)
-    texture = pipeline.sample_tex_slat(
-        condition,
-        pipeline.models[f"tex_slat_flow_model_{resolution}"],
-        shape,
-        common.sampler(request),
-    )
-    del shape
-    torch.cuda.empty_cache()
-    volume = pipeline.decode_tex_slat(texture)
-    torch.cuda.empty_cache()
+    # Without gradients, as TRELLIS.2's own `run` samples: the volume leaves as numpy.
+    with torch.no_grad():
+        torch.manual_seed(int(request["seed"]))
+        condition = pipeline.get_cond([picture], resolution)
+        shape = pipeline.encode_shape_slat(mesh, resolution)
+        texture = pipeline.sample_tex_slat(
+            condition,
+            pipeline.models[f"tex_slat_flow_model_{resolution}"],
+            shape,
+            common.sampler(request),
+        )
+        del shape
+        torch.cuda.empty_cache()
+        volume = pipeline.decode_tex_slat(texture)
+        torch.cuda.empty_cache()
 
     stage("export")
     glb = o_voxel.postprocess.to_glb(

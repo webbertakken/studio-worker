@@ -147,7 +147,9 @@ def run(request, stage):
     guided = common.sampler(request, guidance=request["guidance"])
     kind = pipeline_type(int(request.get("resolution") or DEFAULT_RESOLUTION))
     if request.get("shapeOnly"):
-        mesh = shape(pipeline, picture, seed, guided, guided, kind)
+        # Without gradients, as TRELLIS.2's own `run` samples.
+        with torch.no_grad():
+            mesh = shape(pipeline, picture, seed, guided, guided, kind)
         torch.cuda.empty_cache()
         stage("export")
         return export_shape(request, mesh)
