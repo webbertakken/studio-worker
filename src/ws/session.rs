@@ -325,8 +325,11 @@ pub async fn spawn_ws_session(
 /// heartbeat / log-shipper pumps from racing the studio's async auth
 /// flow.
 enum WelcomeOutcome {
-    /// Welcomed, with the URL the studio announced, if any.
-    Welcomed(Option<String>),
+    /// Welcomed, with the URL the studio announced, if any, and the optional frames it takes.
+    Welcomed {
+        canonical_url: Option<String>,
+        accepts: Vec<String>,
+    },
     AuthFailed(String),
     RegistrationRevoked(String),
     Fatal(String),
@@ -351,6 +354,7 @@ async fn wait_for_welcome(
                 server_time,
                 contribution,
                 canonical_url,
+                accepts,
             }) => {
                 adopt_contribution(observers, contribution.as_ref());
                 push_log_with_observers(
@@ -361,7 +365,10 @@ async fn wait_for_welcome(
                     &welcome_breadcrumb(&wid, &server_time),
                     None,
                 );
-                return WelcomeOutcome::Welcomed(canonical_url);
+                return WelcomeOutcome::Welcomed {
+                    canonical_url,
+                    accepts,
+                };
             }
             SessionEvent::Frame(WorkerOutbound::Error { code, message }) => {
                 push_log_with_observers(
@@ -541,8 +548,11 @@ async fn run_one_session(
     // `protocol_violation: session not authenticated`, killing the
     // session.
     let mut event_rx = event_rx;
-    match wait_for_welcome(&mut event_rx, logs, observers).await {
-        WelcomeOutcome::Welcomed(canonical_url) => {
+    let takes_progress = match wait_for_welcome(&mut event_rx, logs, observers).await {
+        WelcomeOutcome::Welcomed {
+            canonical_url,
+            accepts,
+        } => {
             welcomed.store(true, Ordering::SeqCst);
             set_session_state(observers, SessionState::Connected);
             let relocation_logs = super::relocate::Logs { logs, observers };
@@ -559,6 +569,9 @@ async fn run_one_session(
                 let _ = reader.await;
                 return Ok(SessionOutcome::Disconnected);
             }
+            accepts
+                .iter()
+                .any(|frame| frame == crate::ws::types::PROGRESS_FRAME)
         }
         WelcomeOutcome::AuthFailed(reason) => {
             let _ = sender.close(1000, "auth failed").await;
@@ -579,7 +592,7 @@ async fn run_one_session(
             let _ = reader.await;
             return Ok(SessionOutcome::Disconnected);
         }
-    }
+    };
 
     // Heartbeat task.  Reuses the engine handle built for the Hello
     // frame (rebuilding fires every engine's registration log every
@@ -617,6 +630,7 @@ async fn run_one_session(
         api_base_url: api_base_url.clone(),
         worker_id: worker_id.clone(),
         auth_token: auth_token.clone(),
+        takes_progress,
     };
     let outcome = run_dispatch_loop(ctx, event_rx).await;
 
@@ -665,6 +679,8 @@ struct SessionContext {
     api_base_url: String,
     worker_id: String,
     auth_token: String,
+    /// The studio takes `progress` frames (its welcome said so).
+    takes_progress: bool,
 }
 
 #[cfg_attr(coverage_nightly, coverage(off))]
@@ -1072,6 +1088,32 @@ fn spawn_reject_offer(
     });
 }
 
+/// What tells the studio each stage `job_id` enters: a `progress` frame, sent from the session's
+/// runtime.  A frame that cannot be sent is logged and dropped: the job goes on.
+#[cfg_attr(coverage_nightly, coverage(off))]
+fn progress_sender(sender: WsSender, job_id: String) -> impl Fn(crate::job_progress::JobStage) {
+    let runtime = tokio::runtime::Handle::current();
+    move |stage| {
+        let frame = progress_frame(&job_id, stage);
+        let sender = sender.clone();
+        runtime.spawn(async move {
+            if let Err(e) = sender.send(&frame).await {
+                warn!(target: TRACE_TARGET, error = %e, "progress frame send failed");
+            }
+        });
+    }
+}
+
+/// The `progress` frame of `job_id` entering `stage`.
+fn progress_frame(job_id: &str, stage: crate::job_progress::JobStage) -> WorkerInbound {
+    WorkerInbound::Progress {
+        job_id: job_id.to_string(),
+        stage: stage.name,
+        step: stage.step,
+        steps: stage.steps,
+    }
+}
+
 #[cfg_attr(coverage_nightly, coverage(off))]
 async fn run_offered_job(
     ctx: &SessionContext,
@@ -1092,9 +1134,19 @@ async fn run_offered_job(
         let engine = ctx.engine.clone();
         let span = run.span().clone();
         let thumbnail = run.thumbnail_keeper();
+        let progress = ctx
+            .takes_progress
+            .then(|| progress_sender(ctx.sender.clone(), job.job_id.clone()));
         move || -> Result<TaskResult> {
-            let result = span
-                .in_scope(|| engine.dispatch_with_source(&model, task_for_engine, &model_source));
+            let dispatch = || {
+                span.in_scope(|| {
+                    engine.dispatch_with_source(&model, task_for_engine, &model_source)
+                })
+            };
+            let result = match progress {
+                Some(tell_studio) => crate::job_progress::listen(tell_studio, dispatch),
+                None => dispatch(),
+            };
             if let Ok(result) = &result {
                 thumbnail.keep(result);
             }

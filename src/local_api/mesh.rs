@@ -1,7 +1,7 @@
 //! `POST /mesh`: a picture in, a 3D model (GLB) out (`docs/engines/torch.md`).
 //!
-//! The picture and its options (`model`, `seed`) arrive in any of the forms [`super::picture`]
-//! reads.  The job runs like every transient local job: one at a time, admitted next to the loaded
+//! The picture and its options (`model`, `seed`, and a chained pipeline's model options) arrive
+//! in any of the forms [`super::picture`] reads.  The job runs like every transient local job: one at a time, admitted next to the loaded
 //! models, recorded in the local-jobs ring.
 
 use base64::Engine as _;
@@ -12,10 +12,40 @@ use super::{LocalApi, MAX_IMAGE_BODY_BYTES};
 use crate::local::run_kind;
 use crate::types::{MeshParams, Task, TaskKind, TaskResult};
 
-/// The options `POST /mesh` reads.
-const OPTIONS: &[&str] = &["model", "seed"];
+/// The options `POST /mesh` reads besides a chained pipeline's model options
+/// ([`crate::engine::options::TORCH_MESH_KEYS`]).
+const OPTIONS: [&str; 2] = ["model", "seed"];
 
-/// The task a mesh request runs: the picture inline as a data URL, the seed if given.
+/// Every option `POST /mesh` reads.
+fn options() -> Vec<&'static str> {
+    OPTIONS
+        .iter()
+        .chain(&crate::engine::options::TORCH_MESH_KEYS)
+        .copied()
+        .collect()
+}
+
+/// The model options of a request, each value as the JSON it spells: `true`, `false` or a number.
+fn model_options(
+    request: &PictureRequest,
+) -> Result<crate::engine::options::ModelOptions, Refusal> {
+    request
+        .options
+        .iter()
+        .filter(|(key, _)| !OPTIONS.contains(&key.as_str()))
+        .map(|(key, value)| match serde_json::from_str(value) {
+            Ok(json @ (serde_json::Value::Bool(_) | serde_json::Value::Number(_))) => {
+                Ok((key.clone(), json))
+            }
+            _ => Err(Refusal::bad(format!(
+                "the option {key} must be true, false or a number, not {value}"
+            ))),
+        })
+        .collect()
+}
+
+/// The task a mesh request runs: the picture inline as a data URL, the seed and the model options
+/// if given.
 fn mesh_task(request: &PictureRequest) -> Result<Task, Refusal> {
     let extension = crate::engine::download::sniff_image_extension(&request.picture)
         .ok_or_else(|| Refusal::bad("the picture is not a PNG, JPEG or WebP"))?;
@@ -33,6 +63,7 @@ fn mesh_task(request: &PictureRequest) -> Result<Task, Refusal> {
         ),
         seed: number::<u64>(&request.options, "seed")?,
         ext: "glb".into(),
+        options: model_options(request)?,
     }))
 }
 
@@ -48,11 +79,11 @@ impl LocalApi {
             .find(|h| h.field.equiv("content-type"))
             .map(|h| h.value.as_str().to_string());
         let query = request.url().split_once('?').map(|(_, q)| q.to_string());
-        let parsed = match picture::parse(OPTIONS, content_type.as_deref(), query.as_deref(), body)
-        {
-            Ok(parsed) => parsed,
-            Err(refusal) => return picture::refuse(request, "mesh", refusal),
-        };
+        let parsed =
+            match picture::parse(&options(), content_type.as_deref(), query.as_deref(), body) {
+                Ok(parsed) => parsed,
+                Err(refusal) => return picture::refuse(request, "mesh", refusal),
+            };
         let task = match mesh_task(&parsed) {
             Ok(task) => task,
             Err(refusal) => return picture::refuse(request, "mesh", refusal),
@@ -130,6 +161,43 @@ mod tests {
             "{}",
             refusal.message
         );
+    }
+
+    #[test]
+    fn model_options_travel_as_the_json_they_spell() {
+        let asked = request(
+            png(),
+            &[
+                ("model", "trellis2-ultrashape"),
+                ("seed", "7"),
+                ("refine", "false"),
+                ("refine_guidance", "4.5"),
+                ("triangles", "200000"),
+            ],
+        );
+        let Task::Mesh(params) = mesh_task(&asked).unwrap() else {
+            panic!("expected a mesh task")
+        };
+        assert_eq!(
+            serde_json::to_value(&params.options).unwrap(),
+            serde_json::json!({ "refine": false, "refine_guidance": 4.5, "triangles": 200000 })
+        );
+        assert!(options().contains(&"refine_steps") && options().contains(&"seed"));
+    }
+
+    #[test]
+    fn a_model_option_that_is_not_a_switch_or_a_number_is_refused() {
+        for value in ["soon", "\"512\"", "[1]"] {
+            let refusal = mesh_task(&request(png(), &[("triangles", value)])).unwrap_err();
+            assert_eq!(refusal.status, 400);
+            assert!(
+                refusal
+                    .message
+                    .starts_with("the option triangles must be true, false or a number"),
+                "{}",
+                refusal.message
+            );
+        }
     }
 
     #[test]

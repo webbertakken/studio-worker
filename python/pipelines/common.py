@@ -29,18 +29,22 @@ def source(request, name):
     return path
 
 
-def snapshot(repo, revision, allow_patterns=None):
+def snapshot(repo, revision, allow_patterns=None, needs=()):
     """A Hugging Face snapshot at a pinned revision in HF_HOME: the cache when it holds it, else
-    downloaded.  Returns its local directory."""
+    downloaded.  Returns its local directory.  `needs` names files the cache must hold: a snapshot
+    another pipeline fetched with other patterns is there without them."""
     from huggingface_hub import snapshot_download
 
     try:
-        return snapshot_download(
+        folder = snapshot_download(
             repo, revision=revision, allow_patterns=allow_patterns, local_files_only=True
         )
+        if all(os.path.isfile(os.path.join(folder, name)) for name in needs):
+            return folder
     except Exception:
-        log(f"downloading {repo}@{revision[:8]}")
-        return snapshot_download(repo, revision=revision, allow_patterns=allow_patterns)
+        pass
+    log(f"downloading {repo}@{revision[:8]}")
+    return snapshot_download(repo, revision=revision, allow_patterns=allow_patterns)
 
 
 def offline():
@@ -49,12 +53,13 @@ def offline():
     os.environ["TRANSFORMERS_OFFLINE"] = "1"
 
 
-def model_folder(request, name, snapshot_dir, edit):
-    """`<pipelines>/<name>`: a `pipeline.json` from the snapshot's, changed by `edit(config)`,
-    beside a `ckpts` link to the snapshot's.  Swaps gated parts without editing upstream code."""
+def model_folder(request, name, snapshot_dir, edit, config_file="pipeline.json"):
+    """`<pipelines>/<name>`: a `pipeline.json` from the snapshot's `config_file`, changed by
+    `edit(config)`, beside a `ckpts` link to the snapshot's.  Swaps gated parts without editing
+    upstream code."""
     folder = os.path.join(request["pipelinesDir"], name)
     os.makedirs(folder, exist_ok=True)
-    with open(os.path.join(snapshot_dir, "pipeline.json"), encoding="utf-8") as file:
+    with open(os.path.join(snapshot_dir, config_file), encoding="utf-8") as file:
         config = json.load(file)
     edit(config)
     partial = os.path.join(folder, "pipeline.json.partial")
@@ -109,6 +114,35 @@ def load_picture(path):
                        f"{MIN_PICTURE_PX} pixels a side")
     has_alpha = image.mode in ("RGBA", "LA") or (image.mode == "P" and "transparency" in image.info)
     return image.convert("RGBA" if has_alpha else "RGB")
+
+
+def load_cutout(path):
+    """A chain's picture after its first step: the background already transparent."""
+    picture = load_picture(path)
+    if picture.mode != "RGBA" or picture.getextrema()[3][0] == 255:
+        raise BadInput("the picture has no transparent background: a shape step cuts it out first")
+    return picture
+
+
+def load_mesh(path):
+    """A mesh a step before this one wrote, as one `trimesh.Trimesh` (vertices and triangles)."""
+    import trimesh
+
+    try:
+        mesh = trimesh.load(path, force="mesh", process=False)
+    except Exception as error:
+        raise BadInput(f"the mesh cannot be read: {error}") from error
+    if len(mesh.faces) == 0:
+        raise BadInput("the mesh has no triangles")
+    return mesh
+
+
+def gltf_frame(vertices):
+    """TRELLIS-family vertices (Z up) in glTF's frame (Y up, facing +Z): y is z, z is -y."""
+    turned = vertices.copy()
+    turned[:, 1] = vertices[:, 2]
+    turned[:, 2] = -vertices[:, 1]
+    return turned
 
 
 def sampler(request, steps_key="steps", guidance=None):

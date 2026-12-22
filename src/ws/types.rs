@@ -77,8 +77,21 @@ pub enum WorkerInbound {
     LogBatch {
         entries: Vec<LogEntry>,
     },
+    /// The stage a running job entered: the `step`th of its `steps`.  Sent only to a studio whose
+    /// welcome says it takes it ([`PROGRESS_FRAME`]): an older studio ends the session on a frame
+    /// it does not know.
+    #[serde(rename_all = "camelCase")]
+    Progress {
+        job_id: String,
+        stage: String,
+        step: u32,
+        steps: u32,
+    },
     ReadyForMore,
 }
+
+/// How a welcome names the `progress` frame among the optional frames its studio takes.
+pub const PROGRESS_FRAME: &str = "progress";
 
 // ---------------------------------------------------------------------------
 // Server → worker (outbound, from the DO's point of view)
@@ -147,6 +160,10 @@ pub enum WorkerOutbound {
         /// (docs/runtime/relocation.md).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         canonical_url: Option<String>,
+        /// The optional worker frames the studio takes, by type ([`PROGRESS_FRAME`]); none from an
+        /// older studio.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        accepts: Vec<String>,
     },
     Offer {
         // Boxed to keep the WorkerOutbound enum compact — JobOfferClaim

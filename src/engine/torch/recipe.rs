@@ -369,6 +369,84 @@ pub const UNLIMITED_SVG: Recipe = Recipe {
     ],
 };
 
+/// UltraShape 1.0: Hunyuan3D 2.1's stack with upstream's own pins (torch 2.5.1, numpy 1.24,
+/// transformers 4.37, diffusers 0.30), which the `trellis` environment cannot hold; `cubvh` for its
+/// sparse marching cubes, built from source.  Its training, demo and `rembg` packages are left out:
+/// a chain hands it a picture whose background is already removed.
+pub const ULTRASHAPE: Recipe = Recipe {
+    name: "ultrashape",
+    python: PYTHON,
+    cuda: Some(CUDA),
+    torch: &["torch==2.5.1", "torchvision==0.20.1"],
+    torch_index: CU124_INDEX,
+    packages: &[
+        "ninja==1.11.1.1",
+        "pybind11==2.13.4",
+        "setuptools==75.8.0",
+        "wheel==0.45.1",
+        "numpy==1.24.4",
+        "scipy==1.14.1",
+        "transformers==4.37.2",
+        "diffusers==0.30.0",
+        "accelerate==1.1.1",
+        "pytorch-lightning==1.9.5",
+        "huggingface-hub==0.36.0",
+        "safetensors==0.7.0",
+        "einops==0.8.1",
+        "opencv-python-headless==4.11.0.86",
+        "pillow==12.0.0",
+        "scikit-image==0.24.0",
+        "trimesh==4.4.7",
+        "pymeshlab==2022.2.post3",
+        "omegaconf==2.3.0",
+        "pyyaml==6.0.2",
+        "tqdm==4.66.5",
+        "timm==1.0.22",
+        // cubvh names it as a dependency and never imports it: pinned, so its build resolves nothing.
+        "kiui==0.3.5",
+    ],
+    no_deps: &[
+        // UltraShape's denoiser imports flash-attn: upstream's pin, as a prebuilt wheel for torch 2.5
+        // + CUDA 12 (it loads, unlike the 2.8 wheels for torch 2.6; verified).
+        "flash-attn @ https://github.com/Dao-AILab/flash-attention/releases/download/v2.8.3/flash_attn-2.8.3%2Bcu12torch2.5cxx11abiFALSE-cp310-cp310-linux_x86_64.whl#sha256=c59be18fa934e132e5a405bcca6673af1d9d09a0036a9e081133bc7b7fc2992e",
+    ],
+    sources: &[
+        Source {
+            name: "UltraShape",
+            repo: "https://github.com/PKU-YuanGroup/UltraShape-1.0.git",
+            rev: "5e8dcef05df101ab00ab6cd5fdd0ed0c74fbca66",
+            submodules: false,
+            home: SourceHome::Sources,
+        },
+        Source {
+            name: "cubvh",
+            repo: "https://github.com/ashawkey/cubvh.git",
+            rev: "de1badf89b54975d407c42a02a47d41fa149e486",
+            submodules: true, // builds against its Eigen submodule
+            home: SourceHome::Sources,
+        },
+    ],
+    builds: &[Build {
+        name: "cubvh",
+        how: BuildHow::Source {
+            source: "cubvh",
+            subdir: None,
+        },
+    }],
+    imports: &[
+        "torch",
+        "cubvh",
+        "flash_attn",
+        "pymeshlab",
+        "omegaconf",
+        "diffusers",
+        "transformers",
+        "pytorch_lightning",
+        "timm",
+        "trimesh",
+    ],
+};
+
 /// Ideogram 4.6 dev: upstream's inference package at a pinned revision, which needs torch 2.11 or
 /// newer and transformers 5.7 to 5.39; Python 3.12.  The cu126 wheels run on every driver of the
 /// CUDA 12 line and later.  Builds nothing, so no toolkit.  The package goes in without its
@@ -450,7 +528,7 @@ mod tests {
 
     #[test]
     fn every_pin_is_exact() {
-        for recipe in [TRELLIS, HUNYUAN3D, UNLIMITED_SVG, IDEOGRAM46] {
+        for recipe in [TRELLIS, HUNYUAN3D, ULTRASHAPE, UNLIMITED_SVG, IDEOGRAM46] {
             for requirement in recipe.torch.iter().chain(recipe.packages) {
                 assert!(
                     requirement.contains("=="),
@@ -471,7 +549,7 @@ mod tests {
 
     #[test]
     fn every_build_names_a_source_of_its_recipe() {
-        for recipe in [TRELLIS, HUNYUAN3D, UNLIMITED_SVG, IDEOGRAM46] {
+        for recipe in [TRELLIS, HUNYUAN3D, ULTRASHAPE, UNLIMITED_SVG, IDEOGRAM46] {
             for build in recipe.builds {
                 let source = match build.how {
                     BuildHow::Source { source, .. } | BuildHow::Script { source, .. } => source,

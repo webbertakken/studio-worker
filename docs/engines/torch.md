@@ -1,4 +1,4 @@
-# torch engine: PyTorch models in a child process
+# torch engine: PyTorch models in child processes
 
 Implemented in [`src/engine/torch/`](../../src/engine/torch/) and [`python/`](../../python/).
 The `torch` engine (`ModelEngine::Torch`) runs PyTorch models that need custom CUDA extensions,
@@ -12,8 +12,9 @@ which no native engine can: the image-to-3D models of the `mesh` kind, the image
 | Pixal3D (`TencentARC/Pixal3D`) | `pixal3d` | `trellis` | MIT; the card disallows the EU |
 | TRELLIS.2 (`microsoft/TRELLIS.2-4B`) | `trellis2` | `trellis` | MIT |
 | Hunyuan3D 2.1 (`tencent/Hunyuan3D-2.1`) | `hunyuan3d` | `hunyuan3d` | Tencent's; not in the EU, UK or South Korea; personal use only |
+| TRELLIS.2 refined by UltraShape 1.0 (`infinith/UltraShape`) | `trellis2_ultrashape`, a [chain](#chains) | `trellis`, `ultrashape` | UltraShape: Tencent's, as Hunyuan3D 2.1 (its base); TRELLIS.2: MIT |
 
-Decisions and licences: `DECISIONS.md`, "Image to 3D".
+Decisions and licences: `DECISIONS.md`, "Image to 3D"; UltraShape's: [`plans/research/ultrashape.md`](../../plans/research/ultrashape.md).
 
 ## Terms
 
@@ -23,12 +24,18 @@ Decisions and licences: `DECISIONS.md`, "Image to 3D".
 | environment | a Python virtual environment with torch and the CUDA extensions a pipeline needs |
 | recipe | the data an environment is built from: Python, torch, packages, sources, extensions |
 | provisioning | building what a job needs that is not there yet: `uv`, an environment, weights |
-| runner | `python/runner.py`: runs one pipeline for one job in a child process |
+| runner | `python/runner.py`: runs one pipeline module once, in a child process |
+| chain | a pipeline made of several runs, each a stage in its own environment |
+| stage | a part of a chain a job is in: `shape`, `refine`, `texture` |
+| model options | the settings a job carries for a chain's stages (`task.options`) |
 | budget | the device memory a job may use (`maxVramGib`), enforced on the child's CUDA allocator |
 
 ## The mesh kind
 
-- A `mesh` task is a picture in and a GLB out: `{ "kind": "mesh", "imageUrl", "seed"?, "ext": "glb" }`.
+- A `mesh` task is a picture in and a GLB out:
+  `{ "kind": "mesh", "imageUrl", "seed"?, "ext": "glb", "options"? }`.
+- `options` are a chain's [model options](#model-options); a pipeline that is one run takes none and
+  refuses any for good, naming it.
 - `imageUrl` is the studio's job-input URL, or a `data:image/…;base64,` URL from the local API.
 - The result is `TaskResult::Mesh { bytes, ext: "glb" }`, uploaded through the multipart
   `/complete` route as `model/gltf-binary`.
@@ -36,6 +43,60 @@ Decisions and licences: `DECISIONS.md`, "Image to 3D".
   `WEB_GLB_TEXTURE_PX` (1024) pixels, about 3 to 8 MB (Webber, 2026-10-20), unless the model's
   `cliDefaults` say otherwise.
 - The synthetic engine serves `synthetic-mesh`: a textured cube, so CI runs a mesh job end to end.
+
+## Chains
+
+A chain is one job made of several runs of the runner. Each run is a stage, in the environment its
+module needs; the engine hands each stage the files the one before it wrote, in the job's temporary
+directory, so nothing between the stages leaves the machine.
+
+`trellis2_ultrashape` is the one chain:
+
+| Stage | Module | Environment | Reads | Writes |
+| --- | --- | --- | --- | --- |
+| `shape` | `trellis2` (`shapeOnly`) | `trellis` | the job's picture | `shape.glb`: the untextured shape, 500 000 triangles at most; `cutout.png`: the picture with its background removed |
+| `refine` | `ultrashape` | `ultrashape` | `cutout.png`, `shape.glb` | `refine.glb`: the refined shape, untextured |
+| `texture` | `trellis2_texture` | `trellis` | `cutout.png`, the mesh of the stage before | the job's GLB: decimated, unwrapped, PBR textures baked |
+
+- `refine` is on unless the job's options say `"refine": false`; without it `texture` takes
+  `shape.glb`, and nothing of UltraShape is provisioned, downloaded or run.
+- Every mesh between the stages faces +Z with Y up, as a GLB does; each stage scales what it reads
+  into its own unit cube, so no stage depends on the scale of the one before.
+- The background is removed once, by the `shape` stage (BiRefNet, or the picture's own
+  transparency): the later stages read `cutout.png` and refuse a picture without transparency.
+- The `texture` stage keeps the shape it is given: it simplifies to `triangles` and bakes from
+  TRELLIS.2's voxel volume, without the remeshing the `trellis2` pipeline applies to its own shape.
+- The job's budget (`maxVramGib`) caps each run; its report is the last stage's triangles and bytes,
+  the highest peak of device memory and the time of all stages. Each run has its own `RUN_TIMEOUT`.
+- A stage that fails ends the job with that stage's error; the stages before it are not kept.
+- `refine` refuses a shape that is a sheet as bad input, before it loads a weight
+  (`pipelines/shape_volume.py`: one side of its bounding box under `MIN_THICKNESS`, 1/64, of the
+  longest). TRELLIS.2 reads some drawings as a flat card, and a card has no inside for a refiner
+  to find a surface around.
+- As each stage starts the engine says so (`op="stage"`), and the studio session tells the studio
+  ([flows](../architecture/flows.md#stage-progress)).
+
+### Model options
+
+A job sets a chain's stages through `task.options`; a key it leaves out takes the default. A value
+of the wrong type or outside its range is refused for good, naming the key (`OptionRefusal`).
+
+| Key | Stage | Value | Default |
+| --- | --- | --- | --- |
+| `shape_steps` | shape | whole, 1 to 50 | `cliDefaults.steps` |
+| `shape_guidance` | shape | 0 to 20 | `cliDefaults.cfgScale` |
+| `shape_resolution` | shape | 512, 1024 or 1536 | `cliDefaults.resolution` |
+| `refine` | refine | `true` or `false` | `true` |
+| `refine_steps` | refine | whole, 1 to 100 | `REFINE_STEPS` (50) |
+| `refine_guidance` | refine | 0 to 20 | `REFINE_GUIDANCE` (5) |
+| `refine_resolution` | refine | whole, 256 to 1536: the marching-cubes grid | `REFINE_RESOLUTION` (1024) |
+| `refine_latents` | refine | whole, 4096 to 32768: voxel tokens | `REFINE_LATENTS` (16384) |
+| `texture_steps` | texture | whole, 1 to 50 | `cliDefaults.steps` |
+| `texture_resolution` | texture | 512 or 1024: the grid the texture is sampled on | `TEXTURE_RESOLUTION` (512) |
+| `texture_size` | texture | whole, 512 to 4096: texture pixels | `cliDefaults.textureSize` |
+| `triangles` | texture | whole, 10 000 to 1 000 000 | `cliDefaults.decimationTarget` |
+
+The engine's allowlist is `engine::options::TORCH_MESH_KEYS`; `engine::torch::chain` reads each key.
 
 ## The svg kind
 
@@ -109,7 +170,7 @@ Decisions and licences: `DECISIONS.md`, "Image to 3D".
   "engine": "torch",
   "files": [],                    // weights are the pipeline's own (below)
   "cliDefaults": {
-    "pipeline": "pixal3d",        // pixal3d | trellis2 | hunyuan3d | unlimited_svg | ideogram46
+    "pipeline": "pixal3d",        // pixal3d | trellis2 | hunyuan3d | trellis2_ultrashape | unlimited_svg | ideogram46
     "maxVramGib": 15.0,           // the budget; required
     "steps": 12,                  // flow sampling steps per stage
     "cfgScale": 7.5,              // guidance of the shape stage
@@ -184,6 +245,7 @@ A job provisions what its pipeline lacks, in this order, logging each step (`op=
 | --- | --- | --- | --- | --- | --- |
 | `trellis` | 3.10 | 2.6.0 + cu124 | 12.4.1 | nvdiffrast, CuMesh, FlexGEMM, o-voxel, NATTEN; flash-attn (wheel) | TRELLIS.2, Pixal3D, NAF |
 | `hunyuan3d` | 3.10 | 2.5.1 + cu124 | 12.4.1 | custom_rasterizer, mesh_inpaint_processor | Hunyuan3D-2.1 |
+| `ultrashape` | 3.10 | 2.5.1 + cu124 | 12.4.1 | cubvh; flash-attn (wheel) | UltraShape, cubvh |
 | `unlimited-svg` | 3.12 | 2.6.0 + cu124 | none | none | none (the model's own code, `trust_remote_code`) |
 | `ideogram46` | 3.12 | 2.14.1 + cu126 | none | none | none (upstream's `ideogram-4-6` package, no-deps, at a pinned commit) |
 
@@ -218,7 +280,7 @@ environment (numpy 2, transformers 4.57, diffusers 0.37) cannot hold, hence two 
 5. **Run**: `python runner.py <request.json>` in the environment, as a child process
    (`crate::process::command`): `request.json` names the pipeline, the picture, the GLB path,
    the seed, the budget and the `cliDefaults`. It runs until it exits or `RUN_TIMEOUT`
-   (30 minutes) passes, when it is killed.
+   (30 minutes) passes, when it is killed. A [chain](#chains) provisions and runs once per stage.
 6. **Result**: the GLB is read back, its header checked (`glTF`, version 2, its length), and
    returned. The temporary directory is removed.
 
@@ -268,6 +330,7 @@ environment (numpy 2, transformers 4.57, diffusers 0.37) cannot hold, hence two 
 | `trellis2` | 8 GiB (estimate 9) | `lowVram`, 512 | 100 to 154 s a run; 2.6 to 4.0 GiB peak; 2.0 to 2.3 MB |
 | `hunyuan3d` | 14.5 GiB (estimate 15) | no offload, 6 views of 512 px | 74 to 186 s a run; 13.0 GiB peak; 3.8 to 4.2 MB |
 | `ideogram46` | 12.5 GiB (estimate 13) | FP8, magic prompt on, 12 steps | 1024x768: 67 s an edit (warm disk), 366 s with the 21 GB download; 11.5 GiB peak (magic prompt and transformer); about 200 kB WebP |
+| `trellis2_ultrashape` | 11 GiB (estimate 11.5) | `lowVram`, shape at 512, 16 384 latents, surface grid 1024 | shape 132 s, 3.1 GiB; refine 232 s, 9.8 GiB; texture 88 s, 2.7 GiB; 452 s a job; 1.6 MB |
 | `unlimited_svg` | 13.5 GiB (estimate 14) | greedy, 2048 px, expandable segments | 29 s (icon) to 190 s (photo); 12.6 GiB peak on every picture; 6 to 40 kB |
 
 - A run's first job also loads its weights from disk (about 50 to 90 s) and, for Pixal3D, autotunes
@@ -280,6 +343,16 @@ environment (numpy 2, transformers 4.57, diffusers 0.37) cannot hold, hence two 
   the CUDA context. Admission keeps another 1 GiB in reserve, so a run fits when `estimate + 1` GiB
   is free: Pixal3D needs 16.5 GiB, which a 24 GB card has next to the worker's shared models (about
   6 GiB). Measured: 16.5 to 16.8 GiB free there.
+- The chain peaks in its refine stage, and its budget is that peak plus 1.2 GiB: one picture was
+  measured. Beside the default: 32 768 latents ran out of device memory at 12.9 GiB held; a surface
+  grid of 1536 ran out under 11 GiB; the shape at 1024 and 1536 peaked at 3.1 and 5.9 GiB (178 and
+  190 s); the texture grid at 1024 peaked at 3.6 GiB (156 s). With refine off a job is 215 s.
+- Through the engine (`real_torch_mesh`) the chain took 539 s the first time: 118 s of it built the
+  `ultrashape` environment from a warm `uv` cache (cubvh compiles); its weights are 7.4 GB.
+- The chain against `trellis2` alone (189 s) on the same picture and seed: the refined model keeps
+  plates and scales the remeshed one smooths away, at 40 000 and at 400 000 triangles.
+- The largest GLB the chain made, 400 000 triangles with 4096 px textures, is 14.9 MB (its texture
+  stage 207 to 258 s): under the studio's 25 MiB upload cap.
 - Hunyuan3D 2.1 paints without CPU offload: its custom paint pipeline breaks under both of
   diffusers' offloads (verified), and without it the paint pass peaks at 13.0 GiB.
 - Facing: every GLB faces +Z, glTF's front. Pixal3D also keeps the picture's camera tilt: it
@@ -296,6 +369,7 @@ All under target `studio_worker::engine::torch`.
 | `provision` | each provisioning step: started, done (seconds), failed (tail) |
 | `runner` | each line the runner prints (stderr at info, events parsed) |
 | `run` | the run started, finished (seconds, triangles or tokens, bytes, peak memory) or failed |
+| `stage` | a chain's stage started (its step of how many) or finished (seconds, triangles, bytes, peak memory) |
 
 ## Constants
 
@@ -306,6 +380,13 @@ All under target `studio_worker::engine::torch`.
 | `MAX_SVG_TEMPERATURE` | 1.0 | upstream advises at most 0.8 for photos | 0 to 2 |
 | `SVG_MAX_NEW_TOKENS` | 30 000 | upstream's own limit; a photo measured 17 900 | 10 000 to 32 000 |
 | `MAX_SVG_BYTES` | 5 MiB | a photo measured 40 kB; the studio's upload cap is 25 MiB | 1 to 25 MiB |
+| `REFINE_STEPS` | 50 | UltraShape's default; it names 12 as its faster setting | 1 to 100 |
+| `REFINE_GUIDANCE` | 5.0 | UltraShape's pipeline default | 0 to 20 |
+| `REFINE_RESOLUTION` | 1024 | UltraShape's `--octree_res` default | 256 to 1536 |
+| `REFINE_LATENTS` | 16 384 | half of UltraShape's `--num_latents` default: 32 768 ran out of device memory at 12.9 GiB held, 16 384 peaks at 9.8 GiB (measured) | 4096 to 32 768 |
+| `TEXTURE_RESOLUTION` | 512 | TRELLIS.2 has a texture model for 512 and for 1024 | 512 or 1024 |
+| `SHAPE_FACES` | 500 000 | a refiner reads the shape as points on a 128 grid | 100 000 to 2 000 000 |
+| `MIN_THICKNESS` | 1/64 | two of the 128 voxels a refiner reads a shape on; a drawing TRELLIS.2 read as a card measured 0.0002 | 1/128 to 1/16 |
 | `RUN_TIMEOUT` | 30 min | a Pixal3D run is about 3 min; Hunyuan with offload is slower | 10 to 55 min |
 | `MIN_COMPUTE_CAPABILITY` | 8.0 | the extensions' kernels (bf16, NATTEN) | 8.0 and up |
 | `UV_VERSION` | 0.13.3 | latest on 2026-10-20 | any release with `python install` |

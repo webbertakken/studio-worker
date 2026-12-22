@@ -47,17 +47,36 @@ pub const SD_CPP_KEYS: [&str; 14] = [
     "timestep_shift",
 ];
 
+/// The keys a torch mesh job takes: the stages of a chained pipeline (`engine::torch::chain`),
+/// which checks each value and refuses a key its pipeline has no stage for.
+pub const TORCH_MESH_KEYS: [&str; 12] = [
+    "refine",
+    "refine_guidance",
+    "refine_latents",
+    "refine_resolution",
+    "refine_steps",
+    "shape_guidance",
+    "shape_resolution",
+    "shape_steps",
+    "texture_resolution",
+    "texture_size",
+    "texture_steps",
+    "triangles",
+];
+
 /// A job whose options its engine does not take: a permanent failure, so a studio job ends
 /// `retryable: false` (`runtime::is_permanent_failure`).
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("{0}")]
 pub struct OptionRefusal(pub String);
 
-/// The keys `engine` takes; none for an engine without pass-through.
-pub fn allowed_keys(engine: &ModelEngine) -> &'static [&'static str] {
-    match engine {
-        ModelEngine::AceMusic => &ACE_MUSIC_KEYS,
-        ModelEngine::SdCpp => &SD_CPP_KEYS,
+/// The keys `engine` takes for `task`; none for an engine without pass-through.  The torch
+/// engine takes options for its meshes only.
+pub fn allowed_keys(engine: &ModelEngine, task: &Task) -> &'static [&'static str] {
+    match (engine, task) {
+        (ModelEngine::AceMusic, _) => &ACE_MUSIC_KEYS,
+        (ModelEngine::SdCpp, _) => &SD_CPP_KEYS,
+        (ModelEngine::Torch, Task::Mesh(_)) => &TORCH_MESH_KEYS,
         _ => &[],
     }
 }
@@ -67,6 +86,7 @@ pub fn of(task: &Task) -> Option<&ModelOptions> {
     match task {
         Task::Image(params) => Some(&params.options),
         Task::Music(params) => Some(&params.options),
+        Task::Mesh(params) => Some(&params.options),
         _ => None,
     }
     .filter(|options| !options.is_empty())
@@ -77,7 +97,7 @@ pub fn check(engine: &ModelEngine, task: &Task) -> Result<(), OptionRefusal> {
     let Some(options) = of(task) else {
         return Ok(());
     };
-    let allowed = allowed_keys(engine);
+    let allowed = allowed_keys(engine, task);
     let unknown: Vec<&str> = options
         .keys()
         .map(String::as_str)

@@ -300,6 +300,10 @@ pub struct MeshParams {
     pub seed: Option<u64>,
     #[serde(default = "default_mesh_ext")]
     pub ext: String,
+    /// Model options of a chained pipeline (`engine::options`, `docs/engines/torch.md`): its
+    /// stages' settings, and whether the refine stage runs.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub options: crate::engine::options::ModelOptions,
 }
 
 fn default_mesh_ext() -> String {
