@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.55](https://github.com/webbertakken/studio-worker/compare/studio-worker-v0.4.54...studio-worker-v0.4.55) (2026-12-22)
+
+
+### Bug Fixes
+
+* keep a running job across a reconnect ([#350](https://github.com/webbertakken/studio-worker/issues/350)) ([d6a1301](https://github.com/webbertakken/studio-worker/commit/d6a13017c4146724d0bf71f81f8aab0a85b9d1d3))
+
 ## [0.4.54](https://github.com/webbertakken/studio-worker/compare/studio-worker-v0.4.53...studio-worker-v0.4.54) (2026-12-22)
 
 
