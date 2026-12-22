@@ -37,7 +37,7 @@ worker HTTP routes (`heartbeat`, `claim`, `complete-json`, `fail`,
 | Audio STT   | `audio_stt`   | Whisper-shape JSON                           | `whisper` (whisper.cpp)   |
 | Audio TTS   | `audio_tts`   | real WAV (sine wave keyed by hash(text))     | `tts-piper`               |
 | Video       | `video`       | real WebP image (single-frame stand-in)      | `video-ffmpeg`            |
-| 3D model    | `mesh`        | real GLB (a textured cube in the picture's colour) | `torch` (Pixal3D, TRELLIS.2, Hunyuan3D 2.1) |
+| 3D model    | `mesh`        | real GLB (a textured cube in the picture's colour) | `torch` (Pixal3D, TRELLIS.2, Hunyuan3D 2.1, TRELLIS.2 + UltraShape) |
 | SVG drawing | `svg`         | real SVG (a square in the picture's colour)      | `torch` (Unlimited-SVG) |
 | Model conversion | `model_convert` | a tiny ONNX model and a report of the real one's shape | `convert` (tf2onnx, CPU) |
 | Sound       | `sound`       | real WAV (a tone keyed by the words)         | `sa3` (Stable Audio 3 Small SFX) |
@@ -346,7 +346,8 @@ incoming job to the first backend that supports its `(kind, model)` pair
   pairs `llama` (in-process) with `sd-cli` (subprocess) to sidestep the
   clash.
 - **`torch`** — PyTorch models with custom CUDA extensions, a child process per job: a picture
-  to a web-sized GLB with Pixal3D, TRELLIS.2 or Hunyuan3D 2.1.  Advertised on Linux x86_64 with an
+  to a web-sized GLB with Pixal3D, TRELLIS.2 or Hunyuan3D 2.1, or with TRELLIS.2 refined by UltraShape
+  as one job of three stages.  Advertised on Linux x86_64 with an
   NVIDIA GPU of compute capability 8.0 or more; provisions its own Python, CUDA toolkit, extensions
   and weights under `models_root` on the first job (about 15 minutes once).  See
   [`docs/engines/torch.md`](docs/engines/torch.md).

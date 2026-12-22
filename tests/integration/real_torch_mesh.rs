@@ -29,7 +29,7 @@ fn source(pipeline: &str) -> ModelSource {
         "pixal3d" => (15.0, 12, 7.5, true, Some(1024)),
         "trellis2" => (8.0, 12, 7.5, true, Some(512)),
         "hunyuan3d" => (14.5, 30, 5.0, false, None),
-        "trellis2_ultrashape" => (13.0, 12, 7.5, true, Some(512)),
+        "trellis2_ultrashape" => (11.0, 12, 7.5, true, Some(512)),
         other => panic!("unknown pipeline {other}"),
     };
     ModelSource {

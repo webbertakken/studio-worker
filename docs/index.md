@@ -50,7 +50,8 @@ top-level [`README.md`](../README.md).  For active plans, see
   repeat pictures in about a second, and FLUX.1 brings its CLIP-L and T5-XXL encoders as file roles.
 - [llama engine](engines/llama.md) — chat models (llama.cpp) in a llama process per model, so a
   llama.cpp abort ends one job, not the daemon; structured output and vision.
-- [torch engine](engines/torch.md) — PyTorch models with custom CUDA extensions in a child process
+- [torch engine](engines/torch.md) — PyTorch models with custom CUDA extensions in a child process;
+  chains of them as one job (TRELLIS.2 refined by UltraShape)
   per job: image to 3D (`mesh`) with Pixal3D, TRELLIS.2 and Hunyuan3D 2.1.
 - [sa3 engine](engines/sa3.md): `sound`, a sound effect made from words by Stable Audio 3 Small SFX
   through `sa3.cpp`'s `sa3-generate` per job; `POST /sound` on the local API, and studio jobs once the operator switches the model on.

@@ -27,9 +27,10 @@ pub const REFINE_GUIDANCE: f32 = 5.0;
 /// The marching-cubes grid of the refine stage when a job sets none: upstream's.
 /// Safe range 256..=1536; device memory grows with it.
 pub const REFINE_RESOLUTION: u32 = 1024;
-/// Voxel tokens of the refine stage when a job sets none: upstream's (8192 for little memory).
+/// Voxel tokens of the refine stage when a job sets none: half of upstream's 32768, which needs
+/// more than 13 GiB in the denoiser; 16384 peaks at 9.8 GiB (measured, RTX 4090).
 /// Safe range 4096..=32768.
-pub const REFINE_LATENTS: u32 = 32768;
+pub const REFINE_LATENTS: u32 = 16384;
 /// The grid the texture stage samples on when a job sets none.  TRELLIS.2 has a model for 512
 /// and for 1024.
 pub const TEXTURE_RESOLUTION: u32 = 512;
@@ -417,7 +418,7 @@ mod tests {
             ("refine_steps", json!(30)),
             ("refine_guidance", json!(4.5)),
             ("refine_resolution", json!(768)),
-            ("refine_latents", json!(16384)),
+            ("refine_latents", json!(8192)),
             ("texture_steps", json!(16)),
             ("texture_resolution", json!(1024)),
             ("texture_size", json!(2048)),
@@ -436,7 +437,7 @@ mod tests {
                 refine.resolution,
                 refine.latents
             ),
-            (30, 4.5, Some(768), Some(16384))
+            (30, 4.5, Some(768), Some(8192))
         );
         assert_eq!(
             (
