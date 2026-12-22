@@ -10,6 +10,7 @@ import json
 import os
 
 from . import common
+from .shape_volume import is_flat
 
 MEASURE = "triangles"
 
@@ -22,8 +23,9 @@ SHARP_POINTS = 204800
 UNIFORM_POINTS = 204800
 # How far the coarse mesh fills the unit cube before it is read (upstream's `--scale`).
 MESH_SCALE = 0.99
-# Voxel tokens the refiner places detail on (upstream's `--num_latents`; 8192 for little memory).
-DEFAULT_LATENTS = 32768
+# Voxel tokens the refiner places detail on (`--num_latents`: upstream's 32768 needs more than
+# 13 GiB, 16384 peaks at 9.8 GiB).
+DEFAULT_LATENTS = 16384
 # The marching-cubes grid the refined surface is read from (upstream's `--octree_res`).
 DEFAULT_RESOLUTION = 1024
 # Query points decoded at once (upstream's `--chunk_size`, and its advice for little memory).
@@ -83,8 +85,20 @@ def load(source, low_vram):
     return pipeline, int(params.vae_config.params.voxel_query_res)
 
 
+def refuse_a_sheet(path):
+    """A picture read as a card makes a shape with no inside, in which the refiner finds no
+    surface: say so before any weight is loaded."""
+    bounds = common.load_mesh(path).bounds
+    if is_flat((bounds[1] - bounds[0]).tolist()):
+        raise common.BadInput(
+            "the picture was read as a flat card, which has no shape to refine: "
+            "use a picture of one object on a plain background, or switch refine off"
+        )
+
+
 def run(request, stage):
     source = common.source(request, "UltraShape")
+    refuse_a_sheet(request["mesh"])
     import numpy
     import torch
     from ultrashape.surface_loaders import SharpEdgeSurfaceLoader
