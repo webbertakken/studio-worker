@@ -188,6 +188,7 @@ src/
 ├── update.rs         GitHub release feed poll + installer script download + re-exec on success;
 │                     keeps the build variant (CPU or CUDA).
 ├── variant.rs        The build variant (`cpu` or `cuda`) and the release target of this binary.
+├── job_progress.rs   The stage a running job is in: an engine reports it, the session sends it on.
 ├── telemetry.rs      Sentry init (opt-in via SENTRY_DSN env var) + tracing-subscriber layer.
 ├── test_support.rs   #[doc(hidden)] tracing capture + host doubles for tests.
 │
@@ -210,12 +211,14 @@ src/
 │   ├── video.rs      (feature `video`) animated-GIF video stand-in (no ffmpeg).
 │   ├── tts.rs        (feature `tts`) pure-Rust formant-synth TTS stand-in.
 │   └── torch/        PyTorch models in a child process per job (mesh: image to 3D, svg, image);
-│                     provisions uv, CUDA, environments and weights under models_root.
+│                     provisions uv, CUDA, environments and weights under models_root;
+│                     chain.rs runs a job of several stages (shape, refine, texture).
 │
 ├── ws/               Replaces the four old polling loops with one WS session.
 │   ├── mod.rs        Re-exports.
 │   ├── types.rs      WorkerInbound / WorkerOutbound frame enums (mirror TS contract).
 │   ├── client.rs     tokio-tungstenite wrapper; connect/send/recv; WsClientError.
+│   ├── held_job.rs   The studio job this worker holds, across reconnects: stage and outcome.
 │   └── session.rs    spawn_ws_session: connect, hello, heartbeat, offer-handler,
 │                     log-flush, reconnect with exponential backoff.
 │
