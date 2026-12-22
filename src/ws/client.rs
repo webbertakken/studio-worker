@@ -890,6 +890,7 @@ mod tests {
             frame_label(&WorkerInbound::Hello(crate::ws::types::HelloFrame {
                 auth_token: String::new(),
                 capabilities: caps.clone(),
+                current_job_id: None,
             })),
             "hello"
         );

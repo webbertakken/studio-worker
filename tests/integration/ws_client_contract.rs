@@ -143,6 +143,7 @@ async fn round_trips_a_hello_then_a_welcome() {
         .send(&WorkerInbound::Hello(HelloFrame {
             auth_token: "t".into(),
             capabilities: capabilities(),
+            current_job_id: None,
         }))
         .await
         .unwrap();
@@ -450,6 +451,7 @@ async fn split_round_trips_a_hello_then_a_welcome() {
         .send(&WorkerInbound::Hello(HelloFrame {
             auth_token: "t".into(),
             capabilities: capabilities(),
+            current_job_id: None,
         }))
         .await
         .unwrap();
@@ -500,6 +502,7 @@ async fn split_receiver_swallows_a_ping_then_yields_the_next_frame() {
         .send(&WorkerInbound::Hello(HelloFrame {
             auth_token: "t".into(),
             capabilities: capabilities(),
+            current_job_id: None,
         }))
         .await
         .unwrap();

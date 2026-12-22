@@ -17,6 +17,10 @@ use serde::{Deserialize, Serialize};
 pub struct HelloFrame {
     pub auth_token: String,
     pub capabilities: WorkerCapabilities,
+    /// The job that outlived the last session, so the studio gives its claim back
+    /// (docs/architecture/flows.md, "A job outlives its session").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current_job_id: Option<String>,
 }
 
 /// Structured reason class for a `Reject` frame.  The studio's
@@ -160,6 +164,10 @@ pub enum WorkerOutbound {
         /// (docs/runtime/relocation.md).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         canonical_url: Option<String>,
+        /// The job the studio counts as this worker's; none from an older studio, or when the claim
+        /// is gone.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        current_job_id: Option<String>,
         /// The optional worker frames the studio takes, by type ([`PROGRESS_FRAME`]); none from an
         /// older studio.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]

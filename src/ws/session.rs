@@ -34,6 +34,7 @@ use crate::runtime::{
 };
 use crate::types::{LogEntry, TaskResult};
 use crate::ws::client::{connect, WsClientError, WsResult, WsSender};
+use crate::ws::held_job::{HeldJob, Reunion, SessionId, Studio, Told};
 use crate::ws::types::{HelloFrame, JobOfferClaim, WorkerInbound, WorkerOutbound};
 
 /// Tracing target used for every event emitted by the session.
@@ -67,6 +68,13 @@ const UPLOAD_RETRY_PAUSE: Duration = Duration::from_secs(1);
 /// connection always yields a frame well inside this budget; the only time it elapses is a
 /// half-open / dead-peer socket where the reader would otherwise block on `source.next()` forever.
 const READ_IDLE_TIMEOUT: Duration = Duration::from_secs(20);
+/// How long a finished job waits for a studio that is away before it counts as failed here.  The
+/// job keeps the worker's slot meanwhile.  It covers a deploy and a network blip (seconds); safe
+/// range 30 s to 10 min.
+const STUDIO_RETURN_WAIT: Duration = Duration::from_secs(120);
+
+/// Builds the engine a session's jobs run on.
+pub type BuildEngine = fn(&crate::config::Config) -> Result<Box<dyn Engine>>;
 
 /// Outcome of a single session attempt.  The reconnect loop decides
 /// whether to back off + retry based on the variant.
@@ -109,6 +117,10 @@ pub struct SessionSchedule {
     pub max_backoff_ms: u64,
     /// Reader gives up + reports a disconnect if no server frame arrives within this window.
     pub read_idle_timeout: Duration,
+    /// How long a finished job waits for a studio that is away.
+    pub studio_return_wait: Duration,
+    /// What a session's jobs run on ([`crate::engine::build`]; tests script their own).
+    pub build_engine: BuildEngine,
 }
 
 impl Default for SessionSchedule {
@@ -120,6 +132,8 @@ impl Default for SessionSchedule {
             base_backoff_ms: BASE_BACKOFF_MS,
             max_backoff_ms: MAX_BACKOFF_MS,
             read_idle_timeout: READ_IDLE_TIMEOUT,
+            studio_return_wait: STUDIO_RETURN_WAIT,
+            build_engine: crate::engine::build,
         }
     }
 }
@@ -135,6 +149,8 @@ impl SessionSchedule {
             // Generous vs the 5ms heartbeat so the existing fast tests never trip it; the
             // silent-connection test overrides this with a tiny value to exercise the timeout.
             read_idle_timeout: Duration::from_secs(5),
+            studio_return_wait: Duration::from_secs(5),
+            build_engine: crate::engine::build,
         }
     }
 }
@@ -172,6 +188,7 @@ pub async fn spawn_ws_session(
     let mut attempt: u32 = 0;
     let mut waiting_for_creds_logged = false;
     let cooldown = Mutex::new(crate::relocation::Cooldown::default());
+    let held = Arc::new(HeldJob::default());
     loop {
         if stop.load(Ordering::SeqCst) {
             return Ok(StudioExit::Stopped);
@@ -202,7 +219,7 @@ pub async fn spawn_ws_session(
         set_session_state(&observers, SessionState::Connecting);
         let welcomed = AtomicBool::new(false);
         let outcome = run_one_session(
-            &cfg, &stop, &logs, &busy, &paused, &observers, schedule, &welcomed, &cooldown,
+            &cfg, &stop, &logs, &busy, &paused, &observers, schedule, &welcomed, &cooldown, &held,
         )
         .await;
         // A move the new studio never welcomed goes back before any outcome is read, so its
@@ -325,9 +342,11 @@ pub async fn spawn_ws_session(
 /// heartbeat / log-shipper pumps from racing the studio's async auth
 /// flow.
 enum WelcomeOutcome {
-    /// Welcomed, with the URL the studio announced, if any, and the optional frames it takes.
+    /// Welcomed, with the URL the studio announced, if any, the job it counts as ours and the
+    /// optional frames it takes.
     Welcomed {
         canonical_url: Option<String>,
+        current_job_id: Option<String>,
         accepts: Vec<String>,
     },
     AuthFailed(String),
@@ -354,6 +373,7 @@ async fn wait_for_welcome(
                 server_time,
                 contribution,
                 canonical_url,
+                current_job_id,
                 accepts,
             }) => {
                 adopt_contribution(observers, contribution.as_ref());
@@ -367,6 +387,7 @@ async fn wait_for_welcome(
                 );
                 return WelcomeOutcome::Welcomed {
                     canonical_url,
+                    current_job_id,
                     accepts,
                 };
             }
@@ -446,6 +467,7 @@ async fn run_one_session(
     schedule: SessionSchedule,
     welcomed: &AtomicBool,
     cooldown: &Mutex<crate::relocation::Cooldown>,
+    held: &Arc<HeldJob>,
 ) -> Result<SessionOutcome> {
     let (api_base_url, worker_id, auth_token) = {
         let guard = cfg.lock();
@@ -497,7 +519,7 @@ async fn run_one_session(
     let (sender, receiver) = client.split();
 
     // Send hello with the current capabilities.
-    let engine = crate::engine::build(&cfg.lock())?;
+    let engine = (schedule.build_engine)(&cfg.lock())?;
     let announcing = crate::runtime::announced(&observers.catalog.lock());
     let capabilities = crate::runtime::build_capabilities_announcing(
         &cfg.lock(),
@@ -529,6 +551,7 @@ async fn run_one_session(
         .send(&WorkerInbound::Hello(HelloFrame {
             auth_token: auth_token.clone(),
             capabilities: capabilities.clone(),
+            current_job_id: held.named(),
         }))
         .await
         .map_err(|e| anyhow!("hello send failed: {e}"))?;
@@ -548,51 +571,66 @@ async fn run_one_session(
     // `protocol_violation: session not authenticated`, killing the
     // session.
     let mut event_rx = event_rx;
-    let takes_progress = match wait_for_welcome(&mut event_rx, logs, observers).await {
-        WelcomeOutcome::Welcomed {
-            canonical_url,
-            accepts,
-        } => {
-            welcomed.store(true, Ordering::SeqCst);
-            set_session_state(observers, SessionState::Connected);
-            let relocation_logs = super::relocate::Logs { logs, observers };
-            if super::relocate::after_welcome(
-                cfg,
-                &relocation_logs,
-                busy,
-                cooldown,
-                canonical_url.as_deref(),
-            )
-            .await
-            {
-                let _ = sender.close(1000, "moving to the announced studio").await;
+    let (current_job_id, takes_progress) =
+        match wait_for_welcome(&mut event_rx, logs, observers).await {
+            WelcomeOutcome::Welcomed {
+                canonical_url,
+                current_job_id,
+                accepts,
+            } => {
+                welcomed.store(true, Ordering::SeqCst);
+                set_session_state(observers, SessionState::Connected);
+                let relocation_logs = super::relocate::Logs { logs, observers };
+                if super::relocate::after_welcome(
+                    cfg,
+                    &relocation_logs,
+                    busy,
+                    cooldown,
+                    canonical_url.as_deref(),
+                )
+                .await
+                {
+                    let _ = sender.close(1000, "moving to the announced studio").await;
+                    let _ = reader.await;
+                    return Ok(SessionOutcome::Disconnected);
+                }
+                let takes_progress = accepts
+                    .iter()
+                    .any(|frame| frame == crate::ws::types::PROGRESS_FRAME);
+                (current_job_id, takes_progress)
+            }
+            WelcomeOutcome::AuthFailed(reason) => {
+                let _ = sender.close(1000, "auth failed").await;
+                let _ = reader.await;
+                return Ok(SessionOutcome::AuthFailed(reason));
+            }
+            WelcomeOutcome::RegistrationRevoked(reason) => {
+                let _ = sender.close(1000, "registration revoked").await;
+                let _ = reader.await;
+                return Ok(SessionOutcome::RegistrationRevoked(reason));
+            }
+            WelcomeOutcome::Fatal(reason) => {
+                let _ = sender.close(1000, "protocol violation").await;
+                let _ = reader.await;
+                return Ok(SessionOutcome::Fatal(reason));
+            }
+            WelcomeOutcome::Disconnected => {
                 let _ = reader.await;
                 return Ok(SessionOutcome::Disconnected);
             }
-            accepts
-                .iter()
-                .any(|frame| frame == crate::ws::types::PROGRESS_FRAME)
-        }
-        WelcomeOutcome::AuthFailed(reason) => {
-            let _ = sender.close(1000, "auth failed").await;
-            let _ = reader.await;
-            return Ok(SessionOutcome::AuthFailed(reason));
-        }
-        WelcomeOutcome::RegistrationRevoked(reason) => {
-            let _ = sender.close(1000, "registration revoked").await;
-            let _ = reader.await;
-            return Ok(SessionOutcome::RegistrationRevoked(reason));
-        }
-        WelcomeOutcome::Fatal(reason) => {
-            let _ = sender.close(1000, "protocol violation").await;
-            let _ = reader.await;
-            return Ok(SessionOutcome::Fatal(reason));
-        }
-        WelcomeOutcome::Disconnected => {
-            let _ = reader.await;
-            return Ok(SessionOutcome::Disconnected);
-        }
+        };
+
+    let studio = Studio {
+        sender: sender.clone(),
+        takes_progress,
+        api_base_url,
+        worker_id,
+        auth_token,
     };
+    let (session, reunion) = held.welcomed(studio, current_job_id.as_deref()).await;
+    if let Some((level, message, job_id)) = reunion_breadcrumb(reunion) {
+        push_log_with_observers(logs, Some(observers), level, "ws", &message, Some(job_id));
+    }
 
     // Heartbeat task.  Reuses the engine handle built for the Hello
     // frame (rebuilding fires every engine's registration log every
@@ -627,12 +665,12 @@ async fn run_one_session(
         paused: paused.clone(),
         cfg: cfg.clone(),
         observers: observers.clone(),
-        api_base_url: api_base_url.clone(),
-        worker_id: worker_id.clone(),
-        auth_token: auth_token.clone(),
-        takes_progress,
+        held: held.clone(),
+        session,
+        studio_return_wait: schedule.studio_return_wait,
     };
     let outcome = run_dispatch_loop(ctx, event_rx).await;
+    held.disconnected();
 
     // The session is ending (disconnect or shutdown). The heartbeat / log-shipper /
     // shutdown-observer pumps only break on the *global* stop flag or a send failure, so on a
@@ -676,11 +714,12 @@ struct SessionContext {
     paused: Arc<AtomicBool>,
     cfg: SharedConfig,
     observers: WorkerObservers,
-    api_base_url: String,
-    worker_id: String,
-    auth_token: String,
-    /// The studio takes `progress` frames (its welcome said so).
-    takes_progress: bool,
+    /// The job this worker holds, across sessions: what a job tells the studio goes through it.
+    held: Arc<HeldJob>,
+    /// This session, as `held` knows it.
+    session: SessionId,
+    /// How long a finished job waits for a studio that is away.
+    studio_return_wait: Duration,
 }
 
 #[cfg_attr(coverage_nightly, coverage(off))]
@@ -738,6 +777,7 @@ async fn run_dispatch_loop(
                     };
                 }
                 WorkerOutbound::CompleteAck { job_id } => {
+                    ctx.held.done(&job_id);
                     push_log_with_observers(
                         &ctx.logs,
                         Some(&ctx.observers),
@@ -748,6 +788,7 @@ async fn run_dispatch_loop(
                     );
                 }
                 WorkerOutbound::FailAck { job_id } => {
+                    ctx.held.done(&job_id);
                     push_log_with_observers(
                         &ctx.logs,
                         Some(&ctx.observers),
@@ -977,6 +1018,7 @@ fn handle_offer(ctx: &SessionContext, claim: JobOfferClaim) {
         if accept_result.is_err() {
             return;
         }
+        ctx.held.accepted(&job_id, ctx.session);
 
         // Surface the job to the UI — bounded preview only.  The heartbeat
         // reports `current_job`; `JobRun` lists it with every other job
@@ -1088,29 +1130,14 @@ fn spawn_reject_offer(
     });
 }
 
-/// What tells the studio each stage `job_id` enters: a `progress` frame, sent from the session's
-/// runtime.  A frame that cannot be sent is logged and dropped: the job goes on.
+/// What tells the studio each stage `job_id` enters, on whichever session is live.
 #[cfg_attr(coverage_nightly, coverage(off))]
-fn progress_sender(sender: WsSender, job_id: String) -> impl Fn(crate::job_progress::JobStage) {
+fn stage_teller(held: Arc<HeldJob>, job_id: String) -> impl Fn(crate::job_progress::JobStage) {
     let runtime = tokio::runtime::Handle::current();
     move |stage| {
-        let frame = progress_frame(&job_id, stage);
-        let sender = sender.clone();
-        runtime.spawn(async move {
-            if let Err(e) = sender.send(&frame).await {
-                warn!(target: TRACE_TARGET, error = %e, "progress frame send failed");
-            }
-        });
-    }
-}
-
-/// The `progress` frame of `job_id` entering `stage`.
-fn progress_frame(job_id: &str, stage: crate::job_progress::JobStage) -> WorkerInbound {
-    WorkerInbound::Progress {
-        job_id: job_id.to_string(),
-        stage: stage.name,
-        step: stage.step,
-        steps: stage.steps,
+        held.entered(&job_id, stage);
+        let held = held.clone();
+        runtime.spawn(async move { held.send_stage().await });
     }
 }
 
@@ -1134,19 +1161,13 @@ async fn run_offered_job(
         let engine = ctx.engine.clone();
         let span = run.span().clone();
         let thumbnail = run.thumbnail_keeper();
-        let progress = ctx
-            .takes_progress
-            .then(|| progress_sender(ctx.sender.clone(), job.job_id.clone()));
+        let tell_stage = stage_teller(ctx.held.clone(), job.job_id.clone());
         move || -> Result<TaskResult> {
-            let dispatch = || {
+            let result = crate::job_progress::listen(tell_stage, || {
                 span.in_scope(|| {
                     engine.dispatch_with_source(&model, task_for_engine, &model_source)
                 })
-            };
-            let result = match progress {
-                Some(tell_studio) => crate::job_progress::listen(tell_studio, dispatch),
-                None => dispatch(),
-            };
+            });
             if let Ok(result) = &result {
                 thumbnail.keep(result);
             }
@@ -1181,15 +1202,7 @@ async fn run_offered_job(
                 &format!("dispatch failed: {e}"),
                 Some(job_id.clone()),
             );
-            let fail_result = ctx
-                .sender
-                .send(&WorkerInbound::Fail {
-                    job_id: job_id.clone(),
-                    error: e.to_string(),
-                    retryable: !is_permanent_failure(&e),
-                })
-                .await;
-            record_fail_send(&fail_result, &job_id, &ctx.logs, &ctx.observers);
+            tell_failure(ctx, &job_id, e.to_string(), !is_permanent_failure(&e)).await;
             JobOutcome::Failed {
                 reason: e.to_string(),
             }
@@ -1203,15 +1216,7 @@ async fn run_offered_job(
                 &format!("dispatch task panic: {e}"),
                 Some(job_id.clone()),
             );
-            let fail_result = ctx
-                .sender
-                .send(&WorkerInbound::Fail {
-                    job_id: job_id.clone(),
-                    error: e.to_string(),
-                    retryable: true,
-                })
-                .await;
-            record_fail_send(&fail_result, &job_id, &ctx.logs, &ctx.observers);
+            tell_failure(ctx, &job_id, e.to_string(), true).await;
             JobOutcome::Failed {
                 reason: e.to_string(),
             }
@@ -1268,31 +1273,8 @@ async fn deliver_result(
 ) -> JobOutcome {
     match delivery_of(result, full_prompt) {
         Delivery::Upload(output) => {
-            let upload_result = tokio::task::spawn_blocking({
-                let api_base_url = ctx.api_base_url.clone();
-                let job_id = job_id.to_string();
-                let auth_token = ctx.auth_token.clone();
-                let worker_id = ctx.worker_id.clone();
-                move || -> Result<()> {
-                    let api = ApiClient::new(api_base_url)?;
-                    api.complete_with_retry(
-                        &worker_id,
-                        &auth_token,
-                        &job_id,
-                        &output,
-                        UPLOAD_RETRIES,
-                        UPLOAD_RETRY_PAUSE,
-                    )
-                }
-            })
-            .await;
-            let msg = match upload_result {
-                Ok(Ok(())) => None,
-                Ok(Err(e)) => Some(e.to_string()),
-                Err(e) => Some(format!("upload task panic: {e}")),
-            };
-            match msg {
-                Some(msg) => {
+            match upload_result(ctx, job_id, output).await {
+                Err(msg) => {
                     push_log_with_observers(
                         &ctx.logs,
                         Some(&ctx.observers),
@@ -1301,18 +1283,10 @@ async fn deliver_result(
                         &msg,
                         Some(job_id.to_string()),
                     );
-                    let fail_result = ctx
-                        .sender
-                        .send(&WorkerInbound::Fail {
-                            job_id: job_id.to_string(),
-                            error: msg.clone(),
-                            retryable: true,
-                        })
-                        .await;
-                    record_fail_send(&fail_result, job_id, &ctx.logs, &ctx.observers);
+                    tell_failure(ctx, job_id, msg.clone(), true).await;
                     JobOutcome::Failed { reason: msg }
                 }
-                None => {
+                Ok(()) => {
                     push_log_with_observers(
                         &ctx.logs,
                         Some(&ctx.observers),
@@ -1340,45 +1314,106 @@ async fn deliver_result(
             }
         }
         Delivery::Json(json) => {
-            // Mirror the binary path: branch on the send result so a
-            // dropped `completeJson` frame is recorded as a failure
-            // (never a false-positive `Completed`) and a successful
-            // send leaves an explicit completion breadcrumb, symmetric
-            // with the binary path's "binary upload ok".
-            match ctx
-                .sender
-                .send(&WorkerInbound::CompleteJson {
-                    job_id: job_id.to_string(),
-                    result: json,
-                    prompt: Some(full_prompt.to_string()),
-                })
-                .await
-            {
-                Ok(()) => {
-                    push_log_with_observers(
-                        &ctx.logs,
-                        Some(&ctx.observers),
-                        "info",
-                        "ws",
-                        "json result sent",
-                        Some(job_id.to_string()),
-                    );
-                    JobOutcome::Completed
-                }
-                Err(e) => {
-                    let msg = format!("failed to send result: {e}");
-                    push_log_with_observers(
-                        &ctx.logs,
-                        Some(&ctx.observers),
-                        "error",
-                        "ws",
-                        &msg,
-                        Some(job_id.to_string()),
-                    );
-                    JobOutcome::Failed { reason: msg }
-                }
+            // Mirror the binary path: branch on whether the frame was sent, so an
+            // undelivered result is recorded as a failure (never a
+            // false-positive `Completed`) and a sent one leaves an explicit
+            // completion breadcrumb, symmetric with "binary upload ok".
+            let result = WorkerInbound::CompleteJson {
+                job_id: job_id.to_string(),
+                result: json,
+                prompt: Some(full_prompt.to_string()),
+            };
+            let told = ctx.held.tell(job_id, result, ctx.studio_return_wait).await;
+            let untold = untold_reason(told, ctx.studio_return_wait);
+            push_log_with_observers(
+                &ctx.logs,
+                Some(&ctx.observers),
+                if untold.is_none() { "info" } else { "error" },
+                "ws",
+                untold.as_deref().unwrap_or("json result sent"),
+                Some(job_id.to_string()),
+            );
+            match untold {
+                None => JobOutcome::Completed,
+                Some(reason) => JobOutcome::Failed { reason },
             }
         }
+    }
+}
+
+/// Upload a result to the live session's studio.  An upload that fails after its session dropped may
+/// have met a claim the drop released: it is tried again on the next session, where the studio has
+/// given the claim back.
+#[cfg_attr(coverage_nightly, coverage(off))]
+async fn upload_result(
+    ctx: &SessionContext,
+    job_id: &str,
+    output: JobOutput,
+) -> std::result::Result<(), String> {
+    let output = Arc::new(output);
+    let mut tried = None;
+    loop {
+        let deadline = tokio::time::Instant::now() + ctx.studio_return_wait;
+        let Some((session, studio)) = ctx.held.session_after(tried, deadline).await else {
+            return Err(studio_stayed_away(ctx.studio_return_wait));
+        };
+        let uploaded = tokio::task::spawn_blocking({
+            let job_id = job_id.to_string();
+            let output = output.clone();
+            move || -> Result<()> {
+                ApiClient::new(studio.api_base_url)?.complete_with_retry(
+                    &studio.worker_id,
+                    &studio.auth_token,
+                    &job_id,
+                    &output,
+                    UPLOAD_RETRIES,
+                    UPLOAD_RETRY_PAUSE,
+                )
+            }
+        })
+        .await;
+        let error = match uploaded {
+            Ok(Ok(())) => {
+                ctx.held.done(job_id);
+                return Ok(());
+            }
+            Ok(Err(e)) => e.to_string(),
+            Err(e) => format!("upload task panic: {e}"),
+        };
+        if ctx.held.is_live(session) {
+            return Err(error);
+        }
+        push_log_with_observers(
+            &ctx.logs,
+            Some(&ctx.observers),
+            "warn",
+            "ws",
+            &format!("upload failed as the connection dropped; trying again when the studio is back: {error}"),
+            Some(job_id.to_string()),
+        );
+        tried = Some(session);
+    }
+}
+
+/// Tell the studio that `job_id` failed, without waiting for one that is away: the frame goes on the
+/// next session.
+#[cfg_attr(coverage_nightly, coverage(off))]
+async fn tell_failure(ctx: &SessionContext, job_id: &str, error: String, retryable: bool) {
+    let failure = WorkerInbound::Fail {
+        job_id: job_id.to_string(),
+        error,
+        retryable,
+    };
+    let told = ctx.held.tell(job_id, failure, Duration::ZERO).await;
+    if let Some((level, message)) = untold_failure_breadcrumb(told, job_id) {
+        push_log_with_observers(
+            &ctx.logs,
+            Some(&ctx.observers),
+            level,
+            "ws",
+            &message,
+            Some(job_id.to_string()),
+        );
     }
 }
 
@@ -1699,52 +1734,56 @@ fn offer_response_breadcrumb(
     }
 }
 
-/// Decide whether a just-attempted `Fail`-frame send warrants a
-/// session-level breadcrumb.
+/// Why a finished job counts as failed here though its engine succeeded: its result did not reach the
+/// studio.  `None` when it did.
+fn untold_reason(told: Told, waited: Duration) -> Option<String> {
+    match told {
+        Told::Sent => None,
+        Told::Waiting => Some(format!(
+            "{}; the result goes to it when it does",
+            studio_stayed_away(waited)
+        )),
+        Told::LetGo => Some("the studio no longer counts this job as this worker's".into()),
+    }
+}
+
+fn studio_stayed_away(waited: Duration) -> String {
+    format!("the studio did not come back within {waited:?}")
+}
+
+/// Session-level breadcrumb for a failure the studio has not been told of, or `None` when it has.
 ///
-/// Returns `None` on success: the caller already logged the underlying
-/// job failure (the upload error, dispatch error, or panic), so a `Fail`
-/// frame that lands needs no second per-job line.  Returns
-/// `Some(("error", …))` when the send itself failed — a dropped `Fail`
-/// leaves the studio believing the job is still in flight (reserved on
-/// the session's `currentJob` slot) until it times out, with no local
-/// record that the notification never landed.  The transport layer logs
-/// the drop locally on `studio_worker::ws::client`, but only a
-/// session-level breadcrumb reaches the UI's Logs page and the
-/// studio-shipped log view with the offending `job_id` attached.  Pure
-/// so the wording + level are unit-tested without a live WS sink.
-fn fail_send_breadcrumb(job_id: &str, result: &WsResult<()>) -> Option<(&'static str, String)> {
-    match result {
-        Ok(()) => None,
-        Err(e) => Some((
-            "error",
-            format!("failed to notify studio of job {job_id} failure: {e}"),
+/// The caller already logged the failure itself.  An untold one leaves the studio believing the job
+/// is in flight, so it must show in the UI's Logs page and the studio-shipped log view.
+fn untold_failure_breadcrumb(told: Told, job_id: &str) -> Option<(&'static str, String)> {
+    match told {
+        Told::Sent => None,
+        Told::Waiting => Some((
+            "warn",
+            format!("the studio is away: the failure of job {job_id} goes to it when it is back"),
+        )),
+        Told::LetGo => Some((
+            "warn",
+            format!("the failure of job {job_id} stays here: the studio no longer counts it as this worker's"),
         )),
     }
 }
 
-/// Push a session-level breadcrumb when a `Fail`-frame send dropped.
-///
-/// Trivial glue over [`fail_send_breadcrumb`]: the three job-failure
-/// arms (upload error, dispatch error, dispatch panic) all notify the
-/// studio with a `Fail` frame and then call this, so a dropped
-/// notification is recorded with the `job_id` attached instead of being
-/// swallowed by `let _ = sender.send(...)`.
-fn record_fail_send(
-    result: &WsResult<()>,
-    job_id: &str,
-    logs: &Arc<Mutex<Vec<LogEntry>>>,
-    observers: &WorkerObservers,
-) {
-    if let Some((level, message)) = fail_send_breadcrumb(job_id, result) {
-        push_log_with_observers(
-            logs,
-            Some(observers),
-            level,
-            "ws",
-            &message,
-            Some(job_id.to_string()),
-        );
+/// Breadcrumb for what a welcome made of the job that outlived the last session: level, message and
+/// job id; `None` when there was none.
+fn reunion_breadcrumb(reunion: Reunion) -> Option<(&'static str, String, String)> {
+    match reunion {
+        Reunion::NoJob => None,
+        Reunion::GivenBack(job_id) => Some((
+            "info",
+            format!("the studio gave job {job_id} back to this worker"),
+            job_id,
+        )),
+        Reunion::LetGo(job_id) => Some((
+            "warn",
+            format!("the studio no longer counts job {job_id} as this worker's: its result may be refused"),
+            job_id,
+        )),
     }
 }
 
@@ -1918,33 +1957,44 @@ mod tests {
     }
 
     #[test]
-    fn fail_send_breadcrumb_is_silent_on_success() {
-        // The underlying job failure (upload / dispatch / panic) is
-        // already logged by the caller, so a Fail-frame that lands must
-        // not add a second per-job line.
-        assert!(fail_send_breadcrumb("j-1", &Ok(())).is_none());
+    fn an_untold_failure_is_surfaced_with_its_job_and_what_becomes_of_it() {
+        // The caller logged the failure itself, so one that reached the studio adds no second line.
+        assert_eq!(untold_failure_breadcrumb(Told::Sent, "j-1"), None);
+
+        let (level, waiting) = untold_failure_breadcrumb(Told::Waiting, "j-7").unwrap();
+        assert_eq!(level, "warn");
+        assert!(waiting.contains("j-7"), "must name the job: {waiting}");
+        assert!(waiting.contains("when it is back"), "{waiting}");
+
+        let (level, let_go) = untold_failure_breadcrumb(Told::LetGo, "j-3").unwrap();
+        assert_eq!(level, "warn");
+        assert!(let_go.contains("j-3"), "must name the job: {let_go}");
+        assert!(let_go.contains("no longer counts"), "{let_go}");
     }
 
     #[test]
-    fn fail_send_breadcrumb_reports_send_failure() {
-        let (level, msg) = fail_send_breadcrumb("j-7", &Err(WsClientError::ConnectionClosed))
-            .expect("a dropped Fail send must surface a breadcrumb");
-        assert_eq!(level, "error");
-        assert!(msg.contains("j-7"), "must name the job: {msg}");
-        assert!(
-            msg.contains("connection closed"),
-            "must carry the cause: {msg}"
+    fn a_result_that_did_not_reach_the_studio_says_why() {
+        let wait = Duration::from_secs(120);
+        assert_eq!(untold_reason(Told::Sent, wait), None);
+        assert_eq!(
+            untold_reason(Told::Waiting, wait).unwrap(),
+            "the studio did not come back within 120s; the result goes to it when it does"
         );
+        assert!(untold_reason(Told::LetGo, wait)
+            .unwrap()
+            .contains("no longer counts"));
     }
 
     #[test]
-    fn fail_send_breadcrumb_carries_transport_cause() {
-        let (level, msg) =
-            fail_send_breadcrumb("j-3", &Err(WsClientError::Transport("sink gone".into())))
-                .expect("a dropped Fail send must surface a breadcrumb");
-        assert_eq!(level, "error");
-        assert!(msg.contains("j-3"), "must name the job: {msg}");
-        assert!(msg.contains("sink gone"), "must carry the cause: {msg}");
+    fn a_reunion_is_logged_with_its_job() {
+        assert_eq!(reunion_breadcrumb(Reunion::NoJob), None);
+        let (level, message, job_id) =
+            reunion_breadcrumb(Reunion::GivenBack("j-1".into())).unwrap();
+        assert_eq!((level, job_id.as_str()), ("info", "j-1"));
+        assert!(message.contains("gave job j-1 back"), "{message}");
+        let (level, message, job_id) = reunion_breadcrumb(Reunion::LetGo("j-2".into())).unwrap();
+        assert_eq!((level, job_id.as_str()), ("warn", "j-2"));
+        assert!(message.contains("may be refused"), "{message}");
     }
 
     #[test]
@@ -1956,6 +2006,7 @@ mod tests {
             log_flush: Duration::from_secs(1),
             shutdown_tick: Duration::from_secs(1),
             read_idle_timeout: Duration::from_secs(1),
+            ..SessionSchedule::default()
         };
         assert_eq!(backoff_for(1, schedule), Duration::from_millis(100));
         assert_eq!(backoff_for(2, schedule), Duration::from_millis(200));

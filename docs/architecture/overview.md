@@ -362,7 +362,7 @@ Defined in [`src/ws/types.rs`](../../src/ws/types.rs) as two enums:
 
 | Direction | Frame | Carries |
 |---|---|---|
-| → server | `Hello` | `authToken` + capabilities (sent immediately after upgrade) |
+| → server | `Hello` | `authToken` + capabilities, + `currentJobId` when a job outlived the last session (sent immediately after upgrade) |
 | → server | `Heartbeat` | capabilities + current_job_id (every 5s) |
 | → server | `Accept` | `jobId` (responding to an Offer) |
 | → server | `Reject` | `jobId` + `reason` (engine can't serve this model/kind) |
@@ -370,7 +370,7 @@ Defined in [`src/ws/types.rs`](../../src/ws/types.rs) as two enums:
 | → server | `Fail` | `jobId` + `error` + `retryable` |
 | → server | `LogBatch` | drained log entries (every 1s) |
 | → server | `ReadyForMore` | hint that backpressure has cleared |
-| server → | `Welcome` | `workerId` + server time (post-Hello ack) |
+| server → | `Welcome` | `workerId` + server time + `currentJobId`, the job the studio counts as ours (post-Hello ack) |
 | server → | `Offer` | `JobOfferClaim` (worker chooses Accept or Reject) |
 | server → | `HeartbeatAck` | (per heartbeat) |
 | server → | `CompleteAck` | `jobId` (post-CompleteJson) |
@@ -874,6 +874,7 @@ it to one daemon per config directory.
 | WS close code `4001 AuthFailed` | session loop | Stop reconnecting; user must `register --reset` |
 | WS close code `4003 DuplicateWorker` | session loop | Stop reconnecting (another instance is connected with the same id) |
 | WS close code `4004 WorkerDeleted` | session loop | Stop; the studio operator deleted us |
+| WS drop while a job runs | session loop + `HeldJob` | Reconnect; `Hello` names the job, its stage and outcome go on the new session ([flows](flows.md#a-job-outlives-its-session)) |
 | WS protocol violation | session loop | Server sends `Error { code: ProtocolViolation }` then closes |
 | Engine `dispatch` returns `UnsupportedKind` | runtime job-runner | `Fail { retryable: false }` — server moves the job to terminal failed |
 | Engine `dispatch` returns generic `Err` | runtime job-runner | `Fail { retryable: true }` — server requeues |
