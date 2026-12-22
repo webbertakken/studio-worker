@@ -103,6 +103,9 @@ CI.
   [`@docs/engines/sdcpp.md`](docs/engines/sdcpp.md) for the platform
   matrix, the GPU-runtime requirement, and the `sdcpp-prebuilt`
   workflow.
+- `src/engine/torch/chain.rs` — what a torch job runs: one runner, or a chain
+  of them (shape, refine, texture), each a stage in its own environment.  See
+  [`docs/engines/torch.md`](docs/engines/torch.md).
 - `src/http.rs` — `ApiClient` wrapping the surviving HTTP routes
   (`register` + multipart `complete`).
 - `src/local_api.rs` — the daemon's loopback HTTP API (bearer token):
@@ -135,6 +138,9 @@ CI.
 - `src/job_run.rs`, `src/job_log.rs`, `src/thumbnail.rs`, `src/job_gate.rs` —
   one job's bookkeeping (running list, `job` span, rings), per-job logs and
   the worker log ring, image thumbnails, the one-transient-job gate.
+- `src/job_progress.rs` — the stage a running job is in: an engine reports it,
+  the studio session sends it on.  See
+  [`docs/architecture/flows.md`](docs/architecture/flows.md).
 - `src/gpu_slot.rs` — the machine's gpu slot: a ticket in Spinner's `gpu` pool for every job,
   taken at once for a studio offer or waited on for a local request.  See
   [`docs/runtime/gpu-slot.md`](docs/runtime/gpu-slot.md).
