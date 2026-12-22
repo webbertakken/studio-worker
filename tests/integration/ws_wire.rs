@@ -69,9 +69,11 @@ fn inbound_hello_round_trips() {
     let frame = WorkerInbound::Hello(HelloFrame {
         auth_token: "t0k3n".into(),
         capabilities: capabilities(),
+        current_job_id: None,
     });
     let json = serde_json::to_value(&frame).unwrap();
     assert_eq!(json["type"], "hello");
+    assert!(json.get("currentJobId").is_none(), "none to name: {json}");
     assert_eq!(json["authToken"], "t0k3n");
     assert_eq!(json["capabilities"]["machineName"], "rig-01");
     let back: WorkerInbound = serde_json::from_value(json).unwrap();
@@ -82,6 +84,17 @@ fn inbound_hello_round_trips() {
         }
         other => panic!("expected Hello, got {other:?}"),
     }
+}
+
+#[test]
+fn inbound_hello_names_the_job_that_outlived_the_last_session() {
+    let frame = WorkerInbound::Hello(HelloFrame {
+        auth_token: "t0k3n".into(),
+        capabilities: capabilities(),
+        current_job_id: Some("mesh-1".into()),
+    });
+    let json = serde_json::to_value(&frame).unwrap();
+    assert_eq!(json["currentJobId"], "mesh-1");
 }
 
 #[test]
@@ -364,12 +377,14 @@ fn outbound_welcome_round_trips() {
             ref server_time,
             ref contribution,
             ref canonical_url,
+            ref current_job_id,
             ref accepts,
         } => {
             assert_eq!(worker_id, "w-1");
             assert_eq!(server_time, "2026-05-25T12:00:00Z");
             assert_eq!(*contribution, None, "an older studio sends none");
             assert_eq!(*canonical_url, None, "an older studio announces nothing");
+            assert_eq!(*current_job_id, None, "an older studio gives no job back");
             assert!(
                 accepts.is_empty(),
                 "an older studio takes no optional frame"
@@ -397,6 +412,21 @@ fn outbound_welcome_reads_the_announced_studio() {
         ref other => panic!("expected Welcome, got {other:?}"),
     }
     assert_eq!(serde_json::to_value(&parsed).unwrap(), json);
+}
+
+#[test]
+fn outbound_welcome_names_the_job_the_studio_gave_back() {
+    let welcome = |job: serde_json::Value| {
+        let json = json!({
+            "type": "welcome", "workerId": "w-1", "serverTime": "now", "currentJobId": job,
+        });
+        match serde_json::from_value(json).unwrap() {
+            WorkerOutbound::Welcome { current_job_id, .. } => current_job_id,
+            other => panic!("expected Welcome, got {other:?}"),
+        }
+    };
+    assert_eq!(welcome(json!("mesh-1")).as_deref(), Some("mesh-1"));
+    assert_eq!(welcome(json!(null)), None);
 }
 
 #[test]

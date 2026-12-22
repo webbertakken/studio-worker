@@ -100,7 +100,8 @@ spawn_ws_session loop:
                                                 an older socket for the
                                                 same workerId is closed
                                                 4003 duplicate_worker
-  send Hello { authToken, capabilities }      → DO sha256-compares vs
+  send Hello { authToken, capabilities,       → DO sha256-compares vs
+               currentJobId? }
                                                 studioWorkers.authTokenHash
                                                 (constant-time)
   wait for Welcome   ◄─ gate: heartbeat/log pumps DON'T start until
@@ -210,8 +211,29 @@ enters, so the studio can show where a long job is.
 - The frame is optional: the worker sends it only when the studio's `welcome` lists `"progress"`
   in `accepts` (the optional worker frames it takes). An older studio ends a session on a frame it
   does not know, so it is sent none.
-- A frame that cannot be sent is logged (`progress frame send failed`) and dropped; the job goes on.
+- A frame that cannot be sent is logged (`progress frame send failed`); the job goes on, and the next
+  session is told the stage the job is in then (below).
 - Local jobs have no listener: their stages show in the job log (`op="stage"`).
+
+### A job outlives its session
+
+A socket can drop while a job runs, and the session loop reconnects under it. The job is kept apart
+from any session, in `HeldJob` ([`src/ws/held_job.rs`](../../src/ws/held_job.rs)): its id, the stage
+it is in, and its outcome until the studio acknowledges it.
+
+- `Hello` names the held job in `currentJobId`: the one that runs, or whose outcome has no ack yet.
+- `Welcome` answers with `currentJobId`, the job the studio counts as this worker's:
+  - **it names the held job**: the claim is ours again. The worker sends the job's stage, then its
+    outcome if it has one, on the new session. Later frames follow on whichever session is live;
+  - **it does not** (an older studio, or another worker has the job): the worker lets go of it and
+    sends no frame about it, because a studio closes the socket on a frame for a job it does not
+    count. The run goes on, and its upload is still tried: the HTTP route judges by itself.
+- A `Fail` or `CompleteJson` is kept until `FailAck` or `CompleteAck`: a frame written to a socket
+  that was already dead is sent again after the reconnect. The studio takes a repeat once.
+- A finished job waits for the studio at most `studio_return_wait` (2 minutes) before it counts as
+  failed here. A JSON result or failure is still sent when the studio comes back; an upload is not.
+- An upload that fails after its session dropped is tried again on the next session. An upload that
+  fails on a live session is a failure, as ever.
 
 ## 4. Model provisioning
 
