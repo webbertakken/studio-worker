@@ -347,6 +347,8 @@ environment (numpy 2, transformers 4.57, diffusers 0.37) cannot hold, hence two 
   measured. Beside the default: 32 768 latents ran out of device memory at 12.9 GiB held; a surface
   grid of 1536 ran out under 11 GiB; the shape at 1024 and 1536 peaked at 3.1 and 5.9 GiB (178 and
   190 s); the texture grid at 1024 peaked at 3.6 GiB (156 s). With refine off a job is 215 s.
+- Through the engine (`real_torch_mesh`) the chain took 539 s the first time: 118 s of it built the
+  `ultrashape` environment from a warm `uv` cache (cubvh compiles); its weights are 7.4 GB.
 - The chain against `trellis2` alone (189 s) on the same picture and seed: the refined model keeps
   plates and scales the remeshed one smooths away, at 40 000 and at 400 000 triangles.
 - The largest GLB the chain made, 400 000 triangles with 4096 px textures, is 14.9 MB (its texture
