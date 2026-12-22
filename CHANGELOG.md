@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.54](https://github.com/webbertakken/studio-worker/compare/studio-worker-v0.4.53...studio-worker-v0.4.54) (2026-12-22)
+
+
+### Features
+
+* refine TRELLIS.2 meshes with UltraShape ([#347](https://github.com/webbertakken/studio-worker/issues/347)) ([fcd4ac3](https://github.com/webbertakken/studio-worker/commit/fcd4ac34c8584da6d1ba815c69e3525b54e1d15c))
+
 ## [0.4.53](https://github.com/webbertakken/studio-worker/compare/studio-worker-v0.4.52...studio-worker-v0.4.53) (2026-12-19)
 
 
