@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.56](https://github.com/webbertakken/studio-worker/compare/studio-worker-v0.4.55...studio-worker-v0.4.56) (2026-12-24)
+
+
+### Features
+
+* job inputs have their own address rules ([#354](https://github.com/webbertakken/studio-worker/issues/354)) ([bcd760e](https://github.com/webbertakken/studio-worker/commit/bcd760e046082c228bc06bcd78c866cce189fe41))
+
 ## [0.4.55](https://github.com/webbertakken/studio-worker/compare/studio-worker-v0.4.54...studio-worker-v0.4.55) (2026-12-22)
 
 
