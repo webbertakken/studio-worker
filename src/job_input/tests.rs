@@ -268,9 +268,13 @@ fn the_connection_goes_to_the_address_that_was_checked() {
     let port = checked.local_addr().unwrap().port();
     let connected = std::thread::spawn(move || {
         let (mut stream, _) = checked.accept().unwrap();
-        let mut hello = [0u8; 1024];
-        let read = stream.read(&mut hello).unwrap();
-        String::from_utf8_lossy(&hello[..read]).into_owned()
+        // The whole TLS record: the name may stand anywhere in it.
+        let mut header = [0u8; 5];
+        stream.read_exact(&mut header).unwrap();
+        let length = u16::from_be_bytes([header[3], header[4]]);
+        let mut hello = vec![0u8; length.into()];
+        stream.read_exact(&mut hello).unwrap();
+        String::from_utf8_lossy(&hello).into_owned()
     });
     // A second lookup would panic: the name is resolved once, for the check and the connection.
     let (rule, asked) = resolving(vec![vec!["127.0.0.1"]]);
