@@ -21,6 +21,7 @@
 //! only — LaMa at 512² is ~1 s on CPU.
 use super::onnx_provision;
 use crate::engine::{download, Engine, EngineCapabilities};
+use crate::job_input;
 use crate::types::*;
 use anyhow::{anyhow, bail, Context, Result};
 use image::{imageops::FilterType, DynamicImage, GrayImage, RgbImage};
@@ -172,21 +173,15 @@ impl OnnxImageEngine {
             std::process::id(),
             chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
         );
-        let init_path = work_dir.join(format!("{stem}-init"));
-        let mask_path = work_dir.join(format!("{stem}-mask"));
-        // Own the scratch downloads from the moment their paths exist so
-        // every exit path — a failed mask download, a decode/onnx error,
-        // even a panic mid-removal — removes them (warning on a stuck
-        // file) instead of leaking them into the temp dir over a long
-        // session.  The old `let _ = remove_file(…)` ran only on the
-        // success/`Err` fall-through and swallowed every failure.
+        // Every exit path (an unusable mask, a decode or onnx error, even
+        // a panic mid-removal) removes the scratch pictures.
         let mut scratch = download::TempFileGuard::new();
+        let init_path = job_input::write_picture(init_url, &work_dir, &format!("{stem}-init"))
+            .context("the init image cannot be used")?;
         scratch.push(init_path.clone());
+        let mask_path = job_input::write_picture(mask_url, &work_dir, &format!("{stem}-mask"))
+            .context("the mask cannot be used")?;
         scratch.push(mask_path.clone());
-        download::download_file(init_url, &init_path)
-            .with_context(|| format!("downloading init image {init_url}"))?;
-        download::download_file(mask_url, &mask_path)
-            .with_context(|| format!("downloading mask {mask_url}"))?;
 
         let started = Instant::now();
         let bytes = self.remove(&model_path, &init_path, &mask_path, params)?;
@@ -246,9 +241,7 @@ impl OnnxImageEngine {
         params: &ImageParams,
     ) -> Result<Vec<u8>> {
         let (w, h) = (params.width.max(1), params.height.max(1));
-        // Decode from memory (content sniffing): the scratch downloads
-        // are extensionless, so `image::open`'s extension-based guess
-        // would fail.
+        // Decode from memory: the bytes tell the format, whatever the file's name says.
         let init_bytes = std::fs::read(init_path)
             .with_context(|| format!("reading init image {}", init_path.display()))?;
         let mask_bytes = std::fs::read(mask_path)

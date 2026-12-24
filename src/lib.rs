@@ -36,6 +36,7 @@ pub mod gpu_slot;
 pub mod host;
 pub mod http;
 pub mod job_gate;
+pub mod job_input;
 pub mod job_log;
 pub mod job_progress;
 pub mod job_run;

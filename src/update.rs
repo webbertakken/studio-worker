@@ -408,8 +408,8 @@ impl UpdateRunner for RealRunner {
 /// release feed is data an attacker may try to tamper with; even a
 /// poisoned feed must not be able to point the updater at an arbitrary
 /// https server.  GitHub serves release assets from `github.com`
-/// (redirecting to `objects.githubusercontent.com`, which reqwest
-/// follows transparently — both are pinned for direct links too).
+/// (redirecting to its own storage hosts, over `https` only:
+/// `net::http_client`); the storage host is pinned for direct links too.
 const ALLOWED_INSTALLER_HOSTS: [&str; 2] = ["github.com", "objects.githubusercontent.com"];
 
 fn validate_installer_download_url(raw: &str) -> Result<()> {

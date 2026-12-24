@@ -10,7 +10,7 @@ use crate::types::*;
 use anyhow::{anyhow, bail, Context, Result};
 use candle_core::{DType, Device, IndexOp, Module, Tensor};
 use candle_transformers::models::stable_diffusion;
-use hf_hub::{split_id, HFClientSync, HFResult};
+use hf_hub::{split_id, HFClient, HFClientSync, HFResult};
 use parking_lot::Mutex;
 use std::collections::BTreeMap;
 use std::io::Cursor;
@@ -66,7 +66,7 @@ impl CandleImageEngine {
             "building SD pipeline (may download weights)"
         );
         let build_started = Instant::now();
-        let api = HFClientSync::new().context("creating hf-hub client")?;
+        let api = hub_client()?;
 
         let tokenizer_path = download_with_trace(&api, HF_TOKENIZER, "tokenizer.json")
             .context("downloading clip tokenizer")?;
@@ -156,6 +156,19 @@ impl CandleImageEngine {
         });
         Ok(pipeline)
     }
+}
+
+/// The Hugging Face client, holding its redirects to the rule every download follows.
+fn hub_client() -> Result<HFClientSync> {
+    let http = reqwest::Client::builder()
+        .redirect(crate::net::redirect_policy())
+        .user_agent(concat!("studio-worker/", env!("CARGO_PKG_VERSION")))
+        .build()
+        .context("building the hf-hub http client")?;
+    HFClient::builder()
+        .client(http)
+        .build_sync()
+        .context("creating hf-hub client")
 }
 
 fn download_with_trace(api: &HFClientSync, repo: &str, file: &str) -> HFResult<PathBuf> {
@@ -390,7 +403,7 @@ impl Engine for CandleImageEngine {
 /// Where hf-hub will cache downloaded model weights.  Reported for
 /// diagnostics only — the engine doesn't manage this directory itself.
 pub fn hf_cache_path() -> Option<PathBuf> {
-    let api = HFClientSync::new().ok()?;
+    let api = hub_client().ok()?;
     let (owner, name) = split_id(HF_REPO_V1_5);
     let path = api
         .model(owner, name)

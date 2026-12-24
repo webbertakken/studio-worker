@@ -36,7 +36,8 @@ Decisions and licences: `DECISIONS.md`, "Image to 3D"; UltraShape's: [`plans/res
   `{ "kind": "mesh", "imageUrl", "seed"?, "ext": "glb", "options"? }`.
 - `options` are a chain's [model options](#model-options); a pipeline that is one run takes none and
   refuses any for good, naming it.
-- `imageUrl` is the studio's job-input URL, or a `data:image/…;base64,` URL from the local API.
+- `imageUrl` is an address under the [job input rule](../runtime/job-inputs.md), or a
+  `data:image/…;base64,` URL from the local API.
 - The result is `TaskResult::Mesh { bytes, ext: "glb" }`, uploaded through the multipart
   `/complete` route as `model/gltf-binary`.
 - A GLB is web-sized: at most `WEB_GLB_TRIANGLES` (40 000) triangles and textures of
@@ -269,8 +270,8 @@ environment (numpy 2, transformers 4.57, diffusers 0.37) cannot hold, hence two 
 ## A job
 
 1. **Platform**: no `mesh` support here fails with `UnsupportedTask` (never retried).
-2. **Picture**: fetched (`vision::fetch`: the studio URL or a `data:` URL, 25 MiB at most),
-   decoded to check it is a picture, written to the job's temporary directory as PNG.
+2. **Picture**: inline, 25 MiB at most ([job inputs](../runtime/job-inputs.md)), decoded to check
+   it is a picture, written to the job's temporary directory.
 3. **Admission** happened before the job started, as for every transient job
    ([model lifecycle](../runtime/model-lifecycle.md#concurrency)): the offer's `vramGbEstimate`
    (or the catalogue's) next to the loaded models; a studio offer that does not fit is rejected

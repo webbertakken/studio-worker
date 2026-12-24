@@ -153,6 +153,8 @@ src/
 │                     TaskResult, JobClaim, LogEntry, AutoRegisterRequest, RegisterStatus.
 ├── sys.rs            hostname/username/VRAM probe.
 ├── net.rs            Transport-level guards for every download; the worker token on its own studio's.
+├── job_input.rs      A studio job's pictures and audio: their address rule, fetched and put inline
+│                     before any engine runs (docs/runtime/job-inputs.md).
 ├── secrets.rs        Entropy for locally-minted credentials (local API token).
 ├── catalog.rs        Local model catalogue (models.json); studio models mirror into it.
 ├── local.rs          Local jobs without the studio: transient dispatch + chat on a lane.

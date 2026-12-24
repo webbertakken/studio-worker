@@ -1528,6 +1528,9 @@ pub fn is_permanent_failure(e: &anyhow::Error) -> bool {
             || cause
                 .downcast_ref::<crate::vision::ImageRefusal>()
                 .is_some()
+            || cause
+                .downcast_ref::<crate::job_input::JobInputError>()
+                .is_some_and(crate::job_input::JobInputError::is_permanent)
             || cause.downcast_ref::<crate::sound::Refusal>().is_some()
             || cause.downcast_ref::<crate::music::Refusal>().is_some()
             || cause

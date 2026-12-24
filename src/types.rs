@@ -107,21 +107,21 @@ pub struct ImageParams {
     /// `--negative-prompt`.  Wire-format key: `negativePrompt`.
     #[serde(default)]
     pub negative_prompt: Option<String>,
-    /// HTTPS URL to a base image for image-to-image generation.
-    /// When set, the worker downloads the bytes to a local tempfile
-    /// and invokes `sd-cli --init-img <path>`.  Required for any
+    /// Address of a base image for image-to-image generation
+    /// (`docs/runtime/job-inputs.md`).  When set, the worker writes the
+    /// picture to a local tempfile and invokes `sd-cli --init-img <path>`.  Required for any
     /// task profile that declares the `initImage` capability.
     #[serde(default)]
     pub init_image_url: Option<String>,
-    /// HTTPS URL to a black/white inpaint mask (white = the region the
+    /// Address of a black/white inpaint mask (white = the region the
     /// model may repaint). When set alongside `init_image_url`, the
-    /// worker downloads it and invokes `sd-cli --mask <path>` so only
+    /// worker writes it out and invokes `sd-cli --mask <path>` so only
     /// the masked region changes. Wire-format key: `maskUrl`.
     #[serde(default)]
     pub mask_url: Option<String>,
-    /// HTTPS URL to a reference image for instruction-edit models
+    /// Address of a reference image for instruction-edit models
     /// (e.g. Qwen-Image-Edit / Flux Kontext).  When set, the worker
-    /// downloads it and invokes `sd-cli -r <path>` (reference mode)
+    /// writes it out and invokes `sd-cli -r <path>` (reference mode)
     /// instead of the `--init-img`/`--strength`/`--mask` img2img path:
     /// the model regenerates the whole image from the reference per the
     /// instruction prompt; per-region clipping happens in the studio
@@ -218,7 +218,7 @@ fn default_temperature() -> f32 {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AudioSttParams {
-    /// HTTPS URL to fetch the audio bytes from (e.g. R2 signed URL).
+    /// Address of the audio (`docs/runtime/job-inputs.md`).
     pub input_url: String,
     #[serde(default)]
     pub language: Option<String>,
@@ -265,7 +265,7 @@ pub struct VideoParams {
     pub prompt: String,
     #[serde(default)]
     pub negative_prompt: Option<String>,
-    /// HTTPS URL to a base frame for image-to-video models.
+    /// Address of a base frame for image-to-video models.
     #[serde(default)]
     pub init_image_url: Option<String>,
     #[serde(default = "default_video_seconds")]

@@ -22,9 +22,9 @@ refuses a task with a schema rather than answer in free text.
 A model reads images when its source carries a vision projector (llama.cpp's `mmproj`); `GET
 /models` shows it as `images: true`, and the studio declares it as the `images` capability.
 
-- **Inputs:** a task's `images` are absolute URLs (the studio's job inputs, fetched with no
-  credentials over `https`, or `http` on loopback) or inline `data:image/...;base64,` URLs. PNG,
-  JPEG and WebP decode to RGB; at most 16 pictures (`MAX_IMAGES`), 25 MiB each, 60 s per fetch.
+- **Inputs:** a task's `images` reach the engine inline, as `data:image/...;base64,` URLs; the
+  daemon has fetched the ones a studio job names by address ([job inputs](../runtime/job-inputs.md)).
+  PNG, JPEG and WebP decode to RGB; at most 16 pictures (`MAX_IMAGES`), 25 MiB each.
 - **Order:** one media marker per picture opens the last user message, so the model reads them
   in order with that message's text.
 - **Refusals:** a model without a projector refuses a task with images (`reads no images`), and so

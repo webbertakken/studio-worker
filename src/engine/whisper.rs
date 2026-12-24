@@ -2,7 +2,7 @@
 //!
 //! Compiled in with `--features whisper`.  Looks for `*.bin` GGML
 //! whisper models under `<models_root>/stt/` and exposes their stems as
-//! model ids.  For an STT task it fetches the audio at `input_url`,
+//! model ids.  For an STT task it reads the inline audio in `input_url`,
 //! decodes it as WAV (16-bit PCM mono, 16 kHz), and returns a
 //! Whisper-shape transcript.
 use crate::engine::{Engine, EngineCapabilities};
@@ -11,10 +11,9 @@ use anyhow::{anyhow, bail, Context, Result};
 use parking_lot::Mutex;
 use std::collections::BTreeMap;
 use std::ffi::c_int;
-use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 use tracing::{debug, info, warn};
 use whisper_rs::{
     FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters, WhisperState,
@@ -127,26 +126,11 @@ impl WhisperEngine {
     }
 }
 
-/// Fetch the audio at `url` and decode it into a vector of mono f32
+/// Decode the inline audio at `url` (`data:audio/...;base64,`) into a vector of mono f32
 /// samples at 16 kHz (Whisper's expected input).  Supports WAV in 16-bit
 /// PCM or 32-bit float, mono or stereo (downmixed by averaging).
-pub fn fetch_and_decode_audio(url: &str) -> Result<Vec<f32>> {
-    let bytes = if let Some(rest) = url.strip_prefix("file://") {
-        let mut f =
-            std::fs::File::open(rest).with_context(|| format!("opening local audio {rest}"))?;
-        let mut buf = Vec::new();
-        f.read_to_end(&mut buf)?;
-        buf
-    } else {
-        let client = crate::net::http_client()
-            .timeout(Duration::from_secs(120))
-            .user_agent(concat!("studio-worker/", env!("CARGO_PKG_VERSION")))
-            .build()?;
-        let response = crate::net::with_studio_token(client.get(url), url)
-            .send()?
-            .error_for_status()?;
-        response.bytes()?.to_vec()
-    };
+pub fn decode_inline_audio(url: &str) -> Result<Vec<f32>> {
+    let bytes = crate::job_input::audio(url)?;
     decode_wav_to_mono_16khz(&bytes)
 }
 
@@ -262,36 +246,33 @@ impl Engine for WhisperEngine {
             anyhow!("model `{model}` not found in {}", self.stt_dir().display())
         })?;
         let ctx = self.load_or_get(model, &path)?;
-        let fetch_started = Instant::now();
-        let audio = fetch_and_decode_audio(&stt.input_url)
-            .with_context(|| format!("decoding audio from {}", stt.input_url))
+        let audio_started = Instant::now();
+        let audio = decode_inline_audio(&stt.input_url)
+            .context("the input audio cannot be decoded")
             .inspect_err(|e| {
                 warn!(
                     target: TRACE_TARGET,
-                    op = "fetch_audio",
-                    url = %stt.input_url,
-                    elapsed_ms = fetch_started.elapsed().as_millis() as u64,
+                    op = "decode_audio",
+                    elapsed_ms = audio_started.elapsed().as_millis() as u64,
                     error = %e,
-                    "audio fetch/decode failed"
+                    "audio decode failed"
                 );
             })?;
-        let fetch_ms = fetch_started.elapsed().as_millis() as u64;
+        let audio_ms = audio_started.elapsed().as_millis() as u64;
         if audio.is_empty() {
             warn!(
                 target: TRACE_TARGET,
-                op = "fetch_audio",
-                url = %stt.input_url,
+                op = "decode_audio",
                 "decoded audio is empty"
             );
             bail!("decoded audio is empty");
         }
         debug!(
             target: TRACE_TARGET,
-            op = "fetch_audio",
-            url = %stt.input_url,
+            op = "decode_audio",
             samples = audio.len(),
             duration_s = audio.len() as f32 / 16_000.0,
-            elapsed_ms = fetch_ms,
+            elapsed_ms = audio_ms,
             "audio ready"
         );
 
@@ -430,7 +411,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let engine = WhisperEngine::new(tmp.path().to_path_buf());
         let task = Task::AudioStt(AudioSttParams {
-            input_url: "file:///dev/null".into(),
+            input_url: "data:audio/wav;base64,UklGRg==".into(),
             language: None,
             ..Default::default()
         });
@@ -523,22 +504,24 @@ mod tests {
     }
 
     #[test]
-    fn fetch_and_decode_audio_supports_file_scheme() {
-        let tmp = tempfile::tempdir().unwrap();
-        let path = tmp.path().join("clip.wav");
+    fn inline_audio_is_decoded_and_an_address_is_never_opened() {
+        use base64::Engine as _;
         let spec = hound::WavSpec {
             channels: 1,
             sample_rate: 16_000,
             bits_per_sample: 16,
             sample_format: hound::SampleFormat::Int,
         };
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("clip.wav");
         let mut writer = hound::WavWriter::create(&path, spec).unwrap();
         for _ in 0..1600 {
             writer.write_sample(0_i16).unwrap();
         }
         writer.finalize().unwrap();
-        let url = format!("file://{}", path.to_string_lossy());
-        let samples = fetch_and_decode_audio(&url).unwrap();
+        let clip = base64::engine::general_purpose::STANDARD.encode(std::fs::read(&path).unwrap());
+        let samples = decode_inline_audio(&format!("data:audio/wav;base64,{clip}")).unwrap();
         assert_eq!(samples.len(), 1600);
+        assert!(decode_inline_audio(&format!("file://{}", path.display())).is_err());
     }
 }

@@ -143,7 +143,7 @@ mod tests {
         };
         assert_eq!(params.seed, Some(42));
         assert_eq!(params.ext, "glb");
-        let decoded = crate::engine::download::decode_image_data_url(&params.image_url).unwrap();
+        let decoded = crate::job_input::picture(&params.image_url).unwrap();
         assert_eq!(decoded, picture);
         assert!(params.image_url.starts_with("data:image/png;base64,"));
     }

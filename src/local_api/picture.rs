@@ -128,8 +128,7 @@ fn from_json(body: &[u8], options: &mut BTreeMap<String, String>) -> Result<Vec<
 /// An inline picture: a `data:image/...;base64,` URL or bare base64.
 fn decode_inline(text: &str) -> Result<Vec<u8>, Refusal> {
     if text.starts_with("data:") {
-        return crate::engine::download::decode_image_data_url(text)
-            .map_err(|e| Refusal::bad(format!("image: {e:#}")));
+        return crate::job_input::picture(text).map_err(|e| Refusal::bad(format!("image: {e:#}")));
     }
     base64::engine::general_purpose::STANDARD
         .decode(text.trim())
