@@ -43,7 +43,6 @@ mod sa3_provision;
 mod sd_provision;
 mod telemetry;
 mod torch_provision;
-mod vision_fetch;
 mod ws_client_contract;
 mod ws_reconnect;
 mod ws_relocation;

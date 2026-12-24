@@ -3,12 +3,10 @@
 //! A model reads images when its model source carries a vision projector: a file with the
 //! `text-encoder-vision` role (llama.cpp's `mmproj`).  Every other model refuses a chat task
 //! that carries images, so a picture is never silently dropped and answered about unseen.
-//! The pictures arrive as absolute URLs (the studio's job inputs) or inline `data:` URLs;
-//! each is fetched, bounded and decoded to RGB here, before any engine sees it.
+//! The pictures arrive inline (`crate::job_input` brought them in); each is decoded to RGB here,
+//! before any engine sees it.
 
-use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
 use tracing::{info, warn};
@@ -22,11 +20,9 @@ const TRACE_TARGET: &str = "studio_worker::vision";
 /// styles' state 0); each costs several hundred context tokens.  Safe range 1..=64.
 pub const MAX_IMAGES: usize = 16;
 
-/// Largest picture fetched, in bytes.  Safe range 1 MiB..=256 MiB.
+/// Largest picture a model reads whole (a chat's, a mesh's, a drawing's), in bytes.  Safe range
+/// 1 MiB..=256 MiB.
 pub const MAX_IMAGE_BYTES: u64 = 25 * 1024 * 1024;
-
-/// How long one picture's fetch may take.
-const FETCH_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Why a chat task with images is refused before it runs.  Permanent: no retry or other worker
 /// can make the same model read them.
@@ -102,58 +98,24 @@ pub fn decode_rgb(bytes: &[u8]) -> Result<RgbImage> {
     })
 }
 
-/// The bytes of one picture: an inline `data:image/...;base64,` URL, or an `https` (loopback
-/// `http`) URL, with the worker token only when it is the worker's own studio's, at most
-/// [`MAX_IMAGE_BYTES`].
-pub fn fetch(url: &str) -> Result<Vec<u8>> {
-    if url.starts_with("data:") {
-        let bytes = crate::engine::download::decode_image_data_url(url)?;
-        if bytes.len() as u64 > MAX_IMAGE_BYTES {
-            bail!(
-                "the inline input image is {} bytes; at most {MAX_IMAGE_BYTES}",
-                bytes.len()
-            );
-        }
-        return Ok(bytes);
-    }
-    crate::net::validate_download_url(url, "input image")?;
-    let client = crate::net::http_client()
-        .timeout(FETCH_TIMEOUT)
-        .user_agent(concat!("studio-worker/", env!("CARGO_PKG_VERSION")))
-        .build()
-        .context("building the input image client")?;
-    let response = crate::net::with_studio_token(client.get(url), url)
-        .send()
-        .with_context(|| format!("fetching input image {url}"))?;
-    let status = response.status();
-    if !status.is_success() {
-        bail!("fetching input image {url}: HTTP {status}");
-    }
-    if let Some(len) = response.content_length() {
-        if len > MAX_IMAGE_BYTES {
-            bail!("input image {url} is {len} bytes; at most {MAX_IMAGE_BYTES}");
-        }
-    }
-    let mut bytes = Vec::new();
-    response
-        .take(MAX_IMAGE_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .with_context(|| format!("reading input image {url}"))?;
+/// The bytes of one inline picture (`data:image/...;base64,`), at most [`MAX_IMAGE_BYTES`].
+pub fn picture_bytes(url: &str) -> Result<Vec<u8>> {
+    let bytes = crate::job_input::picture(url)?;
     if bytes.len() as u64 > MAX_IMAGE_BYTES {
-        bail!("input image {url} is larger than {MAX_IMAGE_BYTES} bytes");
-    }
-    if bytes.is_empty() {
-        bail!("input image {url} is empty");
+        bail!(
+            "the inline input image is {} bytes; at most {MAX_IMAGE_BYTES}",
+            bytes.len()
+        );
     }
     Ok(bytes)
 }
 
-/// Fetch and decode every picture, in order; the first failure fails them all.
+/// Decode every inline picture, in order; the first failure fails them all.
 pub fn load_all(urls: &[String]) -> Result<Vec<RgbImage>> {
     let started = std::time::Instant::now();
     let mut images = Vec::with_capacity(urls.len());
     for (index, url) in urls.iter().enumerate() {
-        let image = fetch(url)
+        let image = picture_bytes(url)
             .and_then(|bytes| decode_rgb(&bytes))
             .with_context(|| format!("input image {} of {}", index + 1, urls.len()))
             .inspect_err(|e| {
@@ -363,13 +325,20 @@ mod tests {
     #[test]
     fn an_inline_picture_is_read_without_a_request() {
         let bytes = png(1, 1);
-        assert_eq!(fetch(&data_url(&bytes)).unwrap(), bytes);
+        assert_eq!(picture_bytes(&data_url(&bytes)).unwrap(), bytes);
     }
 
     #[test]
-    fn a_plaintext_remote_url_is_refused_before_any_request() {
-        let err = fetch("http://example.invalid/a.png").unwrap_err();
-        assert!(err.to_string().contains("must use https"), "{err}");
+    fn an_address_is_never_opened() {
+        let err = picture_bytes("https://example.invalid/a.png").unwrap_err();
+        assert!(err.to_string().contains("inline"), "{err}");
+    }
+
+    #[test]
+    fn an_inline_picture_past_the_bound_is_refused() {
+        let huge = data_url(&vec![0; MAX_IMAGE_BYTES as usize + 1]);
+        let err = picture_bytes(&huge).unwrap_err();
+        assert!(err.to_string().contains("at most"), "{err}");
     }
 
     #[test]

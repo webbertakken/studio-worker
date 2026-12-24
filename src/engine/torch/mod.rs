@@ -446,10 +446,10 @@ fn random_seed() -> u64 {
     u64::from(getrandom::u32().unwrap_or(42))
 }
 
-/// Fetch the job's picture (the studio's URL or a `data:` URL), check it is one, and write it into
-/// `dir`.  A picture that cannot be used fails the job for good.
+/// Check that the job's inline picture is one, and write it into `dir`.  A picture that cannot be used fails the job for good.
 fn write_picture(url: &str, dir: &Path) -> Result<std::path::PathBuf> {
-    let picture = crate::vision::fetch(url).map_err(|e| TorchError::BadInput(format!("{e:#}")))?;
+    let picture =
+        crate::vision::picture_bytes(url).map_err(|e| TorchError::BadInput(format!("{e:#}")))?;
     let extension = crate::engine::download::sniff_image_extension(&picture)
         .ok_or_else(|| TorchError::BadInput("not a PNG, JPEG or WebP picture".into()))?;
     image::load_from_memory(&picture)

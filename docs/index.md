@@ -33,6 +33,8 @@ top-level [`README.md`](../README.md).  For active plans, see
 - [Local API](local-api.md) — loopback HTTP API: generation, catalogue, lifecycle,
   daemon control.
 
+- [Job inputs](runtime/job-inputs.md) — which addresses a job's pictures and audio may come from,
+  and what the studio is told when one cannot be fetched.
 - [ModelSource](runtime/model-source.md) — studio-driven download
   spec attached to every Offer.  The contract that lets the worker
   serve any model the studio adds without a rebuild.

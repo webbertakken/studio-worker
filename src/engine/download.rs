@@ -390,59 +390,6 @@ pub fn sniff_image_extension(bytes: &[u8]) -> Option<&'static str> {
     }
 }
 
-/// Make a downloaded input image (init / mask / reference) safe to hand
-/// to `sd-cli` by naming it after its **actual** content format.
-///
-/// The worker first names the tempfile from the URL's extension, but
-/// studio asset URLs lie (`latest.webp` is frequently JPEG bytes).
-/// `sd-cli` selects its image decoder from the file extension, so a
-/// mismatched name makes every img2img / edit / inpaint job fail with
-/// `load image from '...' failed`.  Here we sniff the real format from
-/// the file's magic bytes and, when it disagrees with the current
-/// extension, rename the file to a sibling with the correct one,
-/// returning the path the engine should consume.  Unknown or
-/// already-correct content passes straight through.
-///
-/// The caller owns cleanup: when the returned path differs from the
-/// input it is the same bytes under a new name, so it (not the
-/// original) must be registered with the job's [`TempFileGuard`].
-pub fn ensure_correct_image_extension(path: &Path) -> Result<PathBuf> {
-    let mut header = [0u8; 16];
-    let read = {
-        use std::io::Read;
-        let mut file = std::fs::File::open(path)
-            .with_context(|| format!("opening input image {}", path.display()))?;
-        file.read(&mut header)
-            .with_context(|| format!("reading input image header {}", path.display()))?
-    };
-    let Some(actual_ext) = sniff_image_extension(&header[..read]) else {
-        return Ok(path.to_path_buf());
-    };
-    let current_ext = path
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(|e| e.to_ascii_lowercase());
-    // `jpeg` and `jpg` are the same decoder to sd-cli — don't churn the
-    // file when only the spelling differs.
-    let matches = current_ext.as_deref() == Some(actual_ext)
-        || (actual_ext == "jpg" && current_ext.as_deref() == Some("jpeg"));
-    if matches {
-        return Ok(path.to_path_buf());
-    }
-    let corrected = path.with_extension(actual_ext);
-    std::fs::rename(path, &corrected)
-        .with_context(|| format!("renaming {} -> {}", path.display(), corrected.display()))?;
-    info!(
-        target: TRACE_TARGET,
-        op = "sniff",
-        from = %path.display(),
-        to = %corrected.display(),
-        actual_ext,
-        "renamed input image to match its actual format for sd-cli"
-    );
-    Ok(corrected)
-}
-
 /// Best-effort removal of a temporary file — a partial `.part`
 /// download, an engine's per-job scratch image, or a downloaded init /
 /// mask.  A `NotFound` is the desired end state (something already
@@ -539,47 +486,7 @@ pub fn content_range_start(header: &str) -> Option<u64> {
 /// ([`verify_download_len`], [`model_cache_path`]) are unit-tested.
 #[cfg_attr(coverage_nightly, coverage(off))]
 pub fn download_file(url: &str, dest: &Path) -> Result<()> {
-    if url.starts_with("data:") {
-        return write_data_url(url, dest);
-    }
     download_file_verified(url, dest, None)
-}
-
-/// Write an inline input image (`data:image/<type>;base64,<bytes>`) to `dest`: how a local
-/// client hands the worker a base, reference or mask without serving it over HTTP.
-pub fn write_data_url(url: &str, dest: &Path) -> Result<()> {
-    let bytes = decode_image_data_url(url)?;
-    if let Some(parent) = dest.parent() {
-        std::fs::create_dir_all(parent)
-            .with_context(|| format!("creating {}", parent.display()))?;
-    }
-    std::fs::write(dest, &bytes).with_context(|| format!("writing {}", dest.display()))?;
-    info!(
-        target: TRACE_TARGET,
-        op = "download",
-        dest = %dest.display(),
-        bytes = bytes.len(),
-        "inline input image written"
-    );
-    Ok(())
-}
-
-/// The bytes of a `data:image/<type>;base64,<bytes>` URL; anything else is refused.
-pub fn decode_image_data_url(url: &str) -> Result<Vec<u8>> {
-    use base64::Engine as _;
-    let Some(rest) = url.strip_prefix("data:image/") else {
-        bail!("an inline input must be a data:image/... URL");
-    };
-    let Some((_, payload)) = rest.split_once(";base64,") else {
-        bail!("an inline input image must be base64: data:image/<type>;base64,<bytes>");
-    };
-    let bytes = base64::engine::general_purpose::STANDARD
-        .decode(payload)
-        .context("decoding the inline input image")?;
-    if bytes.is_empty() {
-        bail!("the inline input image is empty");
-    }
-    Ok(bytes)
 }
 
 /// [`download_file`] with an optional expected sha256 — the body is
@@ -825,37 +732,10 @@ mod tests {
     use super::*;
     use tempfile::tempdir;
 
-    #[test]
-    fn a_data_url_is_written_without_a_request() {
-        let dir = tempdir().unwrap();
-        let dest = dir.path().join("input.png");
-        // "PNG" in base64.
-        download_file("data:image/png;base64,UE5H", &dest).unwrap();
-        assert_eq!(std::fs::read(&dest).unwrap(), b"PNG");
-    }
-
-    #[test]
-    fn a_data_url_that_is_not_base64_image_bytes_is_refused() {
-        let dir = tempdir().unwrap();
-        let dest = dir.path().join("input.png");
-        for url in [
-            "data:text/plain;base64,UE5H",
-            "data:image/png,PNG",
-            "data:image/png;base64,***",
-            "data:image/png;base64,",
-        ] {
-            assert!(download_file(url, &dest).is_err(), "{url}");
-            assert!(!dest.exists(), "{url}");
-        }
-    }
-
     // -----------------------------------------------------------------
-    // sniff_image_extension / ensure_correct_image_extension — the guard
-    // that names a downloaded base after its real content so sd-cli's
-    // extension-keyed `media_io` decoder picks the right codec.  Studio
-    // asset URLs lie (`latest.webp` is often JPEG bytes); a mismatched
-    // name was failing every img2img / edit / inpaint job with
-    // `load image from '...' failed`.
+    // sniff_image_extension: names a job's picture after its real content
+    // so sd-cli's extension-keyed `media_io` decoder picks the right
+    // codec.  Studio asset URLs lie (`latest.webp` is often JPEG bytes).
     // -----------------------------------------------------------------
 
     /// A tiny lossy-VP8 webp (one of the formats studio bases arrive
@@ -885,62 +765,6 @@ mod tests {
         // Unknown / too-short content yields no opinion.
         assert_eq!(sniff_image_extension(b"\x00\x01\x02"), None);
         assert_eq!(sniff_image_extension(b""), None);
-    }
-
-    #[test]
-    fn ensure_correct_image_extension_renames_jpeg_served_as_webp() {
-        // The exact prod failure: bytes are JPEG but the file is named
-        // `.webp` (from the lying URL).  It must be renamed to `.jpg`.
-        let dir = tempdir().unwrap();
-        let mislabelled = dir.path().join("out-init.webp");
-        std::fs::write(
-            &mislabelled,
-            [0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46],
-        )
-        .unwrap();
-
-        let corrected = ensure_correct_image_extension(&mislabelled).unwrap();
-
-        assert_eq!(corrected, dir.path().join("out-init.jpg"));
-        assert!(corrected.exists(), "renamed file carries the bytes");
-        assert!(
-            !mislabelled.exists(),
-            "the misnamed file is gone after rename"
-        );
-    }
-
-    #[test]
-    fn ensure_correct_image_extension_renames_webp_served_as_png() {
-        let dir = tempdir().unwrap();
-        let mislabelled = dir.path().join("out-init.png");
-        std::fs::write(&mislabelled, LOSSY_WEBP).unwrap();
-
-        let corrected = ensure_correct_image_extension(&mislabelled).unwrap();
-
-        assert_eq!(corrected, dir.path().join("out-init.webp"));
-        assert!(corrected.exists() && !mislabelled.exists());
-    }
-
-    #[test]
-    fn ensure_correct_image_extension_leaves_correct_or_unknown_files_in_place() {
-        let dir = tempdir().unwrap();
-        // Already-correct png: returned verbatim, not renamed.
-        let png = dir.path().join("out-mask.png");
-        std::fs::write(&png, [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a]).unwrap();
-        assert_eq!(ensure_correct_image_extension(&png).unwrap(), png);
-        assert!(png.exists());
-
-        // `.jpeg` spelling for JPEG content is not churned to `.jpg`.
-        let jpeg = dir.path().join("out-ref.jpeg");
-        std::fs::write(&jpeg, [0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]).unwrap();
-        assert_eq!(ensure_correct_image_extension(&jpeg).unwrap(), jpeg);
-        assert!(jpeg.exists() && !dir.path().join("out-ref.jpg").exists());
-
-        // Unknown content (no recognised magic) passes through untouched.
-        let unknown = dir.path().join("out-init.webp");
-        std::fs::write(&unknown, [0x00, 0x01, 0x02, 0x03]).unwrap();
-        assert_eq!(ensure_correct_image_extension(&unknown).unwrap(), unknown);
-        assert!(unknown.exists());
     }
 
     #[test]

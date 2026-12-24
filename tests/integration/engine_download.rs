@@ -636,3 +636,50 @@ fn a_refused_connection_is_not_a_stall() {
     .expect_err("refused");
     assert!(!download::is_stall(&err), "{err:#}");
 }
+
+/// A download is held to `https` on every hop: a redirect to a plaintext remote host is refused, not
+/// followed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_download_redirected_to_plaintext_is_refused() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(match_path("/m.gguf"))
+        .respond_with(
+            ResponseTemplate::new(302).insert_header("location", "http://models.invalid/m.gguf"),
+        )
+        .mount(&server)
+        .await;
+    let tmp = tempfile::tempdir().unwrap();
+    let dest = tmp.path().join("m.gguf");
+    let url = format!("{}/m.gguf", server.uri());
+    let err = detached(move || download::download_file(&url, &dest).unwrap_err());
+    assert!(format!("{err:#}").contains("redirect refused"), "{err:#}");
+}
+
+/// A redirect off a request's origin leaves its token behind.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_token_stays_with_the_origin_it_was_sent_to() {
+    let elsewhere = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(1)
+        .mount(&elsewhere)
+        .await;
+    let studio = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(wiremock::matchers::header("authorization", "Bearer tok"))
+        .respond_with(
+            ResponseTemplate::new(302)
+                .insert_header("location", format!("{}/m.gguf", elsewhere.uri())),
+        )
+        .expect(1)
+        .mount(&studio)
+        .await;
+    let url = format!("{}/m.gguf", studio.uri());
+    detached(move || {
+        let client = studio_worker::net::http_client().build().unwrap();
+        client.get(url).bearer_auth("tok").send().unwrap();
+    });
+    let heard = elsewhere.received_requests().await.unwrap();
+    assert!(!heard[0].headers.contains_key("authorization"));
+}

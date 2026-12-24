@@ -133,7 +133,7 @@ async fn spawn_studio_ws() -> (SocketAddr, tokio::task::JoinHandle<Result<()>>) 
                     "vramGbEstimate": 1.0,
                     "task": {
                         "kind": "audio_stt",
-                        "inputUrl": "https://example/audio.wav",
+                        "inputUrl": "data:audio/wav;base64,UklGRg==",
                         "language": null
                     },
                     "modelSource": synthetic_source
