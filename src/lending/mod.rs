@@ -344,9 +344,10 @@ mod tests {
             Path::new("/somewhere/else/lender.log")
         );
         let usual = crate::config::resolve_path(None).unwrap();
-        assert_ne!(
+        let own = directories::ProjectDirs::from("gg", "minis", "minis-studio-worker").unwrap();
+        assert_eq!(
             environment_folder(&usual),
-            usual.parent().unwrap().join("spinner-lender"),
+            own.data_local_dir().join("spinner-lender"),
             "the disk does not roam with the profile"
         );
     }
