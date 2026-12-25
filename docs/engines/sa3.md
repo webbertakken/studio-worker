@@ -55,9 +55,14 @@ Decision and licences: `DECISIONS.md`, "Sound from words".
   when absent. It is the tool's `--init-noise-level`. Without `initAudioUrl` it is refused.
 - The words still count: they say what the varied sound is, so they are usually the words the start
   was made with. The same start, words, `denoise` and `seed` make the same sound.
-- `sa3-generate --init` makes a sound as long as its start and refuses a `--duration` beside it. So
-  the start is laid out to the length to make, in [whole seconds](#whole-seconds): silence after it,
-  or a cut. What comes back is cut, or made to loop, as every other sound.
+- `sa3-generate --init` makes a sound as long as its start and refuses a `--duration` beside it. It
+  tells the model the length of the start and half a second more, unrounded (`transform_duration` in
+  its `src/sa3_pipeline.h`, v0.2.7 to v0.2.9). So the start is laid out to the length to make and on to
+  the next half second, silence after it or a cut: the model is told [whole seconds](#whole-seconds)
+  again. What comes back is cut, or made to loop, as every other sound.
+  - Measured in worker 0.4.64, which laid a start out to whole seconds: a breath and a knock, 1 s
+    each, varied at 0.1, 0.3 and 0.5 with three seeds. The model was told 1.5 s, and all 18 were
+    steady noise, their quietest tenth of a second at -12 to -19 dB.
 - A start that is not a WAV fails for good.
 - An older worker ignores both fields and makes a sound from the words alone. So a worker that reads
   them says so in its capabilities, `taskInputs: { "sound": ["initAudioUrl"] }`, and a studio offers

@@ -164,14 +164,17 @@ impl Sa3Engine {
             .tempdir()
             .context("creating the job's scratch folder")?;
         let out = scratch.path().join("sound.wav");
-        let seconds = args::whole_seconds(sound::seconds_to_make(&params));
+        let to_make = sound::seconds_to_make(&params);
         let denoise = params.denoise.unwrap_or(DEFAULT_SOUND_DENOISE);
         let start = start
-            .map(|sound| write_start(sound, seconds, scratch.path().join("start.wav")))
+            .map(|sound| {
+                let seconds = args::start_seconds(to_make);
+                write_start(sound, seconds, scratch.path().join("start.wav"))
+            })
             .transpose()?;
         let generation = Generation {
             prompt: &params.prompt,
-            seconds,
+            seconds: args::whole_seconds(to_make),
             seed,
             out: &out,
             start: start.as_deref().map(|wav| Start { wav, denoise }),
@@ -223,7 +226,7 @@ impl Sa3Engine {
 }
 
 /// `start` written to `to` at exactly `seconds`: silence after it, as a training clip was padded to
-/// its whole seconds, or a cut.
+/// its length, or a cut.
 fn write_start(start: Sound, seconds: f32, to: PathBuf) -> Result<PathBuf> {
     let frames = start.frames_in(seconds);
     let wav = start.lasting(frames).pcm16().to_wav()?;
@@ -295,7 +298,8 @@ mod tests {
         WritesShort,
         Fails,
         /// Like Stable Audio 3 (`docs/engines/sa3.md#whole-seconds`): a knock and then silence for a
-        /// whole `--duration`, steady noise for a fractional one.
+        /// whole `--duration`, steady noise for a fractional one. Of a start it is told the length and
+        /// half a second more, as the tool does.
         LikeTheModel,
     }
 
@@ -319,7 +323,8 @@ mod tests {
                 .map(|a| a.to_string_lossy().into_owned())
                 .collect();
             self.calls.lock().push(args.clone());
-            let seconds: f32 = if args.iter().any(|a| a == "--init") {
+            let is_varied = args.iter().any(|a| a == "--init");
+            let seconds: f32 = if is_varied {
                 assert!(
                     !args.iter().any(|a| a == "--duration"),
                     "the tool refuses both"
@@ -332,7 +337,8 @@ mod tests {
             };
             if let Behaviour::LikeTheModel = self.behaviour {
                 let frames = (seconds * 44_100.0).round() as usize;
-                let whole = seconds.fract() == 0.0;
+                let told = seconds + if is_varied { 0.5 } else { 0.0 };
+                let whole = told.fract() == 0.0;
                 let samples = (0..frames * 2)
                     .map(|i| {
                         let n = i / 2;
@@ -576,7 +582,7 @@ mod tests {
         assert_eq!(value_of(&calls[0], "--prompt"), "a knock");
         assert_eq!(value_of(&calls[0], "--seed"), "7");
         let start = rig.start.lock().take().unwrap();
-        assert_eq!(start.frames(), 44_100);
+        assert_eq!(start.frames(), 22_050);
         assert!((start.samples[13_229 * 2] - 0.5).abs() < 0.001);
         assert_eq!(start.samples[13_230 * 2], 0.0);
     }
@@ -591,8 +597,8 @@ mod tests {
             .unwrap();
         assert_eq!(sound_of(made).frames(), 44_100);
         assert_eq!(value_of(&rig.calls.lock()[0], "--init-noise-level"), "0.5");
-        // 1 s plus a 0.25 s overlap, asked as whole seconds: the whole of the start.
-        assert_eq!(rig.start.lock().take().unwrap().frames(), 88_200);
+        // 1 s plus a 0.25 s overlap, and on to the next half second.
+        assert_eq!(rig.start.lock().take().unwrap().frames(), 66_150);
     }
 
     #[test]
@@ -691,6 +697,35 @@ mod tests {
                 0.0,
                 "{seconds} s asked the model for {asked} s"
             );
+        }
+    }
+
+    /// The tool tells the model the length of a start and half a second more, so a start is laid out
+    /// to what makes that whole.
+    #[test]
+    fn a_varied_sound_never_makes_noise() {
+        for (seconds, looped, laid_out) in [
+            (1.0, false, 1.5),
+            (0.35, false, 0.5),
+            (1.5, false, 1.5),
+            (1.6, false, 2.5),
+            (4.0, true, 5.5),
+        ] {
+            let rig = rig(Behaviour::LikeTheModel);
+            let task = varied(seconds, start_of(13_230), Some(0.1), looped);
+            let made = rig
+                .engine
+                .dispatch_with_source(MODEL, task, &source(None))
+                .unwrap();
+            let sound = sound_of(made);
+            assert_eq!(sound.frames(), sound.frames_in(seconds), "{seconds} s");
+            let quietest = sound.quietest_dbfs(0.1);
+            assert!(
+                quietest < -60.0,
+                "{seconds} s (loop {looped}): quietest tenth {quietest} dBFS is noise"
+            );
+            let start = rig.start.lock().take().unwrap();
+            assert_eq!(start.frames(), start.frames_in(laid_out), "{seconds} s");
         }
     }
 
