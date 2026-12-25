@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.71](https://github.com/webbertakken/studio-worker/compare/studio-worker-v0.4.70...studio-worker-v0.4.71) (2026-12-25)
+
+
+### Bug Fixes
+
+* a release survives a workflow change on main ([#389](https://github.com/webbertakken/studio-worker/issues/389)) ([06d2768](https://github.com/webbertakken/studio-worker/commit/06d2768ab1577c613883c6f0566ca5ec9d783b8b))
+
 ## [0.4.70](https://github.com/webbertakken/studio-worker/compare/studio-worker-v0.4.69...studio-worker-v0.4.70) (2026-12-25)
 
 
