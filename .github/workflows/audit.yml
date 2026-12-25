@@ -8,6 +8,9 @@ on:
       - "**/Cargo.lock"
       - ".cargo/audit.toml"
       - "deny.toml"
+      - ".cargo/config.toml"
+      - ".cargo/crate-age-exceptions"
+      - "scripts/*crate-age.sh"
       - ".github/workflows/audit.yml"
   pull_request:
     branches: [main]
@@ -16,6 +19,9 @@ on:
       - "**/Cargo.lock"
       - ".cargo/audit.toml"
       - "deny.toml"
+      - ".cargo/config.toml"
+      - ".cargo/crate-age-exceptions"
+      - "scripts/*crate-age.sh"
       - ".github/workflows/audit.yml"
   schedule:
     # Weekly sweep so newly disclosed advisories are caught even when
@@ -58,3 +64,22 @@ jobs:
       # Security advisories stay with cargo-audit above.
       - name: Check licences, bans, and sources
         run: cargo deny check licenses bans sources
+
+  age:
+    name: crate age
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - run: shellcheck scripts/crate-age.sh scripts/test-crate-age.sh
+      - run: scripts/test-crate-age.sh
+
+      # Cargo holds back young versions itself; this judges what reached
+      # Cargo.lock anyway (docs/operations/dependencies.md).
+      - name: Refuse a crate version that is too young
+        run: |
+          git fetch --no-tags --depth=1 origin "$GITHUB_BASE_REF"
+          scripts/crate-age.sh FETCH_HEAD

@@ -3,3 +3,9 @@
 # `CARGO_BUILD_JOBS=N`.
 [build]
 jobs = 2
+
+# No crate version younger than this enters Cargo.lock, direct or indirect, by Renovate, `cargo add` or `cargo update`.
+# The shared Renovate preset (webbertakken/.github) says why three days.  Cargo before 1.100 only warns, so
+# scripts/crate-age.sh judges every pull request as well, and names the way in for a security fix that cannot wait.
+[registry]
+global-min-publish-age = "3 days"
