@@ -17,7 +17,8 @@ use crate::types::SoundParams;
 pub struct Refusal(pub String);
 
 /// Refuse what no engine can make, before anything is downloaded or run: blank words, a format
-/// other than wav, a length not above 0, or one past the model's `max_seconds`.
+/// other than wav, a length not above 0, or one past the model's `max_seconds`, a `denoise` outside
+/// of 0 to 1 or without a sound to vary.
 pub fn check(params: &SoundParams, max_seconds: Option<f32>) -> Result<(), Refusal> {
     let refuse = |why: String| Err(Refusal(why));
     if params.prompt.trim().is_empty() {
@@ -29,6 +30,19 @@ pub fn check(params: &SoundParams, max_seconds: Option<f32>) -> Result<(), Refus
     if !params.seconds.is_finite() || params.seconds <= 0.0 {
         return refuse(format!("seconds must be above 0, not {}", params.seconds));
     }
+    match (params.denoise, &params.init_audio_url) {
+        (Some(_), None) => {
+            return refuse(
+                "denoise says how far to go from a start sound, and none is given".into(),
+            )
+        }
+        (Some(denoise), Some(_)) if !(denoise > 0.0 && denoise <= 1.0) => {
+            return refuse(format!(
+                "denoise must be above 0 and at most 1, not {denoise}"
+            ))
+        }
+        _ => {}
+    }
     match max_seconds {
         Some(max) if params.seconds > max => refuse(format!(
             "this model makes sounds of at most {max} seconds, not {}",
@@ -36,6 +50,16 @@ pub fn check(params: &SoundParams, max_seconds: Option<f32>) -> Result<(), Refus
         )),
         _ => Ok(()),
     }
+}
+
+/// The sound `params` varies, if it names one: inline by now, whoever asked.
+pub fn start_of(params: &SoundParams) -> Result<Option<Sound>, Refusal> {
+    let read = |url: &str| {
+        crate::job_input::audio(url)
+            .and_then(|bytes| Sound::read(&bytes))
+            .map_err(|e| Refusal(format!("the start sound is not a WAV: {e:#}")))
+    };
+    params.init_audio_url.as_deref().map(read).transpose()
 }
 
 /// The seconds an engine makes for `params`: its length, plus the overlap of a loop.
@@ -71,6 +95,7 @@ pub fn shape(made: Sound, params: &SoundParams) -> Result<Sound> {
 /// 22 050 Hz), exactly as long as asked, looping when asked.
 pub fn synthetic(params: &SoundParams) -> Result<Vec<u8>> {
     check(params, None)?;
+    start_of(params)?;
     let digest = Sha256::digest(params.prompt.as_bytes());
     let hz = 220.0 + f32::from(digest[0]) * (660.0 / 255.0);
     let spec = WavSpec {
@@ -202,6 +227,14 @@ impl Sound {
     pub fn peak_dbfs(&self) -> f32 {
         let peak = self.samples.iter().fold(0.0f32, |m, s| m.max(s.abs()));
         20.0 * peak.log10()
+    }
+
+    /// Exactly `frames` frames: cut, or silence after its end.
+    pub fn lasting(self, frames: usize) -> Self {
+        let samples = frames * usize::from(self.spec.channels);
+        let mut out = self.cut(frames);
+        out.samples.resize(samples, 0.0);
+        out
     }
 
     /// The first `frames` frames.
@@ -377,12 +410,71 @@ mod tests {
             seed: None,
             looped,
             ext: "wav".into(),
+            init_audio_url: None,
+            denoise: None,
         }
     }
 
     #[test]
     fn a_plain_request_passes_the_check() {
         check(&params(5.0, false), None).unwrap();
+    }
+
+    #[test]
+    fn a_start_sound_is_taken_with_or_without_a_word_on_how_far() {
+        for denoise in [None, Some(0.1), Some(1.0)] {
+            let varied = SoundParams {
+                init_audio_url: Some("data:audio/wav;base64,UklGRg==".into()),
+                denoise,
+                ..params(0.35, false)
+            };
+            check(&varied, None).unwrap();
+        }
+    }
+
+    #[test]
+    fn how_far_is_refused_out_of_its_range_and_without_a_start_sound() {
+        for denoise in [0.0, -0.1, 1.1, f32::NAN] {
+            let varied = SoundParams {
+                init_audio_url: Some("data:audio/wav;base64,UklGRg==".into()),
+                denoise: Some(denoise),
+                ..params(0.35, false)
+            };
+            let err = check(&varied, None).unwrap_err().to_string();
+            assert!(err.contains("above 0 and at most 1"), "{err}");
+        }
+        let alone = SoundParams {
+            denoise: Some(0.3),
+            ..params(0.35, false)
+        };
+        let err = check(&alone, None).unwrap_err().to_string();
+        assert!(err.contains("none is given"), "{err}");
+    }
+
+    #[test]
+    fn a_start_sound_is_read_inline_and_anything_else_is_refused() {
+        assert_eq!(start_of(&params(1.0, false)).unwrap(), None);
+        let varied = |url: &str| SoundParams {
+            init_audio_url: Some(url.into()),
+            ..params(1.0, false)
+        };
+        for url in [
+            "data:audio/mpeg;base64,SUQzBAAAAAAA",
+            "https://studio.invalid/a.wav",
+        ] {
+            let err = start_of(&varied(url)).unwrap_err().to_string();
+            assert!(err.contains("not a WAV"), "{err}");
+            assert!(synthetic(&varied(url)).is_err());
+        }
+    }
+
+    #[test]
+    fn a_sound_is_made_to_last_by_silence_after_it_or_by_a_cut() {
+        let longer = ramp(4, 2).lasting(6);
+        assert_eq!(longer.frames(), 6);
+        assert_eq!(longer.samples[..8], ramp(4, 2).samples[..]);
+        assert_eq!(longer.samples[8..], [0.0; 4]);
+        assert_eq!(ramp(4, 2).lasting(3).samples, ramp(4, 2).samples[..6]);
     }
 
     #[test]

@@ -345,10 +345,21 @@ pub struct SoundParams {
     pub looped: bool,
     #[serde(default = "default_audio_ext")]
     pub ext: String,
+    /// A sound to vary instead of starting from noise: a WAV.  The worker fetches it, so an engine
+    /// only ever reads it inline.  Wire-format key: `initAudioUrl`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub init_audio_url: Option<String>,
+    /// How far from `init_audio_url`: above 0 (nearly the same) to 1 (nothing of it is left);
+    /// [`DEFAULT_SOUND_DENOISE`] when absent.  Only with `init_audio_url`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub denoise: Option<f32>,
 }
 
 /// The length of a sound whose task names none.
 pub const DEFAULT_SOUND_SECONDS: f32 = 5.0;
+
+/// How far a varied sound goes from its start when the task does not say: halfway.
+pub const DEFAULT_SOUND_DENOISE: f32 = 0.5;
 
 fn default_sound_seconds() -> f32 {
     DEFAULT_SOUND_SECONDS
@@ -633,6 +644,24 @@ pub struct WorkerCapabilities {
     /// This computer, the same across reinstalls (`crate::machine_id`); absent when unknown.
     #[serde(rename = "machineId", default, skip_serializing_if = "Option::is_none")]
     pub machine_id: Option<String>,
+    /// The optional inputs of each kind this worker reads, by their wire names.  An older worker
+    /// ignores such an input without a word, so the studio offers a job that has one only to a
+    /// worker that names it here.
+    #[serde(
+        rename = "taskInputs",
+        default,
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    pub task_inputs: BTreeMap<TaskKind, Vec<String>>,
+}
+
+/// The optional inputs named in `taskInputs`, for the kinds a worker serves.
+pub fn task_inputs(kinds: &[TaskKind]) -> BTreeMap<TaskKind, Vec<String>> {
+    kinds
+        .iter()
+        .filter(|kind| **kind == TaskKind::Sound)
+        .map(|kind| (*kind, vec!["initAudioUrl".to_string()]))
+        .collect()
 }
 
 // ---------------------------------------------------------------------------

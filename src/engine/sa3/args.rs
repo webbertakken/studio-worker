@@ -60,6 +60,17 @@ pub struct Generation<'a> {
     pub seconds: f32,
     pub seed: u64,
     pub out: &'a Path,
+    /// The sound to vary; the words alone when absent.
+    pub start: Option<Start<'a>>,
+}
+
+/// A sound the model starts from instead of noise.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Start<'a> {
+    /// A WAV of the length to make: the tool makes a varied sound as long as its start.
+    pub wav: &'a Path,
+    /// How much noise is laid over it, above 0 to 1.
+    pub denoise: f32,
 }
 
 /// The arguments of one run.
@@ -81,7 +92,14 @@ pub fn generate_args(
     push("--dit", components.diffusion_model.clone().into());
     push("--same", components.autoencoder.clone().into());
     push("--prompt", generation.prompt.into());
-    push("--duration", format!("{}", generation.seconds).into());
+    match &generation.start {
+        // The tool refuses a `--duration` beside `--init`.
+        Some(start) => {
+            push("--init", start.wav.into());
+            push("--init-noise-level", format!("{}", start.denoise).into());
+        }
+        None => push("--duration", format!("{}", generation.seconds).into()),
+    }
     push("--seed", generation.seed.to_string().into());
     let steps = if defaults.steps == 0 {
         STEPS_FALLBACK
@@ -193,6 +211,7 @@ mod tests {
             seconds: 6.25,
             seed: 42,
             out: &out,
+            start: None,
         };
         let defaults = ModelCliDefaults {
             steps: 12,
@@ -241,6 +260,7 @@ mod tests {
                 seconds: 1.0,
                 seed: 1,
                 out: &out,
+                start: None,
             },
             &ModelCliDefaults::default(),
         ));
@@ -248,6 +268,29 @@ mod tests {
         assert!(!args.contains(&"--cfg-scale".to_string()));
         let steps = args.iter().position(|a| a == "--steps").unwrap();
         assert_eq!(args[steps + 1], "8");
+    }
+
+    #[test]
+    fn a_start_sound_takes_the_place_of_the_duration() {
+        let components = Components::from_files(&files()).unwrap();
+        let args = strings(&generate_args(
+            &components,
+            &Generation {
+                prompt: "x",
+                seconds: 1.0,
+                seed: 1,
+                out: Path::new("/tmp/out.wav"),
+                start: Some(Start {
+                    wav: Path::new("/tmp/start.wav"),
+                    denoise: 0.35,
+                }),
+            },
+            &ModelCliDefaults::default(),
+        ));
+        let after = |flag: &str| &args[args.iter().position(|a| a == flag).unwrap() + 1];
+        assert_eq!(after("--init"), "/tmp/start.wav");
+        assert_eq!(after("--init-noise-level"), "0.35");
+        assert!(!args.contains(&"--duration".to_string()));
     }
 
     #[test]

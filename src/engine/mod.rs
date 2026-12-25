@@ -758,6 +758,8 @@ mod tests {
             seed: Some(3),
             looped: true,
             ext: "wav".into(),
+            init_audio_url: None,
+            denoise: None,
         });
         let TaskResult::Sound { bytes, ext } = engine.dispatch("synthetic-sound", task).unwrap()
         else {

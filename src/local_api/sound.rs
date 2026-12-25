@@ -14,7 +14,7 @@ use crate::types::{SoundParams, Task, TaskKind, TaskResult, DEFAULT_SOUND_SECOND
 /// The body `POST /sound` reads; any other field is refused, so a misspelt option is never
 /// silently ignored.
 #[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct SoundBody {
     prompt: String,
     #[serde(default)]
@@ -23,6 +23,10 @@ struct SoundBody {
     seed: Option<u64>,
     #[serde(default, rename = "loop")]
     looped: bool,
+    #[serde(default)]
+    init_audio_url: Option<String>,
+    #[serde(default)]
+    denoise: Option<f32>,
     #[serde(default)]
     model: Option<String>,
     #[serde(default)]
@@ -37,6 +41,8 @@ impl SoundBody {
             seed: self.seed,
             looped: self.looped,
             ext: self.format.clone().unwrap_or_else(|| "wav".into()),
+            init_audio_url: self.init_audio_url.clone(),
+            denoise: self.denoise,
         }
     }
 }
@@ -68,7 +74,9 @@ impl LocalApi {
         }
         .filter(|m| m.kind == TaskKind::Sound)
         .and_then(|m| m.source.cli_defaults.max_seconds);
-        if let Err(err) = crate::sound::check(&params, max_seconds) {
+        let refused = crate::sound::check(&params, max_seconds)
+            .and_then(|()| crate::sound::start_of(&params).map(drop));
+        if let Err(err) = refused {
             return respond(request, 400, "text/plain", err.to_string().as_bytes());
         }
         let Some(_job) = self.reserve_job(TaskKind::Sound, parsed.model.as_deref()) else {
