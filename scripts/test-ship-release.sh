@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+# Runs ship-release.sh against a fake `gh`: what it tags, what it merges, and what it leaves alone.
+set -euo pipefail
+
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+mkdir "$work/bin"
+cat >"$work/bin/gh" <<'FAKE'
+#!/usr/bin/env bash
+echo "$*" >>"$CALLS"
+case "$*" in
+  "pr list"*"--state merged"*) printf '%b' "${MERGED:-}" ;;
+  "pr list"*"--state open"*) printf '%b' "${OPEN:-}" ;;
+  "pr view"*) echo headsha ;;
+  *"git/ref/tags/"*) [ -n "${TAG_EXISTS:-}" ] ;;
+  *"/check-runs"*) printf '%b' "$CHECKS" ;;
+esac
+FAKE
+chmod +x "$work/bin/gh"
+export PATH="$work/bin:$PATH" GITHUB_REPOSITORY=me/worker GH_TOKEN=x POLL_SECONDS=0 CALLS="$work/calls"
+
+RELEASE='chore(main): release studio-worker 1.2.3'
+GREEN='Tests\tcompleted\tsuccess\nhost\tcompleted\tskipped\n'
+
+expect() { # name, wanted exit code, command, pattern that must (or, with !, must not) be among the calls
+  local name="$1" wanted="$2" command="$3" pattern="$4" code=0 found=1
+  : >"$CALLS"
+  timeout 2 "$here/ship-release.sh" "$command" >"$work/out" 2>&1 || code=$?
+  grep -Eq -- "${pattern#!}" "$CALLS" || found=0
+  if [ "$code" != "$wanted" ] || { [[ "$pattern" == !* ]] && [ "$found" = 1 ]; } ||
+    { [[ "$pattern" != !* ]] && [ "$found" = 0 ]; }; then
+    echo "FAILED: $name (exit $code, wanted $wanted)"
+    cat "$work/out" "$CALLS"
+    exit 1
+  fi
+  echo "ok: $name"
+}
+
+MERGED="7\tabc\t$RELEASE\n" expect 'tags a merged release' 0 tag 'git/refs -f ref=refs/tags/studio-worker-v1.2.3 -f sha=abc'
+MERGED="7\tabc\t$RELEASE\n" expect 'relabels it' 0 tag 'issues/7/labels -f labels\[\]=autorelease: tagged'
+MERGED="7\tabc\t$RELEASE\n" TAG_EXISTS=1 expect 'never tags twice' 0 tag '!git/refs -f'
+MERGED="7\tabc\tfeat: not a release\n" expect 'refuses another title' 1 tag '!git/refs -f'
+expect 'has nothing to tag' 0 tag '!git/refs -f'
+OPEN="8\t-\t$RELEASE\n" CHECKS="$GREEN" expect 'merges a green release PR at the checked commit' 0 merge 'pr merge 8 .*--match-head-commit headsha'
+OPEN="8\t-\t$RELEASE\n" CHECKS="${GREEN}CUDA variant (x)\tin_progress\t-\n" expect 'does not wait for the CUDA build' 0 merge 'pr merge 8'
+OPEN="8\t-\t$RELEASE\n" CHECKS="${GREEN}Lint\tcompleted\tfailure\n" expect 'leaves a red one open' 1 merge '!pr merge'
+OPEN="8\t-\t$RELEASE\n" CHECKS="${GREEN}Lint\tin_progress\t-\n" expect 'waits while a check runs' 124 merge '!pr merge'
+OPEN="8\t-\t$RELEASE\n" CHECKS='' expect 'waits while no check is there yet' 124 merge '!pr merge'
+expect 'has nothing to merge' 0 merge '!pr merge'
