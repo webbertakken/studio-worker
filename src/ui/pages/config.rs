@@ -317,7 +317,8 @@ fn hint_row(ui: &mut egui::Ui, text: &str) {
 
 fn labeled_text(ui: &mut egui::Ui, label: &str, value: &mut String) {
     ui.label(label);
-    ui.add(egui::TextEdit::singleline(value).desired_width(380.0));
+    let field = ui.add(egui::TextEdit::singleline(value).desired_width(380.0));
+    widgets::paste_menu(&field);
     ui.end_row();
 }
 
@@ -367,6 +368,7 @@ fn labeled_folder(ui: &mut egui::Ui, label: &str, value: &mut PathBuf) {
     ui.horizontal(|ui| {
         let mut buf = value.to_string_lossy().to_string();
         let r = ui.add(egui::TextEdit::singleline(&mut buf).desired_width(300.0));
+        widgets::paste_menu(&r);
         if r.changed() {
             *value = PathBuf::from(buf);
         }
