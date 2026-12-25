@@ -73,6 +73,8 @@ top-level [`README.md`](../README.md).  For active plans, see
 
 - [Releases](operations/release.md) — the release pipeline and its assets; the CUDA variant of
   the x86_64 Linux build, how the installer picks it and how auto-update keeps it.
+- [Dependencies](operations/dependencies.md) — how old a crate version must be to enter
+  `Cargo.lock`, what holds it back, and the way in for a security fix that cannot wait.
 - [Installing sd-cli](operations/sd-cli-install.md) — the worker
   auto-provisions `sd-cli`; this is the override / manual-install
   playbook (CUDA build, air-gapped mirror, unsupported targets).
