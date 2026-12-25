@@ -11,6 +11,7 @@
 
 pub mod actions;
 pub mod app;
+pub mod app_icon;
 pub mod chrome;
 pub mod exit_log;
 pub mod format;
@@ -171,7 +172,8 @@ pub fn run(config_path: Option<&str>) -> Result<()> {
     let mut viewport = eframe::egui::ViewportBuilder::default()
         .with_inner_size([1240.0, 820.0])
         .with_min_inner_size([960.0, 600.0])
-        .with_title("studio-worker");
+        .with_title("studio-worker")
+        .with_icon(app_icon::window_icon());
     // In development, open on the left monitor instead of the
     // primary screen.  Override with STUDIO_WORKER_WINDOW_POS="x,y".
     if let Some([x, y]) =

@@ -143,11 +143,14 @@ impl ksni::Tray for KsniTray {
     }
 
     fn icon_pixmap(&self) -> Vec<ksni::Icon> {
-        vec![ksni::Icon {
-            width: 16,
-            height: 16,
-            data: tray::rgba_to_argb32(&self.variant.rgba_16()),
-        }]
+        tray::LINUX_SIDES
+            .iter()
+            .map(|&side| ksni::Icon {
+                width: side as i32,
+                height: side as i32,
+                data: tray::rgba_to_argb32(&self.variant.rgba(side)),
+            })
+            .collect()
     }
 
     fn tool_tip(&self) -> ksni::ToolTip {
@@ -318,7 +321,11 @@ impl Inner {
         let Some(icon) = self.icon.as_ref() else {
             return;
         };
-        match tray_icon::Icon::from_rgba(variant.rgba_16(), 16, 16) {
+        match tray_icon::Icon::from_rgba(
+            variant.rgba(tray::NATIVE_SIDE),
+            tray::NATIVE_SIDE,
+            tray::NATIVE_SIDE,
+        ) {
             Ok(new_icon) => {
                 if let Err(e) = icon.set_icon(Some(new_icon)) {
                     tracing::warn!(
@@ -380,7 +387,11 @@ pub fn install(
     let _ = menu.append(&MenuItem::with_id(quit_id.clone(), labels.quit, true, None));
 
     let variant = TrayVariant::Disconnected;
-    let icon = match Icon::from_rgba(variant.rgba_16(), 16, 16) {
+    let icon = match Icon::from_rgba(
+        variant.rgba(tray::NATIVE_SIDE),
+        tray::NATIVE_SIDE,
+        tray::NATIVE_SIDE,
+    ) {
         Ok(i) => Some(i),
         Err(e) => {
             log_icon_build_failure("install", &e.to_string());

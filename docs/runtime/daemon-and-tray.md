@@ -520,11 +520,16 @@ selects a job once it shows up, for screenshots and headless inspection.
 
 ### Tray
 
-- The icon says whether the worker is running, from the same pulse as the window's header, so
+- The icon is the app's mark: a brass W that is also a person cheering, on a dark tile. Only its
+  dot, the head, changes colour; the W never does. The window, the rail and the Windows
+  program carry the same mark, with a plain dot. One drawing makes them all (`ui/app_icon.rs`);
+  [`studio-worker.ico`](../../assets/icon/studio-worker.ico) is written from it by
+  `UPDATE_ICON=1 cargo test the_ico_file`, and a test holds the two equal.
+- The dot says whether the worker is running, from the same pulse as the window's header, so
   the two never disagree:
   - **red** (`disconnected`) while the daemon does not answer, or the studio refuses the worker
     (auth failed, registration rejected, a fatal session error);
-  - **busy** while a job runs;
+  - **lit**, a warm white (`busy`), while a job runs;
   - **green** (`idle`) otherwise, waiting on the studio included (approval, connecting,
     reconnecting): the worker runs and serves its local API, and the window says what it waits
     for.
