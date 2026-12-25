@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.62](https://github.com/webbertakken/studio-worker/compare/studio-worker-v0.4.61...studio-worker-v0.4.62) (2026-12-25)
+
+
+### Features
+
+* lending renews itself, and paste works ([#370](https://github.com/webbertakken/studio-worker/issues/370)) ([826d730](https://github.com/webbertakken/studio-worker/commit/826d73050988c8cad42fc8dcba2fc5e095fc6d6d))
+
 ## [0.4.61](https://github.com/webbertakken/studio-worker/compare/studio-worker-v0.4.60...studio-worker-v0.4.61) (2026-12-25)
 
 
