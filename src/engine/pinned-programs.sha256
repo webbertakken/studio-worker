@@ -1,0 +1,14 @@
+3f229ee34485e5c6b697c05702886fd86a66f386cdba73bf866f585f5d3223ad  https://github.com/leejet/stable-diffusion.cpp/releases/download/master-920-2f88688/sd-master-2f88688-bin-Darwin-macOS-26.6.2-arm64.zip
+81187de7eef5828816858de076c6d7efe4ee29e1536d22f86338960d5119c574  https://github.com/leejet/stable-diffusion.cpp/releases/download/master-920-2f88688/sd-master-2f88688-bin-Linux-Ubuntu-24.04-x86_64-vulkan.zip
+63e84439c20dde75487a933066318ae01353e9e80ee70e031acad48e857e1cb9  https://github.com/leejet/stable-diffusion.cpp/releases/download/master-920-2f88688/sd-master-2f88688-bin-win-vulkan-x64.zip
+789057334d5a9d1d39100daaddb374509b95d8e4cf4b510c49035c46e72b1a09  https://github.com/webbertakken/studio-worker/releases/download/sdcpp-prebuilt-master-920-2f88688/sd-master-2f88688-bin-Linux-aarch64-vulkan.zip
+6d4169b215469d47bb1e6edeadc8ffb9f8714d6206c92d409d164d9bcbb11a48  https://github.com/ggml-org/llama.cpp/releases/download/b6414/llama-b6414-bin-win-vulkan-x64.zip
+6715b3d19965a2a6981e78ed4ba24f17a8c30d2d26420dbed10aac7ceca0085e  https://github.com/microsoft/onnxruntime/releases/download/v1.24.2/onnxruntime-linux-aarch64-1.24.2.tgz
+43725474ba5663642e17684717946693850e2005efbd724ac72da278fead25e6  https://github.com/microsoft/onnxruntime/releases/download/v1.24.2/onnxruntime-linux-x64-1.24.2.tgz
+bcb42da041f42192e5579de175f7410313c114740a611e230afe9d79be65cc49  https://github.com/microsoft/onnxruntime/releases/download/v1.24.2/onnxruntime-linux-x64-gpu-1.24.2.tgz
+75128942ac9b22fb5001f1e1e041b473793958db016cd124a2ad981fe273ae12  https://github.com/microsoft/onnxruntime/releases/download/v1.24.2/onnxruntime-linux-x64-gpu_cuda13-1.24.2.tgz
+0af4fa503e8ea285245b47ee42d0a7461b8156a81270857da0c1d4ecf858abde  https://github.com/microsoft/onnxruntime/releases/download/v1.24.2/onnxruntime-osx-arm64-1.24.2.tgz
+dd8180d98e5a0ead7ead99029acc80b86a8b905b9aba4cc978e388039bb5823b  https://github.com/microsoft/onnxruntime/releases/download/v1.24.2/onnxruntime-win-arm64-1.24.2.zip
+8e3e9c826375352e29cb2614fe44f3d7a4b0ff7b8028ad7a456af9d949a7e8b0  https://github.com/microsoft/onnxruntime/releases/download/v1.24.2/onnxruntime-win-x64-1.24.2.zip
+4152b67ea67405cf642fdc484a4e24fb1d9bfda7a78dfd5f756c73812a40bdcd  https://github.com/microsoft/onnxruntime/releases/download/v1.24.2/onnxruntime-win-x64-gpu-1.24.2.zip
+72207a283ec9886e1968a4183636a7665c78e2154d4f4adc16e61193dd7a74f1  https://github.com/microsoft/onnxruntime/releases/download/v1.24.2/onnxruntime-win-x64-gpu_cuda13-1.24.2.zip

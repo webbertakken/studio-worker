@@ -59,6 +59,13 @@ pub enum Command {
     /// speaks a protocol on stdin and stdout.
     #[command(hide = true)]
     LlamaServe,
+    /// Judge the files in FOLDER as a release of TAG, the way a worker judges one before it installs
+    /// it.  Hidden: the release workflow asks before it publishes (`docs/runtime/release-origin.md`).
+    #[command(hide = true)]
+    VerifyRelease {
+        tag: String,
+        folder: std::path::PathBuf,
+    },
 }
 
 impl Command {
@@ -77,6 +84,7 @@ impl Command {
             Command::CheckUpdate => "check-update",
             Command::Ui => "ui",
             Command::LlamaServe => "llama-serve",
+            Command::VerifyRelease { .. } => "verify-release",
         }
     }
 }

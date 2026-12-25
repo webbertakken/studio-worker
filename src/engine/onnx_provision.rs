@@ -27,12 +27,16 @@ use anyhow::{bail, Context, Result};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-use super::download;
+use super::pinned::ProgramArchive;
 
-/// ONNX Runtime version for ORT_API_VERSION 24 (`ort` features `api-24`).
+/// ONNX Runtime version for ORT_API_VERSION 24 (`ort` features `api-24`).  Bump it with the lines
+/// of its archives in `pinned-programs.sha256`.
 pub const ORT_VERSION: &str = "1.24.2";
 
 const TRACE_TARGET: &str = "studio_worker::engine::onnx_provision";
+
+/// Names the archive the libraries beside it came from.
+const RELEASE_MARKER: &str = ".onnxruntime-release";
 
 /// Env var that pins the flavour (operator override).
 pub const FLAVOUR_ENV: &str = "STUDIO_WORKER_ORT_FLAVOUR";
@@ -79,6 +83,15 @@ struct PlatformLib {
     kind: Archive,
     /// Canonical filename to cache the main shared library under.
     out_name: &'static str,
+}
+
+impl PlatformLib {
+    fn archive(&self) -> Result<ProgramArchive> {
+        ProgramArchive::pinned(format!(
+            "https://github.com/microsoft/onnxruntime/releases/download/v{ORT_VERSION}/{}",
+            self.asset
+        ))
+    }
 }
 
 fn platform_lib() -> Result<PlatformLib> {
@@ -353,22 +366,41 @@ pub fn provision_flavour(models_root: &Path, flavour: OrtFlavour) -> Result<Path
     };
     let dir = cache_dir(models_root, flavour);
     let dest = dir.join(plat.out_name);
-    if dest.is_file() {
+    let archive = plat.archive()?;
+    let installed = dest.is_file();
+    if installed && archive.is_marked_at(&dir.join(RELEASE_MARKER)) {
         return Ok(dest);
     }
-    std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
-    let url = format!(
-        "https://github.com/microsoft/onnxruntime/releases/download/v{ORT_VERSION}/{}",
-        plat.asset
-    );
-    let archive = dir.join(&plat.asset);
-    download::download_file(&url, &archive)
-        .with_context(|| format!("downloading ONNX Runtime {ORT_VERSION} from {url}"))?;
+    tracing::info!(target: TRACE_TARGET, op = "provision", url = archive.url(), dest = %dir.display(), installed, "provisioning ONNX Runtime");
+    match install(&archive, &plat, &dir, flavour) {
+        // One that worked until now goes on working while the release cannot be reached.
+        Err(e) if installed => {
+            tracing::warn!(target: TRACE_TARGET, op = "provision", error = %format!("{e:#}"), "could not renew ONNX Runtime; keeping the one installed");
+            Ok(dest)
+        }
+        result => result,
+    }
+}
+
+/// Download `archive` and put the libraries `flavour` needs into `dir`; the main one's path.
+#[cfg_attr(coverage_nightly, coverage(off))]
+fn install(
+    archive: &ProgramArchive,
+    plat: &PlatformLib,
+    dir: &Path,
+    flavour: OrtFlavour,
+) -> Result<PathBuf> {
+    std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+    let dest = dir.join(plat.out_name);
+    let packed = dir.join(&plat.asset);
+    archive
+        .download(&packed)
+        .with_context(|| format!("ONNX Runtime {ORT_VERSION}"))?;
     let extracted = match plat.kind {
-        Archive::TarGz => extract_targz(&archive, &dir, flavour, plat.out_name),
-        Archive::Zip => extract_zip(&archive, &dir, flavour, plat.out_name),
+        Archive::TarGz => extract_targz(&packed, dir, flavour, plat.out_name),
+        Archive::Zip => extract_zip(&packed, dir, flavour, plat.out_name),
     };
-    let _ = std::fs::remove_file(&archive);
+    super::download::remove_temp_file(&packed);
     extracted?;
     if !dest.is_file() {
         bail!(
@@ -376,6 +408,9 @@ pub fn provision_flavour(models_root: &Path, flavour: OrtFlavour) -> Result<Path
             plat.asset
         );
     }
+    let marker = dir.join(RELEASE_MARKER);
+    std::fs::write(&marker, archive.marker())
+        .with_context(|| format!("writing {}", marker.display()))?;
     Ok(dest)
 }
 
@@ -418,20 +453,54 @@ fn extract_zip(archive: &Path, dir: &Path, flavour: OrtFlavour, main_name: &str)
 
 #[cfg_attr(coverage_nightly, coverage(off))]
 fn write_lib(reader: &mut impl std::io::Read, dest: &Path) -> Result<()> {
+    // Beside it first, then in its place: another process may have the old one loaded.
+    let fresh = dest.with_extension("fresh");
     let mut out =
-        std::fs::File::create(dest).with_context(|| format!("creating {}", dest.display()))?;
+        std::fs::File::create(&fresh).with_context(|| format!("creating {}", fresh.display()))?;
     std::io::copy(reader, &mut out)?;
+    drop(out);
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(dest, std::fs::Permissions::from_mode(0o755))?;
+        std::fs::set_permissions(&fresh, std::fs::Permissions::from_mode(0o755))?;
     }
-    Ok(())
+    std::fs::rename(&fresh, dest).with_context(|| format!("placing {}", dest.display()))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_archive_is_pinned() {
+        let platforms = [
+            ("linux", "x86_64"),
+            ("linux", "aarch64"),
+            ("macos", "aarch64"),
+            ("windows", "x86_64"),
+            ("windows", "aarch64"),
+        ];
+        let mut archives = 0;
+        for (os, arch) in platforms {
+            for flavour in [OrtFlavour::Cpu, OrtFlavour::Cuda12, OrtFlavour::Cuda13] {
+                if let Ok(plat) = platform_lib_for(os, arch, flavour) {
+                    plat.archive().unwrap();
+                    archives += 1;
+                }
+            }
+        }
+        assert_eq!(archives, 9);
+    }
+
+    #[test]
+    fn a_library_is_replaced_whole() {
+        let dir = tempfile::tempdir().unwrap();
+        let lib = dir.path().join("libonnxruntime.so");
+        std::fs::write(&lib, b"an older and longer library").unwrap();
+        write_lib(&mut &b"new"[..], &lib).unwrap();
+        assert_eq!(std::fs::read(&lib).unwrap(), b"new");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
 
     #[test]
     fn each_flavour_names_its_release_asset() {

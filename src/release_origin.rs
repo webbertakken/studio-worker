@@ -485,6 +485,18 @@ impl Prover {
     }
 }
 
+/// `studio-worker verify-release`: print what `folder` is as a release of `tag`, or fail.
+pub async fn verify_release(tag: String, folder: std::path::PathBuf) -> Result<()> {
+    let prover = Prover {
+        token: std::env::var("GITHUB_TOKEN").ok().filter(|t| !t.is_empty()),
+        ..Prover::default()
+    };
+    let shown = tag.clone();
+    let files = tokio::task::spawn_blocking(move || prover.prove_folder(&tag, &folder)).await??;
+    println!("a worker installs {shown}: {files} files, signed by its release workflow");
+    Ok(())
+}
+
 /// The cause, for whoever reads the process log; the worker's own log gets one plain sentence.
 fn warn_quietly(url: &str, error: &dyn std::fmt::Display) {
     info!(target: TRACE_TARGET, op = "get", url, error = %error, "no usable answer");
