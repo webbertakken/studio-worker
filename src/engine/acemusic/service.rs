@@ -36,6 +36,8 @@ const READY_POLL: Duration = Duration::from_secs(1);
 const EVENT_POLL: Duration = Duration::from_millis(750);
 /// How often an idle service is checked for expiry.  Safe range 1..=30 s.
 const IDLE_CHECK: Duration = Duration::from_secs(5);
+/// How the service's answer ends when a file is not there, on every platform.
+const NO_SUCH_FILE: &str = "(os error 2)";
 /// Output lines kept for the error of a service that fails.
 const TAIL_LINES: usize = 30;
 
@@ -611,8 +613,17 @@ impl ServiceClient for HttpClient {
             ))
             .send()
             .context("reading a song's events")?;
-        Self::checked(response, "for a song's events")?
-            .json()
+        let refused = response.status() == reqwest::StatusCode::BAD_REQUEST;
+        let page = match Self::checked(response, "for a song's events") {
+            // The service writes a song's events file with its first event, so until one was read a
+            // missing file means a song without news.  After one it means the song is lost.
+            Err(error) if refused && since == 0 && error.to_string().ends_with(NO_SUCH_FILE) => {
+                debug!(target: TRACE_TARGET, op = "song", song = %id, "no event yet");
+                return Ok(serde_json::json!({ "status": "queued", "events": [] }));
+            }
+            answer => answer?,
+        };
+        page.json()
             .context("the music service answered a song's events without JSON")
     }
 
@@ -1322,6 +1333,85 @@ mod tests {
                 assert!(busy.to_string().contains("503"), "{busy}");
                 let empty = client.audio(port, "empty", "wav").unwrap_err();
                 assert!(empty.to_string().contains("empty"), "{empty}");
+            })
+            .await
+            .unwrap();
+        }
+
+        /// What the service answers for a song whose events file is not there.
+        fn no_events_file() -> ResponseTemplate {
+            ResponseTemplate::new(400)
+                .set_body_json(json!({ "error": "No such file or directory (os error 2)" }))
+        }
+
+        #[tokio::test(flavor = "multi_thread")]
+        async fn a_song_read_before_its_first_event_is_asked_again_and_made() {
+            let server = MockServer::start().await;
+            Mock::given(method("POST"))
+                .and(path("/api/sessions"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "id": "abc" })))
+                .mount(&server)
+                .await;
+            Mock::given(method("GET"))
+                .and(path("/api/sessions/abc/events"))
+                .respond_with(no_events_file())
+                .up_to_n_times(2)
+                .mount(&server)
+                .await;
+            Mock::given(method("GET"))
+                .and(path("/api/sessions/abc/events"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                    "status": "complete",
+                    "events": [{ "seq": 1, "event": "status", "status": "complete", "seed": 9 }]
+                })))
+                .mount(&server)
+                .await;
+            Mock::given(method("GET"))
+                .and(path("/api/sessions/abc/mp3"))
+                .respond_with(ResponseTemplate::new(200).set_body_bytes(b"mp3 bytes".to_vec()))
+                .mount(&server)
+                .await;
+            Mock::given(method("POST"))
+                .and(path("/api/library"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+                .mount(&server)
+                .await;
+            let port = port_of(&server);
+            let song = tokio::task::spawn_blocking(move || {
+                WarmMusicService::new(
+                    Box::new(FakeLauncher(Arc::default())),
+                    Box::new(HttpClient::new()),
+                    Timings {
+                        song_timeout: SONG_TIMEOUT,
+                        ..quick()
+                    },
+                )
+                .song(port, &json!({ "caption": "warm jazz" }), "mp3")
+            })
+            .await
+            .unwrap()
+            .unwrap();
+            assert_eq!(song.bytes, b"mp3 bytes");
+            assert_eq!(song.meta["seed"], 9);
+        }
+
+        #[tokio::test(flavor = "multi_thread")]
+        async fn a_song_whose_events_file_went_missing_after_an_event_is_lost() {
+            let server = MockServer::start().await;
+            Mock::given(method("GET"))
+                .and(path("/api/sessions/abc/events"))
+                .respond_with(no_events_file())
+                .mount(&server)
+                .await;
+            let port = port_of(&server);
+            tokio::task::spawn_blocking(move || {
+                let client = HttpClient::new();
+                assert_eq!(
+                    client.events(port, "abc", 0).unwrap(),
+                    json!({ "status": "queued", "events": [] })
+                );
+                let lost = client.events(port, "abc", 3).unwrap_err();
+                assert!(lost.to_string().contains("os error 2"), "{lost}");
             })
             .await
             .unwrap();

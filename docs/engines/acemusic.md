@@ -149,6 +149,9 @@ ACE Music has no loop mode, so the engine makes one (`music::to_make`, `music::s
    the seed, plan, score and length; the final status `complete` fetches `GET
    /api/sessions/{id}/{ext}`; any other (`failed` with its last `error`) fails the job. Either way
    the song is deleted from the service's library (`POST /api/library`, `delete_song`).
+   The service writes a song's events file with its first event, and answers `400` 'No such file or
+   directory (os error 2)' before that: read as a queued song without news, and asked again. After a
+   first event the same answer means the song is lost, a failure another try may mend.
 6. A failure of the service itself (it stops answering) stops it, so the next song starts afresh;
    a failed song or a refused request leaves it warm.
 
