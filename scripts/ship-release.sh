@@ -13,10 +13,19 @@ readonly POLL_SECONDS="${POLL_SECONDS:-30}"
 # The CUDA build takes 95 minutes, and release.yml builds it again before it publishes anything.
 readonly NOT_AWAITED='^CUDA variant'
 
-release_prs() { # state -> number<TAB>merge commit<TAB>title, of this repository's own release PRs
-  gh pr list --repo "$GITHUB_REPOSITORY" --state "$1" --label "$PENDING" --base main \
-    --json number,title,mergeCommit,isCrossRepository \
-    --jq '.[] | select(.isCrossRepository | not) | [.number, .mergeCommit.oid // "-", .title] | @tsv'
+# The pulls API, not `gh pr list --label`: that asks the search index, which does not know a PR that
+# release-please labelled a second ago.
+release_prs() { # open|merged -> number<TAB>merge commit<TAB>title, of this repository's own release PRs
+  local state=open
+  [ "$1" = open ] || state=closed
+  gh api "repos/$GITHUB_REPOSITORY/pulls?state=$state&base=main&sort=updated&direction=desc&per_page=50" |
+    jq -r --arg which "$1" --arg label "$PENDING" --arg repository "$GITHUB_REPOSITORY" '
+      .[]
+      | select(.head.repo.full_name == $repository)
+      | select(any(.labels[]; .name == $label))
+      | select($which == "open" or .merged_at != null)
+      | [.number, (if .merged_at then .merge_commit_sha else "-" end), .title]
+      | @tsv'
 }
 
 tag_merged() {
