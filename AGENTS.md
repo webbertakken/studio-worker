@@ -291,15 +291,7 @@ Repo secrets required:
 
 ## Releasing
 
-- release-please runs with `skip-github-release: true`, so merging its
-  release PR bumps the version + changelog but does **not** tag.
-- A maintainer must then push the tag manually — that's what triggers
-  `release.yml` (cargo-dist) + `publish-crate.yml`:
-  `git tag -a studio-worker-v<X.Y.Z> -m "studio-worker <X.Y.Z>" <merge-sha> && git push origin studio-worker-v<X.Y.Z>`.
-- After tagging, relabel the merged release PR `autorelease: tagged`
-  (remove `autorelease: pending`) or the next release-please run aborts
-  with "untagged, merged release PRs outstanding".
-- Pre-1.0 a `feat` bumps the patch (`bump-patch-for-minor-pre-major`).
+- A merged fix releases itself; never tag or relabel by hand: [`docs/operations/release.md`](docs/operations/release.md#pipeline).
 
 ## Rules
 
