@@ -249,8 +249,8 @@ fn random_suffix() -> String {
     hex::encode(bytes)
 }
 
-/// One line to Spinner's slot log; a failure is ignored, the log is a record, never a reason to stop
-/// a job.
+/// One line to Spinner's slot log, in a single write, as Spinner and other workers append to it too; a
+/// failure is ignored, the log is a record, never a reason to stop a job.
 fn append_log(log: &Path, event: &str, fields: serde_json::Value) {
     let mut line = serde_json::json!({ "atMs": now_ms(), "event": event });
     if let (Some(line), serde_json::Value::Object(fields)) = (line.as_object_mut(), fields) {
@@ -260,7 +260,7 @@ fn append_log(log: &Path, event: &str, fields: serde_json::Value) {
         .create(true)
         .append(true)
         .open(log)
-        .and_then(|mut file| writeln!(file, "{line}"));
+        .and_then(|mut file| file.write_all(format!("{line}\n").as_bytes()));
     if let Err(err) = written {
         tracing::debug!(target: TRACE_TARGET, error = %err, "gpu slot: could not append to the slot log");
     }
@@ -654,6 +654,30 @@ mod tests {
 
     fn names(entries: &[&Entry]) -> Vec<String> {
         entries.iter().map(|e| e.name.clone()).collect()
+    }
+
+    /// Spinner and every worker of the machine append to one log, so a line goes in whole.
+    #[test]
+    fn lines_of_many_writers_never_mix_in_the_log() {
+        let home = tempfile::tempdir().unwrap();
+        let log = home.path().join("log.jsonl");
+        std::thread::scope(|scope| {
+            for writer in 0..8 {
+                let log = &log;
+                scope.spawn(move || {
+                    for turn in 0..50 {
+                        let fields = serde_json::json!({ "label": "an image", "writer": writer, "turn": turn });
+                        append_log(log, "queued", fields);
+                    }
+                });
+            }
+        });
+
+        let lines = fs::read_to_string(&log).unwrap();
+        let read = lines
+            .lines()
+            .filter(|line| serde_json::from_str::<serde_json::Value>(line).is_ok());
+        assert_eq!(read.count(), 400);
     }
 
     #[test]
