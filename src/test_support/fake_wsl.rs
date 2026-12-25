@@ -46,7 +46,7 @@ pub const GOOD_PROGRAM: &str = r#"#!/bin/sh
 echo '{"state":"connecting","jobs":0}'
 echo 'the program says hello' >&2
 while read -r line; do
-  echo "$line" >> "$1/heard"
+  printf '%s\n' "$line" >> "$1/heard"
   case "$line" in
     *'"main"'*) echo '{"state":"ready","jobs":0}' ;;
     *'"stop"'*) exit 0 ;;

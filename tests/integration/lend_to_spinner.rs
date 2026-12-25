@@ -144,6 +144,15 @@ impl Scene {
         self.until(&format!("{phase:?}"), |status| status.phase == phase)
     }
 
+    /// What the lender program was told, once it has been told `lines` lines.
+    #[track_caller]
+    fn heard(&self, lines: usize) -> Vec<serde_json::Value> {
+        self.until(&format!("told {lines} lines"), |_| {
+            self.windows.heard().len() >= lines
+        });
+        self.windows.heard()
+    }
+
     fn times_started(&self) -> usize {
         let starts = |call: &&String| call.starts_with("wsl -d Spinner-Lender --cd / --exec");
         self.windows.calls().iter().filter(starts).count()
@@ -177,7 +186,7 @@ fn a_computer_without_wsl_goes_all_the_way_with_one_code_one_yes_and_one_restart
     );
     let main = scene.spinner.credential();
     assert_eq!(
-        scene.windows.heard(),
+        scene.heard(2),
         [
             json!({ "main": { "address": main.address, "ca": main.ca, "token": main.token } }),
             json!({ "take": true }),
@@ -194,12 +203,13 @@ fn a_daemon_that_starts_again_goes_on_without_fetching_anything() {
     let mut scene = Scene::on(FakeWsl::ready());
     scene.join();
     scene.until_phase(LendingPhase::Ready);
+    scene.heard(2);
 
     scene.restart_the_daemon();
     scene.until_phase(LendingPhase::Ready);
     assert_eq!(scene.times_started(), 2);
     assert_eq!(scene.spinner.routes().len(), 2, "joined and fetched once");
-    assert_eq!(scene.windows.heard()[2], json!({ "stop": true }));
+    assert_eq!(scene.heard(3)[2], json!({ "stop": true }));
 }
 
 #[test]
@@ -223,8 +233,7 @@ fn it_takes_no_jobs_while_paused_or_while_somebody_is_there() {
     let status = scene.until_phase(LendingPhase::HeldBack);
     assert_eq!(status.detail.as_deref(), Some("this worker is paused"));
     let takes: Vec<_> = scene
-        .windows
-        .heard()
+        .heard(5)
         .into_iter()
         .filter_map(|line| line["take"].as_bool())
         .collect();
