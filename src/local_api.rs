@@ -19,15 +19,17 @@
 //!
 //! Defence, checked in order on every route except `GET /healthz`:
 //!
-//! 1. **Host allow-list** — must be loopback (DNS-rebinding guard).
-//! 2. **Origin allow-list** — when present, must be a loopback origin
+//! 1. **No sandbox** — a connection out of a sandbox on this machine is
+//!    refused, whatever token it carries: this API acts outside it.
+//! 2. **Host allow-list** — must be loopback (DNS-rebinding guard).
+//! 3. **Origin allow-list** — when present, must be a loopback origin
 //!    (CSRF guard; absent means a non-browser client and is allowed).
-//! 3. **Bearer token** — `Authorization: Bearer <token>`, compared in
+//! 4. **Bearer token** — `Authorization: Bearer <token>`, compared in
 //!    constant time.  The token is generated per install, persisted in
 //!    `config.toml`, and published to local clients via the owner-only
 //!    `local-api.json` discovery file in the worker's config dir.
 
-use std::net::SocketAddr;
+use std::net::{Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -69,9 +71,16 @@ pub const MAX_BODY_BYTES: usize = 1024 * 1024;
 /// mask as base64): a 4K PNG base is about 25 MiB, a third larger in base64.
 pub const MAX_IMAGE_BODY_BYTES: usize = 64 * 1024 * 1024;
 
+/// The loopback address a connection out of a sandbox comes from.
+/// Spinner's sandboxes give every one to this API this address, and the
+/// programs inside cannot pick another.
+const SANDBOX_PEER: Ipv4Addr = Ipv4Addr::new(127, 0, 83, 1);
+
 /// Why a request was denied before reaching its handler.
 #[derive(Debug, PartialEq, Eq)]
 enum Denial {
+    /// The connection comes out of a sandbox.
+    Sandbox,
     /// `Host` header present but not loopback — DNS rebinding.
     Host(String),
     /// `Origin` header present but not a loopback origin — CSRF.
@@ -117,6 +126,13 @@ fn token_matches(presented: &str, expected: &str) -> bool {
         return false;
     }
     a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
+/// The gate for the connection itself.  No sandbox is shown the token,
+/// so one that comes from there was found where it should not stand.
+fn deny_sandbox(peer: Option<&SocketAddr>) -> Option<Denial> {
+    peer.filter(|peer| peer.ip() == SANDBOX_PEER)
+        .map(|_| Denial::Sandbox)
 }
 
 /// The request gate, pure over extracted header values so every
@@ -511,7 +527,7 @@ impl LocalApi {
         let path = url.split('?').next().unwrap_or("/");
 
         // `GET /healthz` stays open: liveness only, no secrets.  Every
-        // other route passes the Host / Origin / token gate first.
+        // other route passes the sandbox / Host / Origin / token gate first.
         if !(method == Method::Get && path == "/healthz") {
             let header = |name: &'static str| {
                 request
@@ -520,14 +536,21 @@ impl LocalApi {
                     .find(|h| h.field.equiv(name))
                     .map(|h| h.value.as_str().to_string())
             };
-            let denial = deny_reason(
-                header("host").as_deref(),
-                header("origin").as_deref(),
-                header("authorization").as_deref(),
-                &self.token,
-            );
+            let denial = deny_sandbox(request.remote_addr()).or_else(|| {
+                deny_reason(
+                    header("host").as_deref(),
+                    header("origin").as_deref(),
+                    header("authorization").as_deref(),
+                    &self.token,
+                )
+            });
             if let Some(denial) = denial {
                 let (status, body) = match &denial {
+                    Denial::Sandbox => (
+                        403,
+                        "forbidden: a connection out of a sandbox may ask for GET /healthz alone"
+                            .to_string(),
+                    ),
                     Denial::Host(host) => {
                         (403, format!("forbidden: non-loopback Host header {host:?}"))
                     }
@@ -3423,6 +3446,42 @@ mod tests {
         assert_eq!(query_param("/daemon/logs", "after"), None);
     }
 
+    /// Any loopback address can be bound on Linux; elsewhere the pure
+    /// `deny_sandbox` test covers the rule.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_sandbox_gets_the_health_alone_whatever_token_it_carries() {
+        let h = Harness::start(seeded_catalog());
+        let sandbox = reqwest::blocking::Client::builder()
+            .local_address(std::net::IpAddr::from(SANDBOX_PEER))
+            .build()
+            .unwrap();
+        let ask = |method: reqwest::Method, path: &str| {
+            sandbox
+                .request(method, format!("{}{path}", h.url))
+                .bearer_auth(TEST_TOKEN)
+                .json(&synthetic_model("evil"))
+                .send()
+                .unwrap()
+        };
+
+        for (method, path) in [
+            (reqwest::Method::GET, "/models"),
+            (reqwest::Method::POST, "/models"),
+            (reqwest::Method::POST, "/image"),
+            (reqwest::Method::PUT, "/daemon/config"),
+            (reqwest::Method::POST, "/healthz"),
+        ] {
+            let res = ask(method, path);
+            assert_eq!(res.status(), 403, "{path}");
+            assert!(res.text().unwrap().contains("sandbox"), "{path}");
+        }
+
+        assert_eq!(ask(reqwest::Method::GET, "/healthz").status(), 200);
+        let models = h.get("/models").send().unwrap().text().unwrap();
+        assert!(!models.contains("evil"));
+    }
+
     #[test]
     fn healthz_needs_no_token() {
         let h = Harness::start(seeded_catalog());
@@ -3692,6 +3751,16 @@ mod tests {
         ] {
             assert!(!origin_is_loopback(bad), "{bad} should be rejected");
         }
+    }
+
+    #[test]
+    fn deny_sandbox_goes_by_the_address_alone() {
+        let from = |address: &str| deny_sandbox(Some(&address.parse().unwrap()));
+        assert_eq!(from("127.0.83.1:4000"), Some(Denial::Sandbox));
+        assert_eq!(from("127.0.0.1:4000"), None);
+        assert_eq!(from("127.0.83.10:4000"), None);
+        assert_eq!(from("[::1]:4000"), None);
+        assert_eq!(deny_sandbox(None), None);
     }
 
     #[test]
