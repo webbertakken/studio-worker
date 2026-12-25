@@ -85,6 +85,7 @@ bearer token). Details and shapes: [local API](../local-api.md#daemon-control).
 | `POST` | `/daemon/pause`, `/daemon/resume` | the runtime pause toggle |
 | `GET`, `PUT` | `/daemon/config` | the operator-editable config; `PUT` validates, saves, applies |
 | `POST` | `/daemon/registration/reset` | clear a rejected registration and ask again |
+| `POST` | `/daemon/update/check`, `/daemon/update/install` | look for a [newer version](#updates); install it |
 | `POST` | `/daemon/shutdown` | stop the daemon gracefully |
 | `GET` | `/jobs/:id/log` | the job's log lines |
 | `GET` | `/jobs/:id/thumbnail` | the job's thumbnail (`image/png`) |
@@ -186,10 +187,29 @@ Every install method ends with the tray UI running:
   `step` `download`, `verify`, `extract` or `swap`. A failure the operating system caused (access
   denied, the file in use, flagged by the antivirus, blocked by policy) reaches the worker's log,
   and so the studio, as "update blocked by the OS: <reason>"; any other reads "update failed: …".
-- **When the auto-updater checks.** Every `auto_update_interval_secs` (30 min), whether or not a job
-  runs; each check logs under `auto-update`: "up to date at <v>", "update available <a> -> <b>;
-  applying", "check failed: …", or the waiting lines below. It used to skip the whole check while a
-  job ran, and a worker busy all day (PCWebber) never updated.
+- **When it checks and what it reports**: [updates](#updates).
+- **From source** (`cargo install studio-worker`): run `studio-worker setup` once.
+
+### Updates
+
+The daemon keeps the worker on the newest release (`updater.rs`). Nobody can turn that off or set
+it otherwise: a worker with a wrong interval or feed stays on an old version with nobody there to
+see it. What an older version stored about updates in `config.toml` is ignored, and gone at the
+next save.
+
+- **On its own**: every 30 minutes (`CHECK_INTERVAL`), whether or not a job runs, it checks the
+  release feed and installs what it finds. It runs beside the studio session, not inside it, so a
+  worker that waits for approval, was rejected or cannot reach the studio updates all the same.
+  Pre-releases and drafts do not count. A debug build checks only when asked, so a release never
+  replaces the build a developer is running.
+- **When asked**: the Worker page's update button. `POST /daemon/update/check` looks for a newer
+  version and leaves it; `POST /daemon/update/install` looks and installs. Both answer at once with
+  the status; asked while the updater is at work, they change nothing.
+- **Where it is** (`update` in the snapshot, by `phase`): `idle`, `checking`, `upToDate`,
+  `available`, `waitingForJob`, `installing`, `restarting`, `checkFailed`, `installFailed`.
+- Each check logs under `auto-update`, on the Logs page and to the studio: "up to date at <v>",
+  "update available <a> -> <b>", "check failed: …", or the waiting lines below.
+- **Jobs come first**:
   - A newer version found while a job runs waits for it ("update <a> -> <b> waits for the running
     job to end"). Meanwhile the WS session turns new offers away as `busy` ("worker is installing
     an update"), which the studio requeues with no attempt counted, so the running job is the last
@@ -200,7 +220,8 @@ Every install method ends with the tray UI running:
     installs.
   - A job still running after 30 min (`UPDATE_DRAIN_LIMIT`) is left alone: "gave up waiting"
     (warn), offers and lent jobs flow again, and the next check tries again.
-- **From source** (`cargo install studio-worker`): run `studio-worker setup` once.
+
+### Setup
 
 `studio-worker setup`:
 
@@ -495,7 +516,9 @@ The worker's identity and health on one page (formerly Status and About):
 - Hardware: GPU runtime, VRAM total, VRAM threshold per claim, memory held by loaded models;
 - Local API: its URL;
 - About: tray UI and daemon versions (they differ after the daemon updated itself until the
-  UI restarts), Sentry release, config path (copyable), **Check for updates**.
+  UI restarts), Sentry release, config path (copyable), and one button for [updates](#updates): **Check
+  for updates** until a newer version is there, then **Install <version>**. The line beside it says
+  where the update is; neither moves the other.
 
 #### Logs
 
@@ -506,7 +529,7 @@ The worker's identity and health on one page (formerly Status and About):
 
 #### Config
 
-- One card per section: Connection, Worker (VRAM threshold, **Memory ceiling (GB)**), Auto-update, Models, Start-up (**Start with my
+- One card per section: Connection, Worker (VRAM threshold, **Memory ceiling (GB)**), Models, Start-up (**Start with my
   machine**, **Start the window minimised**, both on by default; **Only utilise when I'm not using
   this computer**, experimental and off by default, see [user presence](user-presence.md)), sent to the daemon
   with **Save** (it validates, saves and applies them); and This window (appearance, reduce motion,

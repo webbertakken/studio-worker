@@ -103,14 +103,14 @@ runtime.rs::run       (the daemon; `ui::run` is the tray UI client)
    +--> 1. config::load              (config.rs)
    +--> 2. daemon_lock::acquire      (one daemon per config dir; a second exits 0)
    +--> 3. spawn_local_api           (local API + model host + stream listener, with DaemonControl)
-   +--> 4. serve_studio
+   +--> 4. updater::Updater::spawn   (release-feed poll + re-exec, beside the studio)
+   +--> 5. serve_studio
               |
               +--> ensure_registered  (auto_register::tick in a loop until Approved;
               |                        a rejection waits for a reset, local serving continues)
-              +--> run_loops          (spawns the WS session + auto-updater)
+              +--> run_loops          (the WS session)
                      |
                      +--> ws::session::spawn_ws_session  (heartbeats, claim, complete, fail, logs)
-                     +--> runtime::spawn_auto_updater    (release-feed poll + re-exec)
 
 ui::run (tray UI)
    |
@@ -125,10 +125,10 @@ The CLI surface from [`src/cli.rs`](../../src/cli.rs):
 | Subcommand | What it does |
 |---|---|
 | `setup` | Finish an install: the tray UI's login entry, start the tray UI detached, print guidance (the installers run it) |
-| `run` (hidden) | The daemon: local API + model host, ensure registered, then the WS session + auto-updater.  Started by the tray UI; not an install method |
+| `run` (hidden) | The daemon: local API + model host, the updater, ensure registered, then the WS session.  Started by the tray UI; not an install method |
 | `ui` (feature `ui`) | The tray UI: egui window + tray + notifications, a client of the daemon (starts one when absent) |
 | `register` | Persist api-base-url / clear state (`--reset`).  **No HTTP** — the next `run`/`ui` actually auto-registers |
-| `status` | Print config path, registration state, threshold, auto-update toggle |
+| `status` | Print config path, registration state, threshold |
 | `set-threshold <gb>` | Update `vram_threshold_gb` |
 | `config` | Dump the resolved config |
 | `check-update` | One-shot release-feed poll, doesn't install |
@@ -143,8 +143,9 @@ src/
 ├── lib.rs            Module re-exports + run_cli dispatch table.
 ├── cli.rs            clap definitions.  Tested in-module.
 ├── config.rs         Config struct + load/save (per-OS `ProjectDirs` config dir).
-├── runtime.rs        run/run_loops/register/status/format_status, the auto-update tick,
+├── runtime.rs        run/run_loops/register/status/format_status,
 │                     the ensure_registered helper, WorkerObservers, JobOutcome.
+├── updater.rs        When to update: the 30-minute check, requests, waiting for jobs, progress.
 ├── auto_register.rs  State machine (Pristine/Pending/Approved/Rejected) + tick().
 │                     install_id + registration_secret generation; SHA-256 hashing.
 ├── http.rs           Thin reqwest::blocking wrapper.  Two methods left now:
@@ -241,7 +242,7 @@ src/
     ├── pages/
     │   ├── jobs.rs   Running slot + history by day, filters; detail pane, larger image.
     │   ├── models.rs GPU memory summary; models grouped by loader; Load / Unload / Retry.
-    │   ├── worker.rs State, registration, studio, hardware, local API, about, update check.
+    │   ├── worker.rs State, registration, studio, hardware, local API, about, updates.
     │   ├── logs.rs   Level filter + search + follow + copy, windowed.
     │   └── config.rs Operator-editable fields (Save goes to the daemon) + window prefs.
     ├── tray.rs       3-variant icon (idle/busy/disconnected), menu factory.
@@ -627,10 +628,6 @@ never reads them in-process.
 | `auto_start` | `true` | Tray UI starts at login (Start with my machine) |
 | `start_minimised` | `true` | Tray UI window starts minimised |
 | `only_when_idle` | `false` | Experimental: take studio work only while the person is away |
-| `auto_update_enabled` | `true` | Check the GitHub release feed |
-| `auto_update_interval_secs` | `1800` | How often (default 30 min) |
-| `auto_update_feed` | release URL | GitHub feed to poll |
-| `auto_update_prerelease` | `false` | Track pre-releases |
 | `models_root` | `~/models` (resolved at load) | Where downloaded model files live |
 
 **Internal state** (persisted but not exposed in the UI; the
@@ -705,9 +702,9 @@ on Jobs.
 |---|---|
 | **Jobs** | A running slot that is always reserved (one glowing card per running job, or an empty card), then every finished job (studio and local) grouped by day with All / Studio / Local filters.  Cards have a fixed height: a thumbnail or kind glyph, the prompt, kind and model, source, time and duration, an outcome pill.  The detail pane shows the selected job: image (click for a larger view), facts, whole prompt, failure reason, and its log (monospace, levels coloured, wrapping, selectable, Copy log).  `↑` / `↓` move the selection. |
 | **Models** | GPU memory held (one bar segment per loaded model), then models kept in memory (in-process loader) and models loaded per job, in catalogue order: state, name and id, kind, engine, estimate, resident pin, exclusive group, since, error; one action (Load / Unload / Retry). |
-| **Worker** | State with **Pause / Resume**; registration (worker id, or Initialising / Pending with request id + copy / Rejected with reason + **Reset registration**); studio connection, last heartbeat, API URL; GPU runtime, VRAM total / threshold, memory held; local API URL; tray UI and daemon versions, Sentry release, config path, manual "Check for updates". |
+| **Worker** | State with **Pause / Resume**; registration (worker id, or Initialising / Pending with request id + copy / Rejected with reason + **Reset registration**); studio connection, last heartbeat, API URL; GPU runtime, VRAM total / threshold, memory held; local API URL; tray UI and daemon versions, Sentry release, config path, **Check for updates** / **Install <version>**. |
 | **Logs** | Everything the daemon logs at info and up (level filter, search, follow, copy), from the daemon's worker log ring. |
-| **Config** | The operator-editable subset of `Config` in cards (Connection / Worker / Auto-update / Models / Start-up: Start with my machine, Start the window minimised, Only utilise when I'm not using this computer); Save sends it to the daemon (`PUT /daemon/config`), which validates, saves and applies it.  This window: theme (dark by default, light, follow system), reduce motion, notifications, stored at once in `<config dir>/ui.toml`. |
+| **Config** | The operator-editable subset of `Config` in cards (Connection / Worker / Models / Start-up: Start with my machine, Start the window minimised, Only utilise when I'm not using this computer); Save sends it to the daemon (`PUT /daemon/config`), which validates, saves and applies it.  This window: theme (dark by default, light, follow system), reduce motion, notifications, stored at once in `<config dir>/ui.toml`. |
 
 Both themes meet WCAG 2.2 AA contrast (tests in
 [`src/ui/theme.rs`](../../src/ui/theme.rs)); errors show where they
@@ -757,17 +754,16 @@ page (stored with the window's preferences in `ui.toml`).
 
 ## Auto-update
 
-[`src/update.rs`](../../src/update.rs) + the `spawn_auto_updater`
-loop in `runtime.rs`.
+[`src/update.rs`](../../src/update.rs) + the `Updater` in
+[`src/updater.rs`](../../src/updater.rs); when it checks and what it reports:
+[updates](../runtime/daemon-and-tray.md#updates).
 
-Every `auto_update_interval_secs` (default 30 min):
+Every 30 minutes, and on request:
 
-1. Confirm no job is in flight (the shared `busy: AtomicBool` from
-   the WS session).
-2. GET the configured `auto_update_feed` (GitHub Releases API by
-   default).
-3. Compare highest published semver to `AGENT_VERSION`.
-4. If newer:
+1. GET `RELEASE_FEED` (GitHub Releases API).
+2. Compare highest published semver to `AGENT_VERSION`.
+3. If newer, and an install is wanted:
+   - Wait for the running job to end and hold the one-job slot.
    - Pick the build variant (`op="variant"`): a CUDA build stays CUDA, falling back to CPU
      with a warning only when the release ships no CUDA archive for its target; a CPU build
      moves to CUDA when the release ships one and the NVIDIA driver (`libcuda.so.1`) loads.  See
@@ -788,12 +784,8 @@ Every `auto_update_interval_secs` (default 30 min):
    - On Windows: spawn the successor + exit, since `execvp` isn't
      a clean fit.
 
-The flow short-circuits when `auto_update_enabled = false` or when
-the worker is mid-job.  Between checks the idle wait is stop-aware: it
-re-polls the shared `stop` flag every `AUTO_UPDATE_SHUTDOWN_TICK`
-(default 250 ms) via `wait_with_stop`, so a SIGTERM / SIGINT during the
-idle window stops the worker promptly instead of blocking
-`run_loops`' join for a whole `auto_update_tick`.  The
+Between checks, and while it waits for a job, the updater keeps looking at the
+shared `stop` flag, so a SIGTERM / SIGINT stops the worker promptly.  The
 `RealRunner::{download, run_installer}`
 + `restart_self` paths are tested through a fake `UpdateRunner`
 trait — they're excluded from the 90% coverage gate

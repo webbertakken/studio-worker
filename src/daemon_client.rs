@@ -13,6 +13,7 @@ use serde::Deserialize;
 use crate::daemon_api::{DaemonStatus, EditableConfig, ErrorBody, LogsPage, ModelEntry};
 use crate::job_log::JobLog;
 use crate::lending::wire::LendingChange;
+use crate::updater::{UpdateRequest, UpdateStatus};
 
 /// Per-request timeout.  Every route the UI calls answers at once; a
 /// daemon that takes longer is treated as unreachable.
@@ -214,6 +215,15 @@ impl DaemonClient {
         self.send(self.http.delete(url)).map(drop)
     }
 
+    /// Ask the daemon to look for a newer version, and to install it when `request` says so;
+    /// answers where it is with that.
+    pub fn update(&self, request: UpdateRequest) -> Result<UpdateStatus, ClientError> {
+        self.json(self.post(match request {
+            UpdateRequest::Check => "/daemon/update/check",
+            UpdateRequest::Install => "/daemon/update/install",
+        }))
+    }
+
     pub fn shutdown(&self) -> Result<(), ClientError> {
         self.send(self.post("/daemon/shutdown")).map(drop)
     }
@@ -303,12 +313,25 @@ mod tests {
         edit.vram_threshold_gb = 9.0;
         assert_eq!(client.put_config(&edit).unwrap().vram_threshold_gb, 9.0);
 
-        edit.auto_update_interval_secs = 1;
+        edit.vram_threshold_gb = -1.0;
         let err = client.put_config(&edit).unwrap_err();
         assert!(
             matches!(err, ClientError::Refused { status: 400, ref code, .. } if code == "invalid_config"),
             "{err}"
         );
+    }
+
+    #[test]
+    fn an_update_is_asked_for_and_its_progress_shows_in_the_status() {
+        let daemon = DaemonHarness::start();
+        let client = daemon.client();
+        assert_eq!(client.status().unwrap().update, UpdateStatus::Idle);
+        let answer = client.update(UpdateRequest::Check).unwrap();
+        assert_eq!(answer, UpdateStatus::Checking);
+        assert_eq!(client.status().unwrap().update, UpdateStatus::Checking);
+        // Already at work: nothing is added, and nothing fails.
+        let answer = client.update(UpdateRequest::Install).unwrap();
+        assert_eq!(answer, UpdateStatus::Checking);
     }
 
     #[test]

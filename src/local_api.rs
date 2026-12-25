@@ -1394,6 +1394,14 @@ impl LocalApi {
                     Err(err) => respond_error(request, 409, "not_rejected", &err.to_string()),
                 }
             }
+            (Method::Post, "/daemon/update/check") => {
+                let status = control.updates.ask(crate::updater::UpdateRequest::Check);
+                respond_serialised(request, 202, &status)
+            }
+            (Method::Post, "/daemon/update/install") => {
+                let status = control.updates.ask(crate::updater::UpdateRequest::Install);
+                respond_serialised(request, 202, &status)
+            }
             (Method::Post, "/daemon/shutdown") => {
                 control.shutdown();
                 respond_json(request, 202, &serde_json::json!({ "ok": true }))

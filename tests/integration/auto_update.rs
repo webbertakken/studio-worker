@@ -56,7 +56,7 @@ async fn check_reports_up_to_date_when_no_newer_release() {
 
     let feed = format!("{}/releases", server.uri());
     let current = Version::new(0, 1, 0);
-    let outcome = std::thread::spawn(move || update::check(&feed, &current, false))
+    let outcome = std::thread::spawn(move || update::check(&feed, &current))
         .join()
         .unwrap()
         .unwrap();
@@ -82,7 +82,7 @@ async fn check_reports_newer_available() {
 
     let feed = format!("{}/releases", server.uri());
     let current = Version::new(0, 1, 0);
-    let outcome = std::thread::spawn(move || update::check(&feed, &current, false))
+    let outcome = std::thread::spawn(move || update::check(&feed, &current))
         .join()
         .unwrap()
         .unwrap();
@@ -114,7 +114,7 @@ async fn check_reports_newer_with_live_component_prefixed_tags() {
 
     let feed = format!("{}/releases", server.uri());
     let current = Version::new(0, 4, 1);
-    let outcome = std::thread::spawn(move || update::check(&feed, &current, false))
+    let outcome = std::thread::spawn(move || update::check(&feed, &current))
         .join()
         .unwrap()
         .unwrap();
@@ -128,7 +128,7 @@ async fn check_reports_newer_with_live_component_prefixed_tags() {
 }
 
 #[tokio::test]
-async fn check_skips_prereleases_by_default() {
+async fn check_skips_prereleases() {
     let server = MockServer::start().await;
     let body = serde_json::json!([
         release("v0.1.0", false, false),
@@ -142,23 +142,11 @@ async fn check_skips_prereleases_by_default() {
 
     let feed = format!("{}/releases", server.uri());
     let current = Version::new(0, 1, 0);
-    let outcome = std::thread::spawn(move || update::check(&feed, &current, false))
+    let outcome = std::thread::spawn(move || update::check(&feed, &current))
         .join()
         .unwrap()
         .unwrap();
     assert!(matches!(outcome, update::CheckOutcome::UpToDate { .. }));
-
-    // Opt-in to prereleases and the same feed now reports an upgrade.
-    let feed = format!("{}/releases", server.uri());
-    let current = Version::new(0, 1, 0);
-    let outcome = std::thread::spawn(move || update::check(&feed, &current, true))
-        .join()
-        .unwrap()
-        .unwrap();
-    assert!(matches!(
-        outcome,
-        update::CheckOutcome::NewerAvailable { .. }
-    ));
 }
 
 #[tokio::test]
@@ -176,7 +164,7 @@ async fn check_skips_drafts() {
 
     let feed = format!("{}/releases", server.uri());
     let current = Version::new(0, 1, 0);
-    let outcome = std::thread::spawn(move || update::check(&feed, &current, false))
+    let outcome = std::thread::spawn(move || update::check(&feed, &current))
         .join()
         .unwrap()
         .unwrap();
@@ -195,7 +183,7 @@ async fn check_accepts_latest_endpoint_object_shape() {
 
     let feed = format!("{}/releases/latest", server.uri());
     let current = Version::new(0, 1, 0);
-    let outcome = std::thread::spawn(move || update::check(&feed, &current, false))
+    let outcome = std::thread::spawn(move || update::check(&feed, &current))
         .join()
         .unwrap()
         .unwrap();
@@ -229,7 +217,7 @@ async fn check_surfaces_5xx_from_feed() {
         .await;
     let feed = format!("{}/releases", server.uri());
     let current = Version::new(0, 1, 0);
-    let err = std::thread::spawn(move || update::check(&feed, &current, false))
+    let err = std::thread::spawn(move || update::check(&feed, &current))
         .join()
         .unwrap()
         .unwrap_err();

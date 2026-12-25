@@ -29,7 +29,6 @@ fn polling_cfg(api: &str) -> Config {
         api_base_url: api.into(),
         worker_id: None,
         auth_token: None,
-        auto_update_enabled: false,
         install_id: Some("install-abc".into()),
         registration_request_id: Some("rr-gate".into()),
         registration_secret: Some("secret-xyz".into()),

@@ -79,6 +79,7 @@ pub mod types;
 pub mod ui;
 pub mod ui_log;
 pub mod update;
+pub mod updater;
 pub mod variant;
 pub mod vision;
 pub mod voice_samples;
@@ -160,7 +161,7 @@ pub async fn run_cli(args: cli::Cli) -> anyhow::Result<()> {
         cli::Command::Setup => setup::setup(args.config.as_deref()),
         cli::Command::SetThreshold { gb } => runtime::set_threshold(args.config.as_deref(), gb),
         cli::Command::Config => runtime::show_config(args.config.as_deref()),
-        cli::Command::CheckUpdate => runtime::check_update(args.config.as_deref()).await,
+        cli::Command::CheckUpdate => updater::check_update(updater::RELEASE_FEED).await,
         cli::Command::Ui => run_ui(args.config.as_deref()).await,
         // `main` serves it before any logging starts: stdout carries protocol lines only.
         cli::Command::LlamaServe => {

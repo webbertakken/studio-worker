@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.4.68](https://github.com/webbertakken/studio-worker/compare/studio-worker-v0.4.67...studio-worker-v0.4.68) (2026-12-25)
+
+
+### Bug Fixes
+
+* a slot log line is written in one piece ([#379](https://github.com/webbertakken/studio-worker/issues/379)) ([1bbd42f](https://github.com/webbertakken/studio-worker/commit/1bbd42fd14ed3c3de30af63ecd79acd8f249b46e))
+
+## [0.4.67](https://github.com/webbertakken/studio-worker/compare/studio-worker-v0.4.66...studio-worker-v0.4.67) (2026-12-25)
+
+
+### Features
+
+* every worker keeps itself up to date ([#381](https://github.com/webbertakken/studio-worker/issues/381)) ([6847921](https://github.com/webbertakken/studio-worker/commit/6847921b26a250fcbbcfbcce98133d49a5390ea8))
+
 ## [0.4.66](https://github.com/webbertakken/studio-worker/compare/studio-worker-v0.4.65...studio-worker-v0.4.66) (2026-12-25)
 
 

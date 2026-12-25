@@ -184,7 +184,6 @@ async fn run_jobs(
         api_base_url: format!("http://{addr}"),
         worker_id: Some("w-test".into()),
         auth_token: Some("tok-test".into()),
-        auto_update_enabled: false,
         ws_reconnect_attempts: Some(1),
         ..Config::default()
     };

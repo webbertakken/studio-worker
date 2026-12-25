@@ -135,7 +135,6 @@ fn start_worker(at: SocketAddr) -> Running {
         api_base_url: format!("http://{at}/"),
         worker_id: Some("w-test".into()),
         auth_token: Some("tok-test".into()),
-        auto_update_enabled: false,
         ws_reconnect_attempts: Some(5),
         ..Config::default()
     });
