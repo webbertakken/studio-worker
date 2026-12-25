@@ -9,8 +9,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use parking_lot::Mutex;
+
+use super::awake::{Awake, Stand};
 use super::main_link::{self, Computer, Environment, Image, MainError};
-use super::program::{Doing, Heard, LenderProgram, REPLACED};
+use super::program::{Doing, Heard, LenderProgram, Said, REPLACED};
 use super::wire::{LendingPhase, Main};
 use super::wsl::{Tools, Wsl};
 use super::{Lending, TRACE_TARGET};
@@ -33,6 +36,8 @@ pub struct Timing {
     pub settled: Duration,
     /// How long the program may take to stop.  Safe range 5..=60 s.
     pub stop_grace: Duration,
+    /// How long this computer stays awake while the main is out of reach.  Safe range 10 min..=2 h.
+    pub awake_without_main: Duration,
 }
 
 impl Default for Timing {
@@ -43,6 +48,7 @@ impl Default for Timing {
             longest_wait: Duration::from_secs(300),
             settled: Duration::from_secs(60),
             stop_grace: Duration::from_secs(10),
+            awake_without_main: Duration::from_secs(30 * 60),
         }
     }
 }
@@ -59,6 +65,7 @@ pub struct Keeper {
     /// What it tells the updater: jobs run, or may start at any moment.
     pub lent_jobs: Arc<AtomicBool>,
     pub presence: PresenceSlot,
+    pub awake: Mutex<Awake>,
     /// The daemon ends.
     pub stop: Arc<AtomicBool>,
     pub log: PathBuf,
@@ -107,6 +114,7 @@ pub fn start(control: &mut DaemonControl, observers: &WorkerObservers) -> Option
         update_pending: observers.update_pending.clone(),
         lent_jobs: observers.lent_jobs.clone(),
         presence: observers.user_presence.clone(),
+        awake: Mutex::new(Awake::of_this_computer()),
         stop: control.stop.clone(),
         log,
         timing: Timing::default(),
@@ -168,6 +176,7 @@ impl Keeper {
                 Halt::Wish => {}
                 Halt::Needs(phase, detail) => {
                     self.lending.show(phase, 0, detail);
+                    self.stand(Stand::Rests);
                     self.wait(seen, None);
                     memory.failures = 0;
                 }
@@ -211,6 +220,7 @@ impl Keeper {
 
     fn steps(&self, memory: &mut Memory) -> Result<Halt, Halt> {
         let main = self.joined()?;
+        self.keep_awake(None);
         self.see_to_wsl(memory)?;
         self.see_to_environment(&main)?;
         self.run_program(&main, memory)
@@ -373,6 +383,7 @@ impl Keeper {
         let mut refusal = None;
         let mut said = None;
         loop {
+            self.keep_awake(said.as_ref().map(|said: &Said| said.state));
             if self.ends() || !self.lending.kept().on {
                 program.stop(self.timing.stop_grace);
                 return Ok(Halt::Wish);
@@ -429,7 +440,7 @@ impl Keeper {
     }
 
     /// Show what the program does, in the light of whether it may.
-    fn show_doing(&self, said: Option<&super::program::Said>, held: Option<&'static str>) {
+    fn show_doing(&self, said: Option<&Said>, held: Option<&'static str>) {
         let Some(said) = said else { return };
         let (phase, detail) = match (said.state, held) {
             (Doing::Connecting, _) => (LendingPhase::Connecting, said.detail.clone()),
@@ -497,6 +508,24 @@ impl Keeper {
         Halt::Needs(LendingPhase::Off, detail)
     }
 
+    // --- Awake ---------------------------------------------------------------------------
+
+    /// Stay awake while the program does this, if it runs; a pause lets go once no job runs.
+    fn keep_awake(&self, doing: Option<Doing>) {
+        self.stand(match doing {
+            Some(Doing::Running) => Stand::Lends,
+            _ if self.paused.load(Ordering::SeqCst) => Stand::Rests,
+            Some(Doing::Ready) => Stand::Lends,
+            _ => Stand::Tries,
+        });
+    }
+
+    fn stand(&self, stand: Stand) {
+        self.awake
+            .lock()
+            .look(stand, self.timing.awake_without_main);
+    }
+
     // --- Its own time --------------------------------------------------------------------
 
     fn ends(&self) -> bool {
@@ -508,6 +537,10 @@ impl Keeper {
     fn wait(&self, seen: u64, patience: Option<Duration>) -> bool {
         let until = patience.map(|patience| Instant::now() + patience);
         while !self.ends() {
+            // With an end to it, it is a wait for the next try.
+            if patience.is_some() {
+                self.keep_awake(None);
+            }
             let left = until.map(|until| until.saturating_duration_since(Instant::now()));
             if left == Some(Duration::ZERO) {
                 return false;
