@@ -2,6 +2,7 @@
 //! (testable without egui) and a thin `render` that draws it.
 
 pub mod config;
+pub mod home;
 pub mod jobs;
 pub mod lending;
 pub mod logs;

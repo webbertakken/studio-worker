@@ -31,6 +31,7 @@ pub const PAUSE_WIDTH: f32 = 104.0;
 /// The rail icon of a page.
 pub fn page_icon(page: Page) -> Icon {
     match page {
+        Page::Home => Icon::Home,
         Page::Jobs => Icon::Jobs,
         Page::Models => Icon::Models,
         Page::Worker => Icon::Worker,
@@ -39,9 +40,16 @@ pub fn page_icon(page: Page) -> Icon {
     }
 }
 
-/// The page `Ctrl+1` … `Ctrl+5` picks this frame, if any.
+/// The page `Ctrl+1` … `Ctrl+6` picks this frame, if any.
 pub fn page_shortcut(ctx: &egui::Context) -> Option<Page> {
-    const KEYS: [Key; 5] = [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5];
+    const KEYS: [Key; Page::ALL.len()] = [
+        Key::Num1,
+        Key::Num2,
+        Key::Num3,
+        Key::Num4,
+        Key::Num5,
+        Key::Num6,
+    ];
     ctx.input_mut(|i| {
         KEYS.iter().enumerate().find_map(|(n, key)| {
             i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, *key))
@@ -62,7 +70,7 @@ pub fn rail(ui: &mut egui::Ui, current: Page, version: &str) -> Option<Page> {
         ui.label(RichText::new("worker").small().color(p.muted));
     });
     ui.add_space(14.0);
-    for page in [Page::Jobs, Page::Models, Page::Worker] {
+    for page in [Page::Home, Page::Jobs, Page::Models, Page::Worker] {
         if rail_item(ui, page, current) {
             picked = Some(page);
         }
@@ -141,7 +149,7 @@ pub fn header(ui: &mut egui::Ui, pulse: &Pulse, glow: f32) -> Option<bool> {
     let activity_rect = egui::Rect::from_min_max(
         full.min,
         egui::pos2(
-            (full.right() - right_w).max(full.left() + 120.0),
+            (full.right() - right_w - 16.0).max(full.left() + 120.0),
             full.bottom(),
         ),
     );
@@ -331,7 +339,7 @@ mod tests {
             events: vec![
                 egui::Event::ModifiersChanged(Modifiers::COMMAND),
                 egui::Event::Key {
-                    key: Key::Num4,
+                    key: Key::Num5,
                     physical_key: None,
                     pressed: true,
                     repeat: false,

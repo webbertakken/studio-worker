@@ -127,7 +127,10 @@ carries a credential:
   "tally": {                                 // completed studio jobs, per kind
     "today": { "image": 12, "llm": 3 },      // on the daemon's local day
     "total": { "image": 1204, "llm": 80 },
-    "since": "2026-05-12"                    // the day counting began; null before
+    "since": "2026-05-12",                   // the day counting began; null before
+    "days": [                                // days with jobs among the last 371, oldest first
+      { "day": "2026-05-12", "jobs": { "image": 4 }, "workedMs": 61200 }
+    ]
   },
   "lending": {                               // absent on a computer that cannot lend to a Spinner
     "on": true, "onlyWhenIdle": false,

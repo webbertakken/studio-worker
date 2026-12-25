@@ -25,6 +25,11 @@ use super::{
     page::Page,
     pages::{
         config::{self as config_page, ConfigDraft, LendingInputs},
+        home::{
+            self as home_page,
+            view::{HomeInputs, HomeView},
+            HomeAction, HomeContext, HomeState,
+        },
         jobs::{self as jobs_page, JobsContext, JobsState},
         lending::LendingCard,
         logs::{self as logs_page, LogFilter},
@@ -120,6 +125,7 @@ pub struct App {
     pending_save: PendingSave,
     log_filter: LogFilter,
     about_state: AboutState,
+    home: HomeState,
     jobs: JobsState,
     /// `STUDIO_WORKER_UI_JOB`: a job to select once it shows up.
     initial_job: Option<String>,
@@ -166,6 +172,7 @@ impl App {
             pending_save: Arc::default(),
             log_filter: LogFilter::default(),
             about_state: AboutState::default(),
+            home: HomeState::default(),
             jobs: JobsState::default(),
             initial_job: std::env::var("STUDIO_WORKER_UI_JOB").ok(),
             last_notified: None,
@@ -355,6 +362,7 @@ impl App {
             return;
         }
         match self.page {
+            Page::Home => reading_column(ui, "home", |ui| self.render_home(ui, glow)),
             Page::Jobs => self.render_jobs(ui),
             Page::Models => reading_column(ui, "models", |ui| self.render_models(ui)),
             Page::Worker => {
@@ -435,6 +443,55 @@ impl App {
         &self.deps
     }
 
+    fn render_home(&mut self, ui: &mut egui::Ui, glow: f32) {
+        let replica = &self.deps.replica;
+        let jobs = jobs_page::JobsView::build(&replica.observers);
+        let tally = replica
+            .status
+            .lock()
+            .as_ref()
+            .map(|s| s.tally.clone())
+            .unwrap_or_default();
+        let registration = worker_page::RegistrationView::build(
+            &replica.cfg.lock(),
+            replica.registered(),
+            &replica.registration.lock(),
+        );
+        let view = HomeView::build(HomeInputs {
+            tally: &tally,
+            jobs: &jobs,
+            registration: &registration,
+            paused: replica.paused.load(Ordering::SeqCst),
+            today: chrono::Local::now().date_naive(),
+        });
+        let action = home_page::render(
+            ui,
+            &view,
+            HomeContext {
+                jobs: &jobs,
+                thumbnails: &replica.observers.thumbnails,
+                textures: &mut self.jobs.textures,
+                state: &mut self.home,
+                glow,
+                reduce_motion: self.prefs.reduce_motion,
+            },
+        );
+        match action {
+            Some(HomeAction::OpenJob(id)) => self.open_job(&id),
+            Some(HomeAction::Open(page)) => self.page = page,
+            None => {}
+        }
+    }
+
+    /// Show the Jobs page with `job_id` selected and in view.
+    fn open_job(&mut self, job_id: &str) {
+        let replica = &self.deps.replica;
+        *replica.selected_log.lock() = None;
+        *replica.selected_job.lock() = Some(job_id.to_string());
+        self.jobs.reveal(job_id);
+        self.page = Page::Jobs;
+    }
+
     fn render_jobs(&mut self, ui: &mut egui::Ui) {
         let replica = &self.deps.replica;
         let view = jobs_page::JobsView::build(&replica.observers);
@@ -490,7 +547,6 @@ impl App {
         let replica = &self.deps.replica;
         let status = replica.status.lock().clone();
         let facts = offline.is_none().then(|| {
-            let tally = status.as_ref().map(|s| s.tally.clone()).unwrap_or_default();
             let cfg = replica.cfg.lock();
             let registration = replica.registration.lock().clone();
             let session = replica.observers.session_state.lock().clone();
@@ -506,7 +562,6 @@ impl App {
                 vram_total_gb: status.as_ref().map_or(0.0, |s| s.vram_total_gb),
                 held_gb: pulse.gpu.map_or(0.0, |g| g.held_gb),
                 local_api_url: replica.observers.local_api_url.lock().clone(),
-                tally: &tally,
             })
         });
         let about = worker_page::AboutView::build(
@@ -606,7 +661,7 @@ fn reading_column(ui: &mut egui::Ui, id: &str, add: impl FnOnce(&mut egui::Ui)) 
         .id_salt(id)
         .auto_shrink([false, false])
         .show(ui, |ui| {
-            ui.set_max_width(READING_WIDTH);
+            ui.set_max_width(ui.available_width().min(READING_WIDTH));
             add(ui);
         });
 }
@@ -771,9 +826,43 @@ mod tests {
     }
 
     #[test]
-    fn the_window_opens_on_jobs() {
+    fn the_window_opens_on_home() {
         let app = App::new(mock_deps());
+        assert_eq!(app.current_page(), Page::Home);
+    }
+
+    #[test]
+    fn a_reading_column_never_outgrows_its_window() {
+        for (window, column) in [(828.0, 828.0), (1600.0, READING_WIDTH)] {
+            let ctx = egui::Context::default();
+            let mut width = 0.0;
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(window, 600.0),
+                )),
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                let room = ui.available_width();
+                reading_column(ui, "t", |ui| width = ui.available_width());
+                assert!(width <= room, "{width} in {room}");
+            });
+            out.textures_delta.clear();
+            assert!(width <= column, "{width}");
+        }
+    }
+
+    #[test]
+    fn opening_a_job_selects_it_on_the_jobs_page() {
+        let deps = mock_deps();
+        connected(&deps);
+        seed(&deps.replica);
+        let mut app = App::new(deps);
+        app.open_job("run");
         assert_eq!(app.current_page(), Page::Jobs);
+        assert_eq!(app.deps.replica.selected_job.lock().as_deref(), Some("run"));
+        egui::__run_test_ui(|ui| app.render(ui));
     }
 
     #[test]

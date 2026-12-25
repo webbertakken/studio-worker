@@ -142,19 +142,28 @@ The daemon counts what the worker gives the studio, so whoever hosts it can see 
   delivered (`JobRun::finish` with `Completed`).
 - **Today** is the daemon's local calendar day; it starts over at local midnight. **Total**
   counts from the day counting began (`since`), across restarts and updates.
+- **Days** is the past year, one entry per day with jobs: the jobs per kind and the time spent on
+  them (`workedMs`, the sum of the jobs' own durations). It keeps the last 371 days
+  (`HISTORY_DAYS`, 53 weeks), today included.
 - **The studio's figure is the base of the total.** Its `welcome` carries what it counted for
   this machine across reinstalls ([machine id](machine-id.md)); the daemon adopts it (`op="tally"`
   "studio contribution adopted"), and the total is that figure plus the jobs completed since, and
   `since` the studio's first day. A kind the worker does not know is left out, with a warning. A
   studio that sends none (an older one, or a failed read) leaves the local count standing, logged.
   Today stays the daemon's own count.
-- The tally persists in `<config dir>/job-tally.json`, written atomically on every count.
+- The studio's figure also lists its days (UTC) for the same 371 days, so a reinstalled worker keeps
+  its year. A past day shows the larger of the two counts; today is the daemon's own; a studio day
+  ahead of this machine's clock is left out. The studio knows no durations, so a day only it counted
+  has no time. A studio that sends no days leaves the daemon's own.
+- The tally persists in `<config dir>/job-tally.json`, written atomically on every count. A file
+  of version 1 (from before the days) is read as is: its totals stay and its last day becomes the
+  first of the days.
   A corrupt file (or an unknown version) is quarantined beside it as
   `job-tally.json.corrupt-<ts>` and counting starts from zero; an unreadable one is left alone
   and the daemon counts in memory only. A failed save is a warning; the count is kept in memory.
 - Each count logs `op="tally"` "studio job counted" with the kind and the running sums, inside
   the job's span, so it also lands in the job log.
-- `GET /daemon/status` carries it as `tally` (`today`, `total`, `since`).
+- `GET /daemon/status` carries it as `tally` (`today`, `total`, `since`, `days`).
 
 ## Install
 
@@ -381,10 +390,10 @@ The window is a calm instrument panel: a navigation rail on the left, a pulse he
 status bar at the bottom, and the page in between. The header, the status bar and the rail keep
 their size whatever the state, so nothing moves when a job starts or ends.
 
-- **Rail**: Jobs, Models, Worker, Logs, Config, each an icon with its name, in that order;
-  `Ctrl+1` to `Ctrl+5` pick them, and each is reachable with `Tab` and activated with `Enter`
+- **Rail**: Home, Jobs, Models, Worker, Logs, Config, each an icon with its name, in that order;
+  `Ctrl+1` to `Ctrl+6` pick them, and each is reachable with `Tab` and activated with `Enter`
   or `Space`. The tray UI version sits at the foot of the rail.
-- **Jobs is the page on open.**
+- **Home is the page on open.**
 - **Pulse header**, always present:
   - activity: `Idle`, `Paused`, or `Running <kind> · <model> · <elapsed>` (with `+N more`
     when several jobs run); the running dot breathes softly;
@@ -405,6 +414,40 @@ their size whatever the state, so nothing moves when a job starts or ends.
   focus ring) in both themes; tests hold the palettes to it.
 - While the link is not `connected`, every page except Worker shows a "daemon not reachable"
   card that says what the UI does about it; Worker shows it above the About card.
+
+#### Home
+
+Home shows whoever lends the machine what it gives the studio. Everything on it answers to the
+pointer and to the keyboard (`Tab`, `Enter`), and keeps its place whatever it shows.
+
+- **Headline**: `This machine has done <total> jobs for the studio`. The total counts up when a job is
+  counted. The line under it says what stands in the way (registration, paused), else the best true
+  thing about today: a round number passed, its best day yet, days in a row, or the count.
+- **Next round number** beside it (10, 25, 50, 100, 250, …): how many jobs are left, a bar, and on
+  hover how long that takes at the past week's pace. Before the first job it is left out. While the worker is not registered,
+  **See registration** stands there and opens Worker.
+- **Stage**: the running job (the longest running of several), or the last finished one. Its picture
+  or kind's glyph, its prompt, kind, model and time, and how long the model usually takes: the
+  median of the listed finished jobs of the same kind and model, from three jobs up. A running job
+  fills a bar towards that time, and until it has a picture its squares light up one by one with it
+  (without a usual time, or past it, they breathe together). The picture's colour (its average, the colourful pixels counting most) tints the stage, at a lightness that keeps all
+  text at WCAG AA. Clicking the stage opens the job on Jobs.
+- **Last 10 jobs**: studio and local together, newest first: outcome, picture, prompt, duration, age.
+  Pointing at one (or focusing it) puts it on the stage; clicking it opens Jobs with that job
+  selected and scrolled into view. **All jobs** opens Jobs.
+- **The past year**: the wall, a square per day, a column per week, a row per weekday, 53 weeks.
+  - Brightness is the quarter a day falls in among the days with jobs, so one huge day never dims
+    the rest.
+  - Pointing at a square shows the day's jobs per kind and the time they took. Clicking it opens the
+    day's newest studio job that is still listed. With the wall focused, the arrow keys walk it.
+  - A button per kind, with its total: images, 3D models, SVG drawings, sound effects and songs from
+    the first job on, muted while there are none, and any other kind once done. Pointing at one lights the wall by that kind only,
+    clicking keeps it.
+  - Six figures: jobs today, work given (lights the wall by time), best day, days in a row, days
+    worked, and how many of the recent studio jobs finished. Pointing at one lights its days and
+    explains it beside the wall's title, clicking keeps it. The last one opens the newest failed job.
+  - Today's square rings when a job is counted.
+- **Reduce motion** stops the counting up, the fades and the ring.
 
 #### Jobs
 
@@ -443,11 +486,6 @@ their size whatever the state, so nothing moves when a job starts or ends.
 The worker's identity and health on one page (formerly Status and About):
 
 - a hero card with the state (`Idle`, `Running`, `Paused`) and **Pause / Resume**;
-- **Contribution to the studio** ([contribution](#contribution)): jobs today (in brass) and in
-  total as large figures, then one row per kind done (`Images`, `Text`, `Transcriptions`,
-  `Speech`, `Videos`, `3D models`, `Model conversions`) with its glyph, today and total, in a
-  fixed order; counts with thousands separators; `Counting since <date>` and a thank-you.
-  Before the first job it says that every studio job will count there;
 - registration: `Initialising`, `Waiting for approval` (with the request id and a copy
   button), `Registration rejected` (with the reason and **Reset registration**), or
   registered (the worker id, copyable);

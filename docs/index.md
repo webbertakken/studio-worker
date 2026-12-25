@@ -85,6 +85,8 @@ top-level [`README.md`](../README.md).  For active plans, see
 
 ## Screenshots
 
+[Home](screenshots/home.png) ·
+[Home (a new worker)](screenshots/home-new.png) ·
 [Jobs](screenshots/jobs.png) ·
 [Jobs (a failed job)](screenshots/jobs-failed.png) ·
 [Models](screenshots/models.png) ·
