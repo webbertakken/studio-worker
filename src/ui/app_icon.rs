@@ -161,7 +161,7 @@ mod tests {
         out.extend([0u8; 24]);
         let pixels = rgba(side, DOT_PLAIN);
         for row in pixels.chunks_exact(side as usize * 4).rev() {
-            for px in row.chunks_exact(4) {
+            for px in row.as_chunks::<4>().0 {
                 out.extend([px[2], px[1], px[0], px[3]]);
             }
         }
