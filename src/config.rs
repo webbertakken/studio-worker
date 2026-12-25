@@ -41,7 +41,7 @@ const TRACE_TARGET: &str = "studio_worker::config";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Config {
-    /// Base URL of the studio API (e.g. `https://studio.minis.gg/`).
+    /// Base URL of the studio API (e.g. `https://studio.takken.io/`).
     pub api_base_url: String,
     /// Worker id, written on operator approval.  Cleared by
     /// `studio-worker register --reset`.  Internal — not surfaced as
@@ -189,7 +189,7 @@ fn expand_home_with(path: PathBuf, home: Option<PathBuf>) -> PathBuf {
 impl Default for Config {
     fn default() -> Self {
         Self {
-            api_base_url: "https://studio.minis.gg/".into(),
+            api_base_url: "https://studio.takken.io/".into(),
             worker_id: None,
             auth_token: None,
             relocated_from: None,
@@ -586,7 +586,7 @@ mod tests {
     #[test]
     fn default_values_are_sensible() {
         let cfg = Config::default();
-        assert_eq!(cfg.api_base_url, "https://studio.minis.gg/");
+        assert_eq!(cfg.api_base_url, "https://studio.takken.io/");
         assert!(
             cfg.start_minimised,
             "the UI must start minimised by default"
@@ -636,7 +636,7 @@ mod tests {
         let path_str = path.to_string_lossy().to_string();
         let (cfg, returned_path) = load(Some(&path_str)).unwrap();
         assert_eq!(returned_path, path);
-        assert_eq!(cfg.api_base_url, "https://studio.minis.gg/");
+        assert_eq!(cfg.api_base_url, "https://studio.takken.io/");
         // File should have been written.
         assert!(path.exists());
     }

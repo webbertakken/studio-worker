@@ -40,12 +40,48 @@ impl TrayVariant {
         app_icon::rgba(side, self.dot())
     }
 
-    pub fn tooltip(self) -> &'static str {
+    fn tooltip(self) -> &'static str {
         match self {
-            TrayVariant::Idle => "studio-worker — idle",
-            TrayVariant::Busy => "studio-worker — running a job",
-            TrayVariant::Disconnected => "studio-worker — disconnected",
+            TrayVariant::Idle => "studio-worker: idle",
+            TrayVariant::Busy => "studio-worker: running a job",
+            TrayVariant::Disconnected => "studio-worker: disconnected",
         }
+    }
+}
+
+/// All the tray says: its icon, and the code to compare while the studio has not let the worker in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrayFace {
+    pub variant: TrayVariant,
+    pub join_code: Option<String>,
+}
+
+impl TrayFace {
+    /// Before the daemon has answered.
+    pub const START: Self = Self {
+        variant: TrayVariant::Disconnected,
+        join_code: None,
+    };
+
+    pub fn of(pulse: &Pulse) -> Self {
+        Self {
+            variant: variant_of(pulse),
+            join_code: pulse.join_code.clone(),
+        }
+    }
+
+    pub fn tooltip(&self) -> String {
+        match &self.join_code {
+            Some(code) => format!("studio-worker: waiting to join, code {code}"),
+            None => self.variant.tooltip().into(),
+        }
+    }
+
+    /// The first line of the menu while the worker waits: words only, nothing to press.
+    pub fn join_line(&self) -> Option<String> {
+        self.join_code
+            .as_ref()
+            .map(|code| format!("Code to join: {code}"))
     }
 }
 
@@ -127,6 +163,7 @@ mod tests {
         };
         Pulse {
             activity,
+            join_code: None,
             daemon: signal(Tone::Good),
             studio: signal(studio),
             gpu: None,
@@ -165,6 +202,22 @@ mod tests {
             variant_of(&pulse(Activity::Idle, Tone::Busy)),
             TrayVariant::Idle
         );
+    }
+
+    #[test]
+    fn a_worker_waiting_to_join_shows_its_code_in_the_tooltip_and_the_menu() {
+        let waiting = TrayFace::of(&Pulse {
+            join_code: Some("BCDF-GHJK".into()),
+            ..pulse(Activity::Idle, Tone::Busy)
+        });
+        assert!(waiting.tooltip().contains("BCDF-GHJK"));
+        assert_eq!(
+            waiting.join_line().as_deref(),
+            Some("Code to join: BCDF-GHJK")
+        );
+        let joined = TrayFace::of(&pulse(Activity::Idle, Tone::Good));
+        assert_eq!(joined.tooltip(), "studio-worker: idle");
+        assert_eq!(joined.join_line(), None);
     }
 
     #[test]

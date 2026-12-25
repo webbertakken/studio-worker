@@ -42,6 +42,7 @@ pub mod job_log;
 pub mod job_progress;
 pub mod job_run;
 pub mod job_tally;
+pub mod join_code;
 pub mod legacy_service;
 pub mod lending;
 pub mod lifecycle;

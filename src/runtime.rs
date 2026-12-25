@@ -485,7 +485,10 @@ pub fn format_status(cfg: &Config, path: &std::path::Path) -> String {
     let registration_line = if cfg.worker_id.is_some() && cfg.auth_token.is_some() {
         format!("approved as {}", cfg.worker_id.as_deref().unwrap_or(""))
     } else if let Some(rid) = cfg.registration_request_id.as_deref() {
-        format!("pending operator approval (request {rid})")
+        format!(
+            "pending operator approval, code {} (request {rid})",
+            crate::join_code::join_code(rid)
+        )
     } else {
         "not registered (will auto-register on next launch)".into()
     };
@@ -2222,7 +2225,7 @@ mod tests {
     }
 
     #[test]
-    fn format_status_shows_pending_request_id() {
+    fn format_status_shows_the_code_of_a_pending_request() {
         let cfg = Config {
             registration_request_id: Some("rr-7".into()),
             ..Config::default()
@@ -2230,6 +2233,7 @@ mod tests {
         let out = format_status(&cfg, std::path::Path::new("/tmp/x.toml"));
         assert!(out.contains("pending operator approval"));
         assert!(out.contains("rr-7"));
+        assert!(out.contains(&crate::join_code::join_code("rr-7")));
     }
 
     #[test]

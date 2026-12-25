@@ -8,6 +8,7 @@ use eframe::egui::{self, Align, Layout, RichText};
 use crate::auto_register::RegistrationState;
 use crate::config::Config;
 use crate::daemon_api::DaemonStatus;
+use crate::join_code::join_code;
 use crate::runtime::{GpuRuntimeStatus, HeartbeatOutcome, HeartbeatStatus, SessionState};
 use crate::updater::{UpdateRequest, UpdateStatus};
 use crate::{AGENT_VERSION, RELEASE_NAME};
@@ -27,9 +28,9 @@ use super::super::widgets;
 pub enum RegistrationView {
     /// Asking for a registration slot; transient on first launch.
     Initialising,
-    /// Waiting for the studio operator; the request id helps them find it.
+    /// Waiting for the studio's owner, who compares the code with the one the studio shows.
     Pending {
-        request_id: String,
+        code: String,
         since: DateTime<Utc>,
     },
     /// The operator said no; a reset asks again.
@@ -51,7 +52,7 @@ impl RegistrationView {
         }
         match registration {
             RegistrationState::Pending { request_id, since } => Self::Pending {
-                request_id: request_id.clone(),
+                code: join_code(request_id),
                 since: *since,
             },
             RegistrationState::Rejected { reason } => Self::Rejected {
@@ -436,7 +437,7 @@ fn registration_card(ui: &mut egui::Ui, facts: &WorkerFacts) -> Option<WorkerAct
                     "No action needed: the worker keeps retrying until it gets through.",
                 ));
             }
-            RegistrationView::Pending { request_id, since } => {
+            RegistrationView::Pending { code, since } => {
                 ui.horizontal(|ui| {
                     widgets::pill(ui, "Waiting for approval", Tone::Busy);
                     ui.label(widgets::muted(
@@ -447,20 +448,27 @@ fn registration_card(ui: &mut egui::Ui, facts: &WorkerFacts) -> Option<WorkerAct
                 ui.add_space(4.0);
                 ui.label(
                     RichText::new(format!(
-                        "This worker asked {} to join and waits for the studio operator to \
-                         approve it.  It keeps polling in the background.",
+                        "This worker asked {} to join and waits for the studio's owner to let \
+                         it in.",
                         facts.api_base_url
                     ))
                     .color(p.text),
                 );
                 ui.horizontal(|ui| {
-                    ui.label(widgets::muted(ui, "Request id"));
-                    ui.label(RichText::new(request_id).monospace().color(p.text));
-                    widgets::copy_button(ui, "request-id", "Copy", request_id);
+                    ui.label(widgets::muted(ui, "Code"));
+                    ui.label(
+                        RichText::new(code)
+                            .monospace()
+                            .size(22.0)
+                            .strong()
+                            .color(p.text),
+                    );
+                    widgets::copy_button(ui, "join-code", "Copy", code);
                 });
                 ui.label(widgets::muted(
                     ui,
-                    "Share the request id with the studio operator so they find this worker quickly.",
+                    "The studio's Machines page shows a code beside this computer. \
+                     Let it join only if it is the same one.",
                 ));
             }
             RegistrationView::Rejected { reason } => {
@@ -677,7 +685,7 @@ mod tests {
                 }
             ),
             RegistrationView::Pending {
-                request_id: "rr-42".into(),
+                code: join_code("rr-42"),
                 since
             }
         );
