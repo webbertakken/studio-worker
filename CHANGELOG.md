@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.60](https://github.com/webbertakken/studio-worker/compare/studio-worker-v0.4.59...studio-worker-v0.4.60) (2026-12-25)
+
+
+### Bug Fixes
+
+* a song the service lost is tried again ([#364](https://github.com/webbertakken/studio-worker/issues/364)) ([3ff3cf1](https://github.com/webbertakken/studio-worker/commit/3ff3cf16b186f87c319afbc2fb8f006b1e04de84))
+
 ## [0.4.59](https://github.com/webbertakken/studio-worker/compare/studio-worker-v0.4.58...studio-worker-v0.4.59) (2026-12-25)
 
 
