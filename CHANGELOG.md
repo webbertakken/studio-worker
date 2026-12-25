@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.66](https://github.com/webbertakken/studio-worker/compare/studio-worker-v0.4.65...studio-worker-v0.4.66) (2026-12-25)
+
+
+### Features
+
+* stay awake while lending ([#377](https://github.com/webbertakken/studio-worker/issues/377)) ([65587fb](https://github.com/webbertakken/studio-worker/commit/65587fb14e9d4d360adffc88dc49a179d6c8d5d3))
+
 ## [0.4.65](https://github.com/webbertakken/studio-worker/compare/studio-worker-v0.4.64...studio-worker-v0.4.65) (2026-12-25)
 
 
