@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.59](https://github.com/webbertakken/studio-worker/compare/studio-worker-v0.4.58...studio-worker-v0.4.59) (2026-12-25)
+
+
+### Bug Fixes
+
+* a failed job names its whole cause ([#360](https://github.com/webbertakken/studio-worker/issues/360)) ([319c740](https://github.com/webbertakken/studio-worker/commit/319c740ac46d1c39f87474df82ac1d6544c4a00b))
+
 ## [0.4.58](https://github.com/webbertakken/studio-worker/compare/studio-worker-v0.4.57...studio-worker-v0.4.58) (2026-12-25)
 
 
