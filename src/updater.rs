@@ -324,10 +324,10 @@ impl Updater {
                 UpdateRequest::Install => self.install_once_free(&current, &latest),
             },
             Err(e) => {
-                self.log("warn", &format!("check failed: {e}"));
-                UpdateStatus::CheckFailed {
-                    reason: e.to_string(),
-                }
+                // The whole chain: its first link only names the address, the last one the cause.
+                let reason = format!("{e:#}");
+                self.log("warn", &format!("check failed: {reason}"));
+                UpdateStatus::CheckFailed { reason }
             }
         }
     }

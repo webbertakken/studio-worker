@@ -242,7 +242,7 @@ impl UpdateRow {
             UpdateStatus::Available { version } => install(
                 version,
                 Some(UpdateRequest::Install),
-                format!("{version} is available, and installs by itself at the next check."),
+                format!("{version} is available, and will install by itself."),
                 Tone::Info,
             ),
             UpdateStatus::WaitingForJob { version } => install(
@@ -266,7 +266,10 @@ impl UpdateRow {
             UpdateStatus::InstallFailed { version, reason } => install(
                 version,
                 Some(UpdateRequest::Install),
-                format!("{version} was not installed: {reason}"),
+                format!(
+                    "{version} was not installed: {}",
+                    reason.strip_prefix("update failed: ").unwrap_or(reason)
+                ),
                 Tone::Bad,
             ),
         }
@@ -866,7 +869,7 @@ mod tests {
             (
                 Some(UpdateStatus::InstallFailed {
                     version: version(),
-                    reason: "disk full".into(),
+                    reason: "update failed: disk full".into(),
                 }),
                 put,
                 install,

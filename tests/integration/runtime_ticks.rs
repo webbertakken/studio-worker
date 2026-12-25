@@ -104,6 +104,19 @@ async fn a_feed_that_fails_is_a_failed_check() {
     assert!(logged(&updater, "warn", "check failed"));
 }
 
+/// "GET <address>" alone tells nobody what to mend.
+#[tokio::test]
+async fn a_feed_nobody_answers_says_what_went_wrong() {
+    let (mut updater, _) = updater_on(&quiet_feed().await, PATIENT);
+    updater.feed = "http://127.0.0.1:9/releases".into();
+    match updater.carry_out(UpdateRequest::Check).await {
+        UpdateStatus::CheckFailed { reason } => {
+            assert!(reason.contains("127.0.0.1:9/releases: "), "{reason}")
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
 #[tokio::test]
 async fn a_check_shows_the_newer_version_and_leaves_it() {
     let (updater, installs) = updater_on(&newer_feed().await, PATIENT);
