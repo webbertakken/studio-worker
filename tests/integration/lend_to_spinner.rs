@@ -1,0 +1,415 @@
+//! Lend to Spinner, the whole way: a keeper between a main on loopback and stand-ins for Windows'
+//! programs.  Spec: docs/runtime/lend-to-spinner.md.
+
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use serde_json::json;
+use studio_worker::config::{peek, shared, Config};
+use studio_worker::lending::keeper::{Keeper, Running, Timing};
+use studio_worker::lending::main_link::Computer;
+use studio_worker::lending::wire::{LendingChange, LendingPhase, LendingStatus};
+use studio_worker::lending::Lending;
+use studio_worker::presence::{PresenceSlot, UserPresence};
+use studio_worker::test_support::fake_main::{Answer, FakeMain, MAIN_NAME};
+use studio_worker::test_support::fake_wsl::FakeWsl;
+
+const TIMING: Timing = Timing {
+    tick: Duration::from_millis(5),
+    first_wait: Duration::from_millis(10),
+    longest_wait: Duration::from_millis(40),
+    settled: Duration::from_secs(60),
+    stop_grace: Duration::from_secs(20),
+};
+
+/// A computer with a worker on it, and a main to lend to.
+struct Scene {
+    windows: FakeWsl,
+    spinner: FakeMain,
+    dir: tempfile::TempDir,
+    daemon: Daemon,
+}
+
+/// One life of the daemon, as far as lending goes.
+struct Daemon {
+    lending: Lending,
+    paused: Arc<AtomicBool>,
+    presence: PresenceSlot,
+    stop: Arc<AtomicBool>,
+    running: Option<Running>,
+}
+
+impl Daemon {
+    fn start(config_path: PathBuf, windows: &FakeWsl) -> Self {
+        let lending = Lending::new(
+            shared(peek(&config_path)),
+            config_path.clone(),
+            windows.wsl(),
+        );
+        let (paused, presence, stop) = Default::default();
+        let keeper = Keeper {
+            lending: lending.clone(),
+            computer: Computer {
+                name: "Guest".into(),
+                cores: 16,
+                memory_bytes: 64 << 30,
+            },
+            paused: Arc::clone(&paused),
+            presence: PresenceSlot::clone(&presence),
+            stop: Arc::clone(&stop),
+            log: config_path.with_file_name("lender.log"),
+            timing: TIMING,
+        };
+        Self {
+            lending,
+            paused,
+            presence,
+            stop,
+            running: Some(keeper.spawn().unwrap()),
+        }
+    }
+
+    fn end(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(running) = self.running.take() {
+            running.settle();
+        }
+    }
+}
+
+impl Drop for Scene {
+    fn drop(&mut self) {
+        self.daemon.end();
+    }
+}
+
+impl Scene {
+    fn on(windows: FakeWsl) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let daemon = Daemon::start(dir.path().join("config.toml"), &windows);
+        Self {
+            windows,
+            spinner: FakeMain::start(),
+            dir,
+            daemon,
+        }
+    }
+
+    fn config(&self) -> Config {
+        peek(&self.dir.path().join("config.toml"))
+    }
+
+    fn restart_the_daemon(&mut self) {
+        self.daemon.end();
+        self.daemon = Daemon::start(self.dir.path().join("config.toml"), &self.windows);
+    }
+
+    fn change(&self, change: LendingChange) {
+        self.daemon.lending.change(&change).unwrap();
+    }
+
+    fn turn(&self, on: bool) {
+        self.change(LendingChange {
+            on: Some(on),
+            ..LendingChange::default()
+        });
+    }
+
+    fn join(&self) {
+        self.change(LendingChange {
+            on: Some(true),
+            code: Some(self.spinner.pasted_code()),
+            ..LendingChange::default()
+        });
+    }
+
+    /// Wait until `holds`, and answer the status in which it did.
+    #[track_caller]
+    fn until(&self, what: &str, holds: impl Fn(&LendingStatus) -> bool) -> LendingStatus {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            let status = self.daemon.lending.status();
+            if holds(&status) {
+                return status;
+            }
+            assert!(Instant::now() < deadline, "never {what}; now {status:?}");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    #[track_caller]
+    fn until_phase(&self, phase: LendingPhase) -> LendingStatus {
+        self.until(&format!("{phase:?}"), |status| status.phase == phase)
+    }
+
+    /// What the lender program was told, once it has been told `lines` lines.
+    #[track_caller]
+    fn heard(&self, lines: usize) -> Vec<serde_json::Value> {
+        self.until(&format!("told {lines} lines"), |_| {
+            self.windows.heard().len() >= lines
+        });
+        self.windows.heard()
+    }
+
+    fn times_started(&self) -> usize {
+        let starts = |call: &&String| call.starts_with("wsl -d Spinner-Lender --cd / --exec");
+        self.windows.calls().iter().filter(starts).count()
+    }
+}
+
+#[test]
+fn a_computer_without_wsl_goes_all_the_way_with_one_code_one_yes_and_one_restart() {
+    let mut scene = Scene::on(FakeWsl::without_wsl());
+    scene.turn(true);
+    scene.until_phase(LendingPhase::NeedsCode);
+    assert!(scene.windows.calls().is_empty(), "nothing before a code");
+
+    scene.join();
+    let status = scene.until_phase(LendingPhase::NeedsWsl);
+    assert_eq!(status.main.as_deref(), Some(MAIN_NAME));
+    assert!(!scene.windows.calls().iter().any(|c| c.contains("install")));
+
+    scene.daemon.lending.install_wsl().unwrap();
+    scene.until_phase(LendingPhase::NeedsRestart);
+    scene.daemon.end();
+    scene.windows.restart();
+    scene.restart_the_daemon();
+
+    let status = scene.until_phase(LendingPhase::Ready);
+    assert!(status.on && status.environment);
+    assert!(scene.windows.has_ours());
+    assert_eq!(
+        scene.spinner.routes(),
+        ["POST /api/swarm/lenders", "GET /api/swarm/lending/image"]
+    );
+    let main = scene.spinner.credential();
+    assert_eq!(
+        scene.heard(2),
+        [
+            json!({ "main": { "address": main.address, "ca": main.ca, "token": main.token } }),
+            json!({ "take": true }),
+        ]
+    );
+    assert_eq!(scene.config().lending.main, Some(main));
+    assert!(!scene.windows.wsl().image_file().exists());
+    let log = std::fs::read_to_string(scene.dir.path().join("lender.log")).unwrap();
+    assert_eq!(log, "the program says hello\n");
+}
+
+#[test]
+fn a_daemon_that_starts_again_goes_on_without_fetching_anything() {
+    let mut scene = Scene::on(FakeWsl::ready());
+    scene.join();
+    scene.until_phase(LendingPhase::Ready);
+    scene.heard(2);
+
+    scene.restart_the_daemon();
+    scene.until_phase(LendingPhase::Ready);
+    assert_eq!(scene.times_started(), 2);
+    assert_eq!(scene.spinner.routes().len(), 2, "joined and fetched once");
+    assert_eq!(scene.heard(3)[2], json!({ "stop": true }));
+}
+
+#[test]
+fn it_takes_no_jobs_while_paused_or_while_somebody_is_there() {
+    let scene = Scene::on(FakeWsl::ready());
+    *scene.daemon.presence.lock() = Some(UserPresence::Active);
+    scene.join();
+    scene.until_phase(LendingPhase::Ready);
+
+    scene.change(LendingChange {
+        only_when_idle: Some(true),
+        ..LendingChange::default()
+    });
+    let status = scene.until_phase(LendingPhase::HeldBack);
+    assert_eq!(status.detail.as_deref(), Some("this computer is in use"));
+
+    *scene.daemon.presence.lock() = None;
+    let unknown = "it cannot be told whether this computer is in use";
+    scene.until("told so", |status| {
+        status.detail.as_deref() == Some(unknown)
+    });
+
+    *scene.daemon.presence.lock() = Some(UserPresence::Idle);
+    scene.until_phase(LendingPhase::Ready);
+
+    scene.daemon.paused.store(true, Ordering::SeqCst);
+    let status = scene.until_phase(LendingPhase::HeldBack);
+    assert_eq!(status.detail.as_deref(), Some("this worker is paused"));
+    let takes: Vec<_> = scene
+        .heard(5)
+        .into_iter()
+        .filter_map(|line| line["take"].as_bool())
+        .collect();
+    assert_eq!(takes, [true, false, true, false]);
+}
+
+#[test]
+fn turned_off_it_stops_leaves_and_offers_the_room_back() {
+    let scene = Scene::on(FakeWsl::ready());
+    scene.join();
+    scene.until_phase(LendingPhase::Ready);
+
+    scene.turn(false);
+    let status = scene.until_phase(LendingPhase::Off);
+    assert_eq!((status.main, status.detail), (None, None));
+    assert!(status.environment, "its room is the person's to free");
+    assert_eq!(scene.windows.heard().last(), Some(&json!({ "stop": true })));
+    let calls = scene.spinner.calls();
+    let left = calls.last().unwrap();
+    assert_eq!(left.route, "POST /api/swarm/lending/leave");
+    assert_eq!(left.token, Some(scene.spinner.credential().token));
+    assert_eq!(scene.config().lending.main, None);
+
+    scene.daemon.lending.remove_environment().unwrap();
+    scene.until("removed", |status| !status.environment);
+    assert_eq!(scene.windows.distributions(), ["Ubuntu"]);
+}
+
+#[test]
+fn a_main_that_cannot_be_told_is_named() {
+    let scene = Scene::on(FakeWsl::ready());
+    scene.join();
+    scene.until_phase(LendingPhase::Ready);
+    scene.spinner.answer(
+        "POST /api/swarm/lending/leave",
+        Answer::text(502, "nobody home"),
+    );
+    scene.turn(false);
+    let status = scene.until_phase(LendingPhase::Off);
+    let detail = status.detail.unwrap();
+    assert!(detail.contains("forget this computer there"), "{detail}");
+    assert_eq!(status.main, None);
+}
+
+#[test]
+fn a_code_the_main_does_not_take_is_answered_in_its_words() {
+    let scene = Scene::on(FakeWsl::ready());
+    scene.spinner.answer(
+        "POST /api/swarm/lenders",
+        Answer::json(401, r#"{"error":"The join code has expired"}"#),
+    );
+    scene.join();
+    let status = scene.until("told", |status| {
+        status.phase == LendingPhase::NeedsCode && status.detail.is_some()
+    });
+    assert_eq!(status.detail.as_deref(), Some("The join code has expired"));
+}
+
+#[test]
+fn a_main_that_is_away_is_tried_again_with_the_same_code() {
+    let scene = Scene::on(FakeWsl::ready());
+    let good = scene.spinner.credential();
+    scene
+        .spinner
+        .answer("POST /api/swarm/lenders", Answer::text(502, "nobody home"));
+    scene.join();
+    let status = scene.until_phase(LendingPhase::TryingAgain);
+    assert!(status.detail.unwrap().contains("502"));
+    let admitted = json!({
+        "token": good.token, "ca": good.ca,
+        "main": { "address": good.address, "name": good.name },
+    });
+    scene.spinner.answer(
+        "POST /api/swarm/lenders",
+        Answer::json(200, &admitted.to_string()),
+    );
+    scene.until_phase(LendingPhase::Ready);
+}
+
+#[test]
+fn a_program_replaced_by_a_newer_one_starts_at_once_but_not_for_ever() {
+    let scene = Scene::on(FakeWsl::ready());
+    scene.windows.lender_program("#!/bin/sh\nexit 75\n");
+    scene.join();
+    let status = scene.until_phase(LendingPhase::TryingAgain);
+    assert_eq!(
+        status.detail.as_deref(),
+        Some("the lender program ended with 75.")
+    );
+    assert!(scene.times_started() >= 2);
+}
+
+#[test]
+fn a_program_that_breaks_says_why_and_starts_again() {
+    let scene = Scene::on(FakeWsl::ready());
+    scene
+        .windows
+        .lender_program("#!/bin/sh\necho 'no room left' >&2\nexit 1\n");
+    scene.join();
+    let status = scene.until_phase(LendingPhase::TryingAgain);
+    assert_eq!(
+        status.detail.as_deref(),
+        Some("the lender program ended with 1. no room left")
+    );
+    scene
+        .windows
+        .lender_program(studio_worker::test_support::fake_wsl::GOOD_PROGRAM);
+    scene.until_phase(LendingPhase::Ready);
+}
+
+#[test]
+fn a_program_that_was_refused_turns_lending_off_and_says_why() {
+    let scene = Scene::on(FakeWsl::ready());
+    scene.windows.lender_program(
+        "#!/bin/sh\necho '{\"state\":\"refused\",\"jobs\":0,\"detail\":\"the main does not know \
+         this computer any more\"}'\n",
+    );
+    scene.join();
+    let status = scene.until("off", |status| {
+        !status.on && status.phase == LendingPhase::Off
+    });
+    assert_eq!(
+        status.detail.as_deref(),
+        Some("the main does not know this computer any more")
+    );
+    assert_eq!(scene.times_started(), 1);
+    assert!(!scene.config().lending.on);
+}
+
+#[test]
+fn what_windows_refuses_is_told_and_can_be_asked_again() {
+    let scene = Scene::on(FakeWsl::without_wsl());
+    scene.windows.say_no_to_the_administrator();
+    scene.join();
+    scene.until_phase(LendingPhase::NeedsWsl);
+    scene.daemon.lending.install_wsl().unwrap();
+    let status = scene.until("told", |status| {
+        status.phase == LendingPhase::NeedsWsl && status.detail.is_some()
+    });
+    assert_eq!(
+        status.detail.as_deref(),
+        Some("The operation was canceled by the user.")
+    );
+}
+
+#[test]
+fn an_import_that_fails_leaves_no_image_behind() {
+    let scene = Scene::on(FakeWsl::ready());
+    scene.windows.fail_the_import();
+    scene.join();
+    let status = scene.until_phase(LendingPhase::TryingAgain);
+    assert!(status
+        .detail
+        .unwrap()
+        .contains("HCS_E_HYPERV_NOT_INSTALLED"));
+    scene.turn(false);
+    scene.until_phase(LendingPhase::Off);
+    assert!(!scene.windows.wsl().image_file().exists());
+}
+
+#[test]
+fn no_token_and_no_code_reaches_the_log_or_the_status() {
+    let logs = studio_worker::test_support::capture(|| {
+        let scene = Scene::on(FakeWsl::ready());
+        scene.join();
+        let status = scene.until_phase(LendingPhase::Ready);
+        let shown = serde_json::to_string(&status).unwrap();
+        let main = scene.spinner.credential();
+        assert!(!shown.contains(&main.token) && !shown.contains("BEGIN"));
+    });
+    assert!(logs.contains("the person changed lending"), "{logs}");
+    assert!(!logs.contains("spinner-lend-"), "{logs}");
+}

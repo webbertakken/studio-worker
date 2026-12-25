@@ -23,6 +23,8 @@
 //!   `auth_token`, `install_id`, `registration_request_id`,
 //!   `registration_secret`.  The auto-register flow owns them; the UI
 //!   hides them entirely.
+//! * **Lending** (`[lending]`): the switches of the **Lend to Spinner** card and the credential
+//!   of the main it joined, which `lending` alone writes (see `docs/runtime/lend-to-spinner.md`).
 //! * **Engine selection**: removed.  The runtime always builds a
 //!   `MultiEngine` containing every backend compiled into this binary
 //!   and routes each job to the right one.
@@ -126,6 +128,13 @@ pub struct Config {
     /// Cleared on approval / rejection.  Internal.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub registration_secret: Option<String>,
+    /// Lend to Spinner: its switches and the main this computer joined.  Last, for it is a table.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub lending: crate::lending::wire::LendingConfig,
+}
+
+fn is_default<T: Default + PartialEq>(value: &T) -> bool {
+    *value == T::default()
 }
 
 fn default_auto_update_enabled() -> bool {
@@ -223,6 +232,7 @@ impl Default for Config {
             install_id: None,
             registration_request_id: None,
             registration_secret: None,
+            lending: Default::default(),
         }
     }
 }

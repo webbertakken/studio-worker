@@ -36,6 +36,8 @@ pub struct DaemonControl {
     pub tray_last_seen_ms: Arc<AtomicU64>,
     /// Makes a changed memory ceiling the scope's limits (`memory_ceiling::reconcile`).
     pub apply_ceiling: CeilingApplier,
+    /// Lend to Spinner; `None` on a computer that cannot.
+    pub lending: Option<crate::lending::Lending>,
 }
 
 /// Applies a memory ceiling to the running worker.
@@ -65,6 +67,7 @@ impl DaemonControl {
             vram_total_gb,
             tray_last_seen_ms: Arc::new(AtomicU64::new(0)),
             apply_ceiling: Arc::new(crate::memory_ceiling::reconcile),
+            lending: None,
         }
     }
 
@@ -124,6 +127,7 @@ impl DaemonControl {
             local_jobs: finished(&observers.local_jobs),
             logs_seq: observers.recent_logs_seq.load(Ordering::SeqCst),
             tally: observers.job_tally.snapshot(),
+            lending: self.lending.as_ref().map(|lending| lending.status()),
         }
     }
 

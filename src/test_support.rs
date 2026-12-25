@@ -22,6 +22,10 @@
 //! Interest cache and produced empty captures under load.  See
 //! `LESSONS_LEARNED.md` for the history.
 
+pub mod fake_main;
+#[cfg(unix)]
+pub mod fake_wsl;
+
 use std::cell::RefCell;
 use std::io;
 use std::sync::OnceLock;
@@ -286,14 +290,20 @@ fn harness_model(id: &str, kind: crate::types::TaskKind) -> crate::catalog::Cata
 
 impl DaemonHarness {
     pub fn start() -> Self {
+        Self::start_with(|_| {})
+    }
+
+    /// A daemon whose control `prepare` has changed first.
+    pub fn start_with(prepare: impl FnOnce(&mut crate::control::DaemonControl)) -> Self {
         use std::sync::Arc;
         let dir = tempfile::tempdir().expect("tempdir");
         let config_path = dir.path().join("config.toml");
-        let control = crate::control::DaemonControl::new(
+        let mut control = crate::control::DaemonControl::new(
             crate::config::shared(crate::config::Config::default()),
             config_path.clone(),
             24.0,
         );
+        prepare(&mut control);
         let catalog = Arc::new(parking_lot::Mutex::new(crate::catalog::Catalog {
             models: vec![
                 harness_model("chat", crate::types::TaskKind::Llm),

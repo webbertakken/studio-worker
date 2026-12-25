@@ -240,6 +240,9 @@ pub struct DaemonStatus {
     /// empty when an older daemon answers.
     #[serde(default)]
     pub tally: crate::job_tally::TallySnapshot,
+    /// Lend to Spinner; absent on a computer that cannot.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lending: Option<crate::lending::wire::LendingStatus>,
 }
 
 /// `GET /daemon/logs?after=<seq>`.

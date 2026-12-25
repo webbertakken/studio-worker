@@ -20,6 +20,8 @@ mod engine_tracing;
 mod host_probe_tracing;
 mod http_contract;
 mod http_errors;
+#[cfg(unix)]
+mod lend_to_spinner;
 mod llama_process;
 mod local_api_vision;
 mod local_api_voice_samples;

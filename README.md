@@ -104,7 +104,7 @@ and a status bar with the result of your last action.  It opens on Home.
 | Models  | GPU memory held by loaded models, then each catalogue model's state, residency and memory estimate, with Load / Unload / Retry. |
 | Worker  | State and Pause / Resume, registration (request id while waiting for approval; Reset after a rejection), studio connection and heartbeat, GPU runtime and VRAM, local API URL, versions, config path, "Check for updates". |
 | Logs    | Everything the daemon logs: level filter, search, follow, copy. |
-| Config  | The operator-editable settings (Save sends them to the daemon, which validates, saves and applies them), and this window's theme (dark, light or follow system), reduce motion and notifications. |
+| Config  | The operator-editable settings (Save sends them to the daemon, which validates, saves and applies them), and this window's theme (dark, light or follow system), reduce motion and notifications.  On Windows also [Lend to Spinner](docs/runtime/lend-to-spinner.md). |
 
 ![Home page](docs/screenshots/home.png)
 

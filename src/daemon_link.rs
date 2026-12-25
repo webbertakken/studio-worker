@@ -18,6 +18,7 @@ use crate::config::{Config, SharedConfig};
 use crate::daemon_api::{DaemonStatus, EditableConfig, LogsPage, ModelEntry};
 use crate::daemon_client::{ClientError, DaemonClient};
 use crate::job_log::JobLog;
+use crate::lending::wire::LendingChange;
 use crate::runtime::{SessionState, WorkerObservers, RECENT_LOGS_CAP};
 
 const TRACE_TARGET: &str = "studio_worker::daemon_link";
@@ -516,6 +517,10 @@ pub enum Action {
     Load(String),
     Unload(String),
     ResetRegistration,
+    /// Change **Lend to Spinner**.
+    Lend(LendingChange),
+    InstallWsl,
+    RemoveLendingEnvironment,
     Shutdown,
 }
 
@@ -532,6 +537,15 @@ pub fn perform(config_path: &Path, action: &Action) -> Result<String, String> {
         Action::ResetRegistration => client
             .reset_registration()
             .map(|()| "registration reset; asking the studio again".to_string()),
+        Action::Lend(change) => client
+            .change_lending(change)
+            .map(|()| "lending changed".to_string()),
+        Action::InstallWsl => client
+            .install_wsl()
+            .map(|()| "Windows asks for your approval".to_string()),
+        Action::RemoveLendingEnvironment => client
+            .remove_lending_environment()
+            .map(|()| "removing the Linux environment".to_string()),
         Action::Shutdown => client.shutdown().map(|()| "daemon stopping".to_string()),
     });
     match &outcome {

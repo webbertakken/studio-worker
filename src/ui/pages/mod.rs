@@ -4,6 +4,7 @@
 pub mod config;
 pub mod home;
 pub mod jobs;
+pub mod lending;
 pub mod logs;
 pub mod models;
 pub mod worker;

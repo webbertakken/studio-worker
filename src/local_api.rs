@@ -1398,6 +1398,27 @@ impl LocalApi {
                 control.shutdown();
                 respond_json(request, 202, &serde_json::json!({ "ok": true }))
             }
+            (Method::Put, "/daemon/lending") => {
+                let body = match read_body(&mut request)? {
+                    BodyOutcome::Ok(body) => body,
+                    BodyOutcome::TooLarge => return respond_too_large(request),
+                };
+                match serde_json::from_str(&body) {
+                    Ok(change) => {
+                        respond_lending(request, control, |lending| lending.change(&change))
+                    }
+                    // The parser's own words may quote the code.
+                    Err(_) => respond_error(request, 400, "bad_request", "no change of lending"),
+                }
+            }
+            (Method::Post, "/daemon/lending/wsl") => respond_lending(request, control, |lending| {
+                lending.install_wsl().map(|()| lending.status())
+            }),
+            (Method::Delete, "/daemon/lending/environment") => {
+                respond_lending(request, control, |lending| {
+                    lending.remove_environment().map(|()| lending.status())
+                })
+            }
             _ => respond_error(request, 404, "not_found", "no such daemon route"),
         }
     }
@@ -1621,6 +1642,37 @@ fn status_json(status: &ModelStatus) -> serde_json::Value {
         body["error"] = reason.clone().into();
     }
     body
+}
+
+/// Answer what `wish` brought about, or why it was not taken.  The keeper acts on it after this.
+fn respond_lending(
+    request: Request,
+    control: &crate::control::DaemonControl,
+    wish: impl FnOnce(
+        &crate::lending::Lending,
+    )
+        -> Result<crate::lending::wire::LendingStatus, crate::lending::LendingRefusal>,
+) -> std::io::Result<()> {
+    use crate::lending::LendingRefusal;
+    let Some(lending) = &control.lending else {
+        return respond_error(
+            request,
+            404,
+            "lending_unsupported",
+            "this computer cannot lend to a Spinner",
+        );
+    };
+    let refusal = match wish(lending) {
+        Ok(status) => return respond_serialised(request, 202, &status),
+        Err(refusal) => refusal,
+    };
+    let (status, code) = match &refusal {
+        LendingRefusal::NoCode(_) => (400, "no_lender_code"),
+        LendingRefusal::Joined(_) => (409, "already_joined"),
+        LendingRefusal::NotNow(_) => (409, "not_now"),
+        LendingRefusal::NotSaved(_) => (500, "config_not_saved"),
+    };
+    respond_error(request, status, code, &refusal.to_string())
 }
 
 fn respond_serialised<T: serde::Serialize>(
@@ -3225,6 +3277,84 @@ mod tests {
         assert_eq!(daemon.control.tray_last_seen(), None);
         poll(true);
         assert!(daemon.control.tray_last_seen().is_some());
+    }
+
+    /// A daemon on a computer that can lend, whose keeper is this test.
+    fn lending_daemon() -> crate::test_support::DaemonHarness {
+        crate::test_support::DaemonHarness::start_with(|control| {
+            let folder = crate::stt_stream::tls::dir_for(&control.config_path);
+            let tools = crate::lending::wsl::Tools::find(Some(folder.clone())).unwrap();
+            control.lending = Some(crate::lending::Lending::new(
+                control.cfg.clone(),
+                control.config_path.clone(),
+                crate::lending::wsl::Wsl::new(tools, folder.join("environment")),
+            ));
+        })
+    }
+
+    #[test]
+    fn lending_is_changed_over_the_api_and_told_in_the_status() {
+        use crate::lending::wire::LendingChange;
+        let daemon = lending_daemon();
+        let client = daemon.client();
+        assert!(!client.status().unwrap().lending.unwrap().on);
+
+        let on = LendingChange {
+            on: Some(true),
+            ..LendingChange::default()
+        };
+        client.change_lending(&on).unwrap();
+        assert!(client.status().unwrap().lending.unwrap().on);
+
+        let refusals = [
+            client.change_lending(&LendingChange {
+                code: Some("spinner-lend-nonsense".into()),
+                ..LendingChange::default()
+            }),
+            client.install_wsl(),
+            client.remove_lending_environment(),
+        ];
+        let codes = refusals.map(|refused| match refused.unwrap_err() {
+            crate::daemon_client::ClientError::Refused { status, code, .. } => (status, code),
+            other => panic!("{other:?}"),
+        });
+        assert_eq!(
+            codes.map(|(status, code)| format!("{status} {code}")),
+            ["400 no_lender_code", "409 not_now", "409 not_now"]
+        );
+
+        client
+            .change_lending(&LendingChange {
+                on: Some(false),
+                ..LendingChange::default()
+            })
+            .unwrap();
+        client.remove_lending_environment().unwrap();
+    }
+
+    #[test]
+    fn a_broken_change_of_lending_is_not_quoted() {
+        let daemon = lending_daemon();
+        let answer = reqwest::blocking::Client::new()
+            .put(format!("{}/daemon/lending", daemon.url))
+            .bearer_auth(crate::test_support::HARNESS_TOKEN)
+            .body(r#"{"code": spinner-lend-secret}"#)
+            .send()
+            .unwrap();
+        assert_eq!(answer.status(), 400);
+        assert!(!answer.text().unwrap().contains("secret"));
+    }
+
+    #[test]
+    fn a_computer_that_cannot_lend_says_so() {
+        let daemon = crate::test_support::DaemonHarness::start();
+        let client = daemon.client();
+        assert_eq!(client.status().unwrap().lending, None);
+        let refused = client.install_wsl().unwrap_err();
+        assert!(
+            refused.to_string().contains("lending_unsupported"),
+            "{refused}"
+        );
     }
 
     #[test]

@@ -144,6 +144,9 @@ CI.
 - `src/gpu_slot.rs` — the machine's gpu slot: a ticket in Spinner's `gpu` pool for every job,
   taken at once for a studio offer or waited on for a local request.  See
   [`docs/runtime/gpu-slot.md`](docs/runtime/gpu-slot.md).
+- `src/lending/` — Lend to Spinner (Windows): the keeper that joins a Spinner, sees to WSL and runs
+  its lender program (`keeper.rs`), the lender code, the calls to the main, WSL.  See
+  [`docs/runtime/lend-to-spinner.md`](docs/runtime/lend-to-spinner.md).
 - `src/stt_stream/` — the LAN streaming speech-to-text listener
   (`server`, `session`, `vad`, `tokens`).
 - `src/stt_stream/tls.rs` — the listener's self-signed, pinned certificate.
@@ -234,6 +237,11 @@ Engines + multi-modal:
   error).
 - `tests/integration/local_api_vision.rs`: `/vision/*` over HTTP with canned networks
   (raw, multipart and JSON pictures; refusals; lanes and the job gate).
+
+Lending:
+
+- `tests/integration/lend_to_spinner.rs`: a keeper between a main on loopback and stand-ins for
+  Windows' `wsl`, `sc` and `powershell` (Unix only).
 
 Telemetry + host-probe tracing:
 
