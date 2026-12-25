@@ -36,6 +36,8 @@ struct Scene {
 struct Daemon {
     lending: Lending,
     paused: Arc<AtomicBool>,
+    update_pending: Arc<AtomicBool>,
+    lent_jobs: Arc<AtomicBool>,
     presence: PresenceSlot,
     stop: Arc<AtomicBool>,
     running: Option<Running>,
@@ -48,7 +50,7 @@ impl Daemon {
             config_path.clone(),
             windows.wsl(),
         );
-        let (paused, presence, stop) = Default::default();
+        let (paused, update_pending, lent_jobs, presence, stop) = Default::default();
         let keeper = Keeper {
             lending: lending.clone(),
             computer: Computer {
@@ -57,6 +59,8 @@ impl Daemon {
                 memory_bytes: 64 << 30,
             },
             paused: Arc::clone(&paused),
+            update_pending: Arc::clone(&update_pending),
+            lent_jobs: Arc::clone(&lent_jobs),
             presence: PresenceSlot::clone(&presence),
             stop: Arc::clone(&stop),
             log: config_path.with_file_name("lender.log"),
@@ -65,6 +69,8 @@ impl Daemon {
         Self {
             lending,
             paused,
+            update_pending,
+            lent_jobs,
             presence,
             stop,
             running: Some(keeper.spawn().unwrap()),
@@ -244,6 +250,47 @@ fn it_takes_no_jobs_while_paused_or_while_somebody_is_there() {
         .filter_map(|line| line["take"].as_bool())
         .collect();
     assert_eq!(takes, [true, false, true, false]);
+}
+
+/// An update ends the daemon and the program with it, so it waits until nothing is lost by that.
+#[test]
+fn a_job_that_runs_is_finished_before_an_update_and_none_starts() {
+    let scene = Scene::on(FakeWsl::ready());
+    scene.windows.lender_program(
+        r#"#!/bin/sh
+echo '{"state":"running","jobs":1}'
+while read -r line; do
+  printf '%s\n' "$line" >> "$1/heard"
+  case "$line" in
+    *'"stop"'*) exit 0 ;;
+    *'"take":false'*) while [ ! -e "$1/job-done" ]; do sleep 0.01; done
+      echo '{"state":"ready","jobs":0}' ;;
+  esac
+done
+"#,
+    );
+    let lent = || scene.daemon.lent_jobs.load(Ordering::SeqCst);
+    assert!(!lent());
+    scene.join();
+    scene.until_phase(LendingPhase::Running);
+    assert!(lent());
+
+    scene.daemon.update_pending.store(true, Ordering::SeqCst);
+    let status = scene.until("held back", |status| status.detail.is_some());
+    assert_eq!(status.phase, LendingPhase::Running);
+    assert_eq!(status.detail.as_deref(), Some("an update waits"));
+    assert!(lent());
+
+    scene.windows.touch("job-done");
+    scene.until_phase(LendingPhase::HeldBack);
+    scene.until("at rest", |_| !lent());
+
+    // It came to nothing: jobs may come again.
+    scene.daemon.update_pending.store(false, Ordering::SeqCst);
+    scene.until("lending again", |_| lent());
+    scene.turn(false);
+    scene.until_phase(LendingPhase::Off);
+    assert!(!lent());
 }
 
 #[test]

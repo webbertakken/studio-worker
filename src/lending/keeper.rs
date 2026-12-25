@@ -16,6 +16,7 @@ use super::wsl::{Tools, Wsl};
 use super::{Lending, TRACE_TARGET};
 use crate::control::DaemonControl;
 use crate::presence::{holds_back, PresenceSlot};
+use crate::runtime::WorkerObservers;
 
 /// How long the keeper does as it pleases.
 #[derive(Debug, Clone, Copy)]
@@ -53,6 +54,10 @@ pub struct Keeper {
     pub computer: Computer,
     /// The worker's own pause.
     pub paused: Arc<AtomicBool>,
+    /// The worker waits to be updated, which ends the program.
+    pub update_pending: Arc<AtomicBool>,
+    /// What it tells the updater: jobs run, or may start at any moment.
+    pub lent_jobs: Arc<AtomicBool>,
     pub presence: PresenceSlot,
     /// The daemon ends.
     pub stop: Arc<AtomicBool>,
@@ -85,7 +90,7 @@ struct Memory {
 
 /// Start the keeper of `control`'s daemon and give the daemon its [`Lending`]; nothing on a
 /// computer that cannot lend.
-pub fn start(control: &mut DaemonControl, presence: &PresenceSlot) -> Option<Running> {
+pub fn start(control: &mut DaemonControl, observers: &WorkerObservers) -> Option<Running> {
     let tools = Tools::of_this_computer()?;
     let folder = super::environment_folder(&control.config_path);
     let lending = Lending::new(
@@ -99,7 +104,9 @@ pub fn start(control: &mut DaemonControl, presence: &PresenceSlot) -> Option<Run
         lending: lending.clone(),
         computer: Computer::this_one(),
         paused: control.paused.clone(),
-        presence: presence.clone(),
+        update_pending: observers.update_pending.clone(),
+        lent_jobs: observers.lent_jobs.clone(),
+        presence: observers.user_presence.clone(),
         stop: control.stop.clone(),
         log,
         timing: Timing::default(),
@@ -306,6 +313,13 @@ impl Keeper {
     // --- The program ---------------------------------------------------------------------
 
     fn run_program(&self, main: &Main, memory: &mut Memory) -> Result<Halt, Halt> {
+        self.lent_jobs.store(true, Ordering::SeqCst);
+        let end = self.watch_program(main, memory);
+        self.lent_jobs.store(false, Ordering::SeqCst);
+        end
+    }
+
+    fn watch_program(&self, main: &Main, memory: &mut Memory) -> Result<Halt, Halt> {
         self.lending.show(LendingPhase::Connecting, 0, None);
         let mut program = LenderProgram::start(self.lending.0.wsl.lender_program(), &self.log)
             .map_err(|e| Halt::Failed(format!("the lender program cannot be started: {e}")))?;
@@ -326,6 +340,9 @@ impl Keeper {
             }
             let now_held = self.held_back();
             if now_held != held {
+                if now_held.is_none() {
+                    self.lent_jobs.store(true, Ordering::SeqCst);
+                }
                 if now_held.is_none() != held.is_none() {
                     program.tell(&serde_json::json!({ "take": now_held.is_none() }));
                 }
@@ -334,11 +351,19 @@ impl Keeper {
                 self.show_doing(said.as_ref(), held);
             }
             match program.hear(self.timing.tick) {
-                Heard::Nothing => {}
+                // Told to take none, it has had a tick to say that one came just before.
+                Heard::Nothing => {
+                    let running = said.as_ref().is_some_and(|said| said.jobs > 0);
+                    self.lent_jobs
+                        .store(held.is_none() || running, Ordering::SeqCst);
+                }
                 Heard::Ended => break,
                 Heard::Said(news) => {
                     if news.state == Doing::Refused {
                         refusal = Some(news.detail.clone().unwrap_or_default());
+                    }
+                    if news.jobs > 0 {
+                        self.lent_jobs.store(true, Ordering::SeqCst);
                     }
                     said = Some(news);
                     self.show_doing(said.as_ref(), held);
@@ -382,6 +407,9 @@ impl Keeper {
     fn held_back(&self) -> Option<&'static str> {
         if self.paused.load(Ordering::SeqCst) {
             return Some("this worker is paused");
+        }
+        if self.update_pending.load(Ordering::SeqCst) {
+            return Some("an update waits");
         }
         let presence = *self.presence.lock();
         let why = match presence {

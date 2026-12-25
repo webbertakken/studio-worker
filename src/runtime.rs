@@ -222,9 +222,12 @@ pub struct WorkerObservers {
     /// The model host, once `spawn_local_api` starts it: the WS session admits a studio offer
     /// against the models it holds loaded (docs/runtime/model-lifecycle.md).
     pub model_host: Arc<Mutex<Option<crate::host::ModelHost>>>,
-    /// An update waits for the running job to end: the WS session turns new offers away as
-    /// `busy` until it is cleared (`UpdateDrain`).
+    /// An update waits for the running jobs to end, or is being installed: the WS session turns
+    /// new offers away as `busy` and no lent job is taken until it is cleared (`UpdateDrain`).
     pub update_pending: Arc<AtomicBool>,
+    /// Lent jobs run here, or may start at any moment (docs/runtime/lend-to-spinner.md): an update
+    /// waits until they do not.
+    pub lent_jobs: Arc<AtomicBool>,
     /// Studio jobs completed today and in total, per kind; the daemon loads
     /// it from `job-tally.json` at start.
     pub job_tally: crate::job_tally::SharedTally,
@@ -642,7 +645,7 @@ pub async fn run(config_path: Option<&str>) -> Result<()> {
             }
         },
     );
-    let keeper = crate::lending::keeper::start(&mut control, &observers.user_presence);
+    let keeper = crate::lending::keeper::start(&mut control, &observers);
     // A tray UI that vanished (crashed, killed, lost with its session bus) comes back.
     #[cfg(feature = "ui")]
     crate::tray_watchdog::spawn(control.clone());
@@ -946,7 +949,8 @@ pub async fn run_loops(
         stop.clone(),
         logs.clone(),
         busy.clone(),
-        observers.update_pending.clone(),
+        UpdateDrain::new(observers.update_pending.clone())
+            .with_lent_jobs(observers.lent_jobs.clone()),
         schedule,
     );
     // The session owns the daemon's reason to run: once it ends (stop,
@@ -1258,11 +1262,13 @@ pub enum AutoUpdateDecision {
 }
 
 /// How an update found while a job runs waits for it (docs/runtime/daemon-and-tray.md, "Auto-update").
-/// While `pending` is set, the WS session turns new offers away as `busy`, so the running job is the
-/// last before the install.
+/// While `pending` is set, the WS session turns new offers away as `busy` and the keeper of lending
+/// takes no job, so what runs is the last before the install.
 #[derive(Clone)]
 pub struct UpdateDrain {
     pub pending: Arc<AtomicBool>,
+    /// Lent jobs run, or may start at any moment.
+    pub lent_jobs: Arc<AtomicBool>,
     /// How often the free job slot is tried while waiting.
     pub poll: Duration,
     /// How long to wait for the running job before giving up until the next check.
@@ -1279,9 +1285,14 @@ impl UpdateDrain {
     pub fn new(pending: Arc<AtomicBool>) -> Self {
         Self {
             pending,
+            lent_jobs: Arc::default(),
             poll: UPDATE_DRAIN_POLL,
             limit: UPDATE_DRAIN_LIMIT,
         }
+    }
+
+    pub fn with_lent_jobs(self, lent_jobs: Arc<AtomicBool>) -> Self {
+        Self { lent_jobs, ..self }
     }
 
     pub fn with_timing(self, poll: Duration, limit: Duration) -> Self {
@@ -1292,25 +1303,32 @@ impl UpdateDrain {
         }
     }
 
-    /// The job slot once the running job ends, turning offers away meanwhile; `None` past the limit.
+    /// The job slot, when no lent job runs either.
+    fn free_slot(
+        &self,
+        gate: &crate::job_gate::JobGate,
+    ) -> Option<crate::job_gate::JobReservation> {
+        if self.lent_jobs.load(Ordering::SeqCst) {
+            return None;
+        }
+        gate.try_reserve()
+    }
+
+    /// The job slot once the running jobs end; `None` past the limit.
     fn wait_for_slot(
         &self,
         gate: &crate::job_gate::JobGate,
     ) -> Option<crate::job_gate::JobReservation> {
-        self.pending.store(true, Ordering::SeqCst);
         let started = std::time::Instant::now();
-        let slot = loop {
-            if let Some(slot) = gate.try_reserve() {
-                break Some(slot);
+        loop {
+            if let Some(slot) = self.free_slot(gate) {
+                return Some(slot);
             }
             if started.elapsed() >= self.limit {
-                break None;
+                return None;
             }
             std::thread::sleep(self.poll);
-        };
-        // Holding the slot keeps offers away from here on; without it they flow again.
-        self.pending.store(false, Ordering::SeqCst);
-        slot
+        }
     }
 }
 
@@ -1325,7 +1343,7 @@ pub async fn auto_update_tick(
     }
     // A running job never skips the check (PCWebber, busy all day, stayed on an old version): only
     // the install waits for the job to end.
-    let drain = drain.clone();
+    let waiting = drain.clone();
     let feed = cfg.auto_update_feed.clone();
     let prerelease = cfg.auto_update_prerelease;
     let logs_for_task = logs.clone();
@@ -1349,7 +1367,8 @@ pub async fn auto_update_tick(
                 // mid-install is rejected as busy (the WS session shares this gate) and
                 // `restart_self` can never kill an in-flight job.  A running job is waited for, with
                 // new offers turned away meanwhile.
-                let reservation = match gate.try_reserve() {
+                waiting.pending.store(true, Ordering::SeqCst);
+                let reservation = match waiting.free_slot(&gate) {
                     Some(slot) => Some(slot),
                     None => {
                         push_log(
@@ -1359,11 +1378,11 @@ pub async fn auto_update_tick(
                             &format!(
                                 "update {current} -> {latest} waits for the running job to end; \
                                  new offers are turned away until then (at most {} min)",
-                                drain.limit.as_secs() / 60
+                                waiting.limit.as_secs() / 60
                             ),
                             None,
                         );
-                        drain.wait_for_slot(&gate)
+                        waiting.wait_for_slot(&gate)
                     }
                 };
                 let Some(_reservation) = reservation else {
@@ -1374,7 +1393,7 @@ pub async fn auto_update_tick(
                         &format!(
                             "update {current} -> {latest} gave up waiting for the running job after \
                              {} min; offers flow again, and the next check tries again",
-                            drain.limit.as_secs() / 60
+                            waiting.limit.as_secs() / 60
                         ),
                         None,
                     );
@@ -1424,11 +1443,16 @@ pub async fn auto_update_tick(
         }
     })
     .await;
-    match outcome {
+    let decision = match outcome {
         Ok(Ok(decision)) => decision,
         Ok(Err(e)) => AutoUpdateDecision::CheckError(e.to_string()),
         Err(e) => AutoUpdateDecision::CheckError(e.to_string()),
+    };
+    // A worker that was updated takes nothing more: it is about to start again.
+    if decision != AutoUpdateDecision::Updated {
+        drain.pending.store(false, Ordering::SeqCst);
     }
+    decision
 }
 
 // ---------------------------------------------------------------------------
@@ -1462,7 +1486,7 @@ pub fn spawn_auto_updater(
     stop: Arc<AtomicBool>,
     logs: Arc<Mutex<Vec<LogEntry>>>,
     busy: Arc<AtomicBool>,
-    update_pending: Arc<AtomicBool>,
+    drain: UpdateDrain,
     schedule: LoopSchedule,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
@@ -1483,7 +1507,6 @@ pub fn spawn_auto_updater(
             }
             elapsed = Duration::from_secs(0);
             let gate = crate::job_gate::JobGate::from_shared(busy.clone());
-            let drain = UpdateDrain::new(update_pending.clone());
             let decision = auto_update_tick(&snapshot, &gate, &drain, &logs).await;
             if matches!(decision, AutoUpdateDecision::Updated) {
                 stop.store(true, Ordering::SeqCst);

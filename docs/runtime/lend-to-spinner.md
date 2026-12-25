@@ -115,6 +115,8 @@ How it ends says what comes next:
 - A replacement that ends with 75 before it has settled counts as failing.
 - The daemon's end closes the program's standard input, and so ends it: its jobs start again on the main.
   A daemon that updated itself starts the program again.
+- An update waits for the jobs that run, as it does for the worker's own, and none is taken meanwhile
+  ([when the auto-updater checks](daemon-and-tray.md)).
 
 ## Turning it off
 
