@@ -11,7 +11,6 @@ use std::{
 
 use eframe::egui;
 use parking_lot::Mutex;
-use tokio::runtime::Handle;
 
 use crate::{
     daemon_api::EditableConfig,
@@ -34,7 +33,7 @@ use super::{
         lending::LendingCard,
         logs::{self as logs_page, LogFilter},
         models::{self as models_page, ModelAction, ModelsView},
-        worker::{self as worker_page, AboutState, UpdateFeed, WorkerAction},
+        worker::{self as worker_page, WorkerAction},
     },
     prefs::{self, UiPrefs},
     pulse::{Pulse, PulseInputs},
@@ -108,7 +107,6 @@ pub struct AppDeps {
     pub login_entry: LoginEntry,
     pub actions: ActionRunner,
     pub config_path: PathBuf,
-    pub tokio: Handle,
 }
 
 /// Installs (`auto_start`) or removes the tray UI's login entry, under the saved memory ceiling.
@@ -124,7 +122,6 @@ pub struct App {
     lending_card: LendingCard,
     pending_save: PendingSave,
     log_filter: LogFilter,
-    about_state: AboutState,
     home: HomeState,
     jobs: JobsState,
     /// `STUDIO_WORKER_UI_JOB`: a job to select once it shows up.
@@ -171,7 +168,6 @@ impl App {
             lending_card: LendingCard::default(),
             pending_save: Arc::default(),
             log_filter: LogFilter::default(),
-            about_state: AboutState::default(),
             home: HomeState::default(),
             jobs: JobsState::default(),
             initial_job: std::env::var("STUDIO_WORKER_UI_JOB").ok(),
@@ -564,18 +560,7 @@ impl App {
                 local_api_url: replica.observers.local_api_url.lock().clone(),
             })
         });
-        let about = worker_page::AboutView::build(
-            &self.about_state,
-            &self.deps.config_path,
-            status.map(|s| s.version),
-        );
-        let feed = {
-            let cfg = replica.cfg.lock();
-            UpdateFeed {
-                url: cfg.auto_update_feed.clone(),
-                prerelease: cfg.auto_update_prerelease,
-            }
-        };
+        let about = worker_page::AboutView::build(&self.deps.config_path, status.as_ref());
         let action = worker_page::render(
             ui,
             worker_page::WorkerContext {
@@ -584,9 +569,6 @@ impl App {
                 facts: facts.as_ref(),
                 offline,
                 about: &about,
-                about_state: &self.about_state,
-                tokio: &self.deps.tokio,
-                feed: &feed,
                 glow,
             },
         );
@@ -597,6 +579,7 @@ impl App {
             Some(WorkerAction::ResetRegistration) => {
                 self.deps.actions.run(Action::ResetRegistration)
             }
+            Some(WorkerAction::Update(request)) => self.deps.actions.run(Action::Update(request)),
             None => {}
         }
     }
@@ -681,19 +664,6 @@ mod tests {
     use super::*;
     use crate::{config::Config, daemon_link::Replica};
 
-    fn tokio_handle() -> Handle {
-        static RT: std::sync::OnceLock<tokio::runtime::Runtime> = std::sync::OnceLock::new();
-        RT.get_or_init(|| {
-            tokio::runtime::Builder::new_multi_thread()
-                .enable_all()
-                .worker_threads(1)
-                .build()
-                .expect("tokio runtime")
-        })
-        .handle()
-        .clone()
-    }
-
     fn mock_deps() -> AppDeps {
         let replica = Replica::default();
         let config_path = PathBuf::from("/tmp/studio-worker-test/config.toml");
@@ -703,7 +673,6 @@ mod tests {
             start_minimised: true,
             login_entry: Arc::new(|_: &EditableConfig| {}),
             config_path,
-            tokio: tokio_handle(),
         }
     }
 

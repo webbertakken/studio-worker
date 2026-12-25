@@ -3,20 +3,16 @@
 //! studio API + a temp dir for the config so nothing real is touched.
 
 use std::path::{Path, PathBuf};
-use studio_worker::{cli, config, run_cli, runtime};
+use studio_worker::{cli, config, run_cli, runtime, updater};
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
-fn write_config(dir: &Path, api_uri: &str, feed: &str) -> PathBuf {
+fn write_config(dir: &Path, api_uri: &str) -> PathBuf {
     let path = dir.join("config.toml");
     let body = format!(
         r#"api_base_url = "{api_uri}"
 vram_threshold_gb = 16.0
 auto_start = true
-auto_update_enabled = true
-auto_update_interval_secs = 60
-auto_update_feed = "{feed}"
-auto_update_prerelease = false
 "#
     );
     std::fs::write(&path, body).unwrap();
@@ -26,7 +22,7 @@ auto_update_prerelease = false
 #[tokio::test]
 async fn register_helper_persists_api_base_url_override() {
     let dir = tempfile::tempdir().unwrap();
-    let cfg_path = write_config(dir.path(), "http://placeholder", "http://feed.invalid");
+    let cfg_path = write_config(dir.path(), "http://placeholder");
     let cfg_path_str = cfg_path.to_string_lossy().to_string();
     runtime::register(
         Some(&cfg_path_str),
@@ -44,7 +40,7 @@ async fn register_helper_persists_api_base_url_override() {
 #[tokio::test]
 async fn status_helper_runs_without_panicking() {
     let dir = tempfile::tempdir().unwrap();
-    let cfg_path = write_config(dir.path(), "http://api.invalid", "http://feed.invalid");
+    let cfg_path = write_config(dir.path(), "http://api.invalid");
     let cfg_path_str = cfg_path.to_string_lossy().to_string();
     runtime::status(Some(&cfg_path_str)).await.unwrap();
 }
@@ -57,20 +53,15 @@ async fn check_update_helper_calls_feed_and_prints_outcome() {
         .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([])))
         .mount(&feed)
         .await;
-    let dir = tempfile::tempdir().unwrap();
-    let cfg_path = write_config(
-        dir.path(),
-        "http://api.invalid",
-        &format!("{}/releases", feed.uri()),
-    );
-    let cfg_path_str = cfg_path.to_string_lossy().to_string();
-    runtime::check_update(Some(&cfg_path_str)).await.unwrap();
+    updater::check_update(&format!("{}/releases", feed.uri()))
+        .await
+        .unwrap();
 }
 
 #[tokio::test]
 async fn set_threshold_persists_to_disk() {
     let dir = tempfile::tempdir().unwrap();
-    let cfg_path = write_config(dir.path(), "http://api.invalid", "http://feed.invalid");
+    let cfg_path = write_config(dir.path(), "http://api.invalid");
     let cfg_path_str = cfg_path.to_string_lossy().to_string();
 
     runtime::set_threshold(Some(&cfg_path_str), 33.0).unwrap();
@@ -82,7 +73,7 @@ async fn set_threshold_persists_to_disk() {
 #[tokio::test]
 async fn set_threshold_rejects_negative() {
     let dir = tempfile::tempdir().unwrap();
-    let cfg_path = write_config(dir.path(), "http://api.invalid", "http://feed.invalid");
+    let cfg_path = write_config(dir.path(), "http://api.invalid");
     let cfg_path_str = cfg_path.to_string_lossy().to_string();
     let err = runtime::set_threshold(Some(&cfg_path_str), -1.0).unwrap_err();
     assert!(err.to_string().contains("threshold must be >= 0"));
@@ -91,7 +82,7 @@ async fn set_threshold_rejects_negative() {
 #[tokio::test]
 async fn show_config_prints_resolved_toml() {
     let dir = tempfile::tempdir().unwrap();
-    let cfg_path = write_config(dir.path(), "http://api.invalid", "http://feed.invalid");
+    let cfg_path = write_config(dir.path(), "http://api.invalid");
     let cfg_path_str = cfg_path.to_string_lossy().to_string();
     runtime::show_config(Some(&cfg_path_str)).unwrap();
 }
@@ -99,7 +90,7 @@ async fn show_config_prints_resolved_toml() {
 #[tokio::test]
 async fn run_cli_dispatches_status_subcommand() {
     let dir = tempfile::tempdir().unwrap();
-    let cfg_path = write_config(dir.path(), "http://api.invalid", "http://feed.invalid");
+    let cfg_path = write_config(dir.path(), "http://api.invalid");
     let args = cli::Cli {
         config: Some(cfg_path.to_string_lossy().to_string()),
         command: cli::Command::Status,
@@ -110,7 +101,7 @@ async fn run_cli_dispatches_status_subcommand() {
 #[tokio::test]
 async fn run_cli_dispatches_set_threshold() {
     let dir = tempfile::tempdir().unwrap();
-    let cfg_path = write_config(dir.path(), "http://api.invalid", "http://feed.invalid");
+    let cfg_path = write_config(dir.path(), "http://api.invalid");
     let p = cfg_path.to_string_lossy().to_string();
 
     run_cli(cli::Cli {
@@ -126,7 +117,7 @@ async fn run_cli_dispatches_set_threshold() {
 #[tokio::test]
 async fn run_cli_dispatches_config_subcommand() {
     let dir = tempfile::tempdir().unwrap();
-    let cfg_path = write_config(dir.path(), "http://api.invalid", "http://feed.invalid");
+    let cfg_path = write_config(dir.path(), "http://api.invalid");
     run_cli(cli::Cli {
         config: Some(cfg_path.to_string_lossy().to_string()),
         command: cli::Command::Config,
@@ -139,7 +130,7 @@ async fn run_cli_dispatches_config_subcommand() {
 async fn run_cli_dispatches_register_subcommand() {
     // No network mock needed — register no longer makes HTTP calls.
     let dir = tempfile::tempdir().unwrap();
-    let cfg_path = write_config(dir.path(), "http://placeholder", "http://feed.invalid");
+    let cfg_path = write_config(dir.path(), "http://placeholder");
     let p = cfg_path.to_string_lossy().to_string();
     run_cli(cli::Cli {
         config: Some(p.clone()),
@@ -170,7 +161,6 @@ async fn run_cli_dispatches_setup_which_needs_the_tray_ui() {
 #[tokio::test]
 async fn run_cli_dispatches_run_then_aborts() {
     let api = wiremock::MockServer::start().await;
-    let feed = wiremock::MockServer::start().await;
     wiremock::Mock::given(method("POST"))
         .and(path("/graphics/api/workers/w-test/heartbeat"))
         .respond_with(
@@ -183,11 +173,6 @@ async fn run_cli_dispatches_run_then_aborts() {
         .respond_with(wiremock::ResponseTemplate::new(204))
         .mount(&api)
         .await;
-    wiremock::Mock::given(method("GET"))
-        .and(path("/releases"))
-        .respond_with(wiremock::ResponseTemplate::new(200).set_body_json(serde_json::json!([])))
-        .mount(&feed)
-        .await;
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("config.toml");
     std::fs::write(
@@ -198,13 +183,8 @@ worker_id = "w-test"
 auth_token = "tok-test"
 vram_threshold_gb = 16.0
 auto_start = true
-auto_update_enabled = true
-auto_update_interval_secs = 9999
-auto_update_feed = "{}/releases"
-auto_update_prerelease = false
 "#,
-            api.uri(),
-            feed.uri()
+            api.uri()
         ),
     )
     .unwrap();
@@ -221,28 +201,6 @@ auto_update_prerelease = false
     let _ = handle.await;
 }
 
-#[tokio::test]
-async fn run_cli_dispatches_check_update() {
-    let feed = MockServer::start().await;
-    Mock::given(method("GET"))
-        .and(path("/releases"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([])))
-        .mount(&feed)
-        .await;
-    let dir = tempfile::tempdir().unwrap();
-    let cfg_path = write_config(
-        dir.path(),
-        "http://api.invalid",
-        &format!("{}/releases", feed.uri()),
-    );
-    run_cli(cli::Cli {
-        config: Some(cfg_path.to_string_lossy().to_string()),
-        command: cli::Command::CheckUpdate,
-    })
-    .await
-    .unwrap();
-}
-
 // A build without the `ui` cargo feature must turn the `ui` subcommand
 // into a clear, actionable error rather than silently doing nothing or
 // panicking.  Gated to the default build: a `ui` build would actually
@@ -251,7 +209,7 @@ async fn run_cli_dispatches_check_update() {
 #[tokio::test]
 async fn run_cli_ui_subcommand_errors_without_the_ui_feature() {
     let dir = tempfile::tempdir().unwrap();
-    let cfg_path = write_config(dir.path(), "http://api.invalid", "http://feed.invalid");
+    let cfg_path = write_config(dir.path(), "http://api.invalid");
     let err = run_cli(cli::Cli {
         config: Some(cfg_path.to_string_lossy().to_string()),
         command: cli::Command::Ui,

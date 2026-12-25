@@ -27,10 +27,6 @@ pub struct EditableConfig {
     pub auto_start: bool,
     pub start_minimised: bool,
     pub only_when_idle: bool,
-    pub auto_update_enabled: bool,
-    pub auto_update_interval_secs: u64,
-    pub auto_update_feed: String,
-    pub auto_update_prerelease: bool,
     pub models_root: PathBuf,
 }
 
@@ -42,10 +38,6 @@ pub struct ConfigRejection {
     pub problem: String,
 }
 
-/// Shortest auto-update interval accepted, in seconds.  The release feed is
-/// GitHub's API; polling it faster than once a minute buys nothing.
-pub const MIN_AUTO_UPDATE_INTERVAL_SECS: u64 = 60;
-
 impl EditableConfig {
     pub fn from_config(cfg: &Config) -> Self {
         Self {
@@ -55,10 +47,6 @@ impl EditableConfig {
             auto_start: cfg.auto_start,
             start_minimised: cfg.start_minimised,
             only_when_idle: cfg.only_when_idle,
-            auto_update_enabled: cfg.auto_update_enabled,
-            auto_update_interval_secs: cfg.auto_update_interval_secs,
-            auto_update_feed: cfg.auto_update_feed.clone(),
-            auto_update_prerelease: cfg.auto_update_prerelease,
             models_root: cfg.models_root.clone(),
         }
     }
@@ -71,10 +59,6 @@ impl EditableConfig {
         cfg.auto_start = self.auto_start;
         cfg.start_minimised = self.start_minimised;
         cfg.only_when_idle = self.only_when_idle;
-        cfg.auto_update_enabled = self.auto_update_enabled;
-        cfg.auto_update_interval_secs = self.auto_update_interval_secs;
-        cfg.auto_update_feed = self.auto_update_feed.clone();
-        cfg.auto_update_prerelease = self.auto_update_prerelease;
         cfg.models_root = self.models_root.clone();
     }
 
@@ -94,12 +78,6 @@ impl EditableConfig {
         }
         if let Err(e) = crate::memory_ceiling::MemoryCeiling::new(self.memory_max_gb) {
             return reject("memoryMaxGb", &e.to_string());
-        }
-        if self.auto_update_interval_secs < MIN_AUTO_UPDATE_INTERVAL_SECS {
-            return reject("autoUpdateIntervalSecs", "must be at least 60 seconds");
-        }
-        if !is_http_url(&self.auto_update_feed) {
-            return reject("autoUpdateFeed", "must be an http(s) URL");
         }
         if self.models_root.as_os_str().is_empty() {
             return reject("modelsRoot", "must not be empty");
@@ -240,6 +218,9 @@ pub struct DaemonStatus {
     /// empty when an older daemon answers.
     #[serde(default)]
     pub tally: crate::job_tally::TallySnapshot,
+    /// Where the daemon is with its updates; idle when an older daemon answers.
+    #[serde(default)]
+    pub update: crate::updater::UpdateStatus,
     /// Lend to Spinner; absent on a computer that cannot.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lending: Option<crate::lending::wire::LendingStatus>,
@@ -356,10 +337,6 @@ mod tests {
             ("apiBaseUrl", |c| c.api_base_url = "ftp://x".into()),
             ("vramThresholdGb", |c| c.vram_threshold_gb = -1.0),
             ("vramThresholdGb", |c| c.vram_threshold_gb = f32::NAN),
-            ("autoUpdateIntervalSecs", |c| {
-                c.auto_update_interval_secs = 5
-            }),
-            ("autoUpdateFeed", |c| c.auto_update_feed = "".into()),
             ("modelsRoot", |c| c.models_root = PathBuf::new()),
             ("memoryMaxGb", |c| c.memory_max_gb = 3),
             ("memoryMaxGb", |c| c.memory_max_gb = 0),

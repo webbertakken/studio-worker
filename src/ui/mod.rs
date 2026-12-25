@@ -163,7 +163,6 @@ pub fn run(config_path: Option<&str>) -> Result<()> {
         },
         actions: actions.clone(),
         config_path: path,
-        tokio: tokio::runtime::Handle::current(),
     };
 
     // Start-minimised is requested by the App on its first frame via

@@ -18,7 +18,6 @@ fn write_registered_cfg(path: &std::path::Path) {
         install_id: Some("install-stale".into()),
         registration_request_id: Some("rr-stale".into()),
         registration_secret: Some("secret-stale".into()),
-        auto_update_enabled: false,
         ..config::Config::default()
     };
     config::save(&cfg, path).unwrap();
@@ -60,7 +59,6 @@ async fn bare_register_does_not_touch_network() {
     let cfg_path = dir.path().join("config.toml");
     let cfg = config::Config {
         api_base_url: "http://127.0.0.1:1".into(), // unreachable
-        auto_update_enabled: false,
         ..config::Config::default()
     };
     config::save(&cfg, &cfg_path).unwrap();
@@ -81,7 +79,6 @@ async fn api_base_url_override_persists() {
     let cfg_path = dir.path().join("config.toml");
     let cfg = config::Config {
         api_base_url: "https://old.example".into(),
-        auto_update_enabled: false,
         ..config::Config::default()
     };
     config::save(&cfg, &cfg_path).unwrap();

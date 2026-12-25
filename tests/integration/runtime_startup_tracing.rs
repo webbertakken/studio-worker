@@ -4,7 +4,7 @@
 //! Without these the only thing a `journalctl -u studio-worker` shows
 //! on a healthy worker boot is whatever the loops happen to log on
 //! their first tick — the actual config in effect (API URL, VRAM
-//! threshold, auto-update settings, agent version, models root) is
+//! threshold, agent version, models root) is
 //! invisible.
 //!
 //! Uses the shared `studio_worker::test_support::capture` helper
@@ -29,8 +29,6 @@ fn log_startup_banner_records_key_config_fields() {
     let cfg = Config {
         api_base_url: "https://studio.example.com".into(),
         vram_threshold_gb: 8.5,
-        auto_update_enabled: true,
-        auto_update_interval_secs: 900,
         models_root: PathBuf::from("/tmp/audit-models"),
         worker_id: Some("worker-42".into()),
         ..Config::default()
@@ -60,14 +58,6 @@ fn log_startup_banner_records_key_config_fields() {
     assert!(
         logs.contains("vram_threshold_gb=8.5"),
         "expected vram_threshold_gb field: {logs}"
-    );
-    assert!(
-        logs.contains("auto_update_enabled=true"),
-        "expected auto_update_enabled field: {logs}"
-    );
-    assert!(
-        logs.contains("auto_update_interval_secs=900"),
-        "expected auto_update_interval_secs field: {logs}"
     );
     assert!(
         logs.contains("models_root=\"/tmp/audit-models\""),

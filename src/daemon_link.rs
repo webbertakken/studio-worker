@@ -20,6 +20,7 @@ use crate::daemon_client::{ClientError, DaemonClient};
 use crate::job_log::JobLog;
 use crate::lending::wire::LendingChange;
 use crate::runtime::{SessionState, WorkerObservers, RECENT_LOGS_CAP};
+use crate::updater::UpdateRequest;
 
 const TRACE_TARGET: &str = "studio_worker::daemon_link";
 
@@ -521,6 +522,8 @@ pub enum Action {
     Lend(LendingChange),
     InstallWsl,
     RemoveLendingEnvironment,
+    /// Look for a newer version, or install it.
+    Update(UpdateRequest),
     Shutdown,
 }
 
@@ -546,6 +549,13 @@ pub fn perform(config_path: &Path, action: &Action) -> Result<String, String> {
         Action::RemoveLendingEnvironment => client
             .remove_lending_environment()
             .map(|()| "removing the Linux environment".to_string()),
+        Action::Update(request) => client.update(*request).map(|_| {
+            match request {
+                UpdateRequest::Check => "checking for updates",
+                UpdateRequest::Install => "updating the worker",
+            }
+            .to_string()
+        }),
         Action::Shutdown => client.shutdown().map(|()| "daemon stopping".to_string()),
     });
     match &outcome {
