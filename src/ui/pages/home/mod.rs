@@ -357,7 +357,7 @@ fn title(ui: &mut egui::Ui, text: &str) {
     ui.label(RichText::new(text).size(15.0).strong().color(p.text));
 }
 
-/// A button per kind done; picking one keeps the wall on it.
+/// A button per kind; picking one keeps the wall on it.
 fn kinds(ui: &mut egui::Ui, view: &HomeView, state: &mut HomeState, pointed: &mut Pointed) {
     ui.horizontal_wrapped(|ui| {
         ui.set_min_height(KIND_HEIGHT);
@@ -396,7 +396,7 @@ fn kind_button(
     let p = *Palette::of_ui(ui);
     let font = egui::FontId::proportional(13.0);
     let text = |text: String, colour| ui.painter().layout_no_wrap(text, font.clone(), colour);
-    let name = text(label.to_string(), p.text);
+    let name = text(label.to_string(), if jobs == 0 { p.muted } else { p.text });
     let count = text(
         format_count(jobs),
         if selected { p.accent } else { p.muted },

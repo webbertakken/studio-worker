@@ -440,7 +440,8 @@ pointer and to the keyboard (`Tab`, `Enter`), and keeps its place whatever it sh
     the rest.
   - Pointing at a square shows the day's jobs per kind and the time they took. Clicking it opens the
     day's newest studio job that is still listed. With the wall focused, the arrow keys walk it.
-  - A button per kind done, with its total: pointing at one lights the wall by that kind only,
+  - A button per kind, with its total: images, 3D models, SVG drawings, sound effects and songs from
+    the first job on, muted while there are none, and any other kind once done. Pointing at one lights the wall by that kind only,
     clicking keeps it.
   - Six figures: jobs today, work given (lights the wall by time), best day, days in a row, days
     worked, and how many of the recent studio jobs finished. Pointing at one lights its days and

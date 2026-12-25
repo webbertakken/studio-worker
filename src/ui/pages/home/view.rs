@@ -209,6 +209,9 @@ pub struct KindRow {
 
 impl KindRow {
     fn hint(&self) -> String {
+        if self.total == 0 {
+            return format!("{}: none yet.", self.label);
+        }
         format!(
             "{}: {} in total, {} today.",
             self.label,
@@ -217,6 +220,16 @@ impl KindRow {
         )
     }
 }
+
+/// The assets people make in the studio: listed from the first job on, done
+/// or not, so nobody wonders whether a machine can.
+const ASSET_KINDS: [TaskKind; 5] = [
+    TaskKind::Image,
+    TaskKind::Mesh,
+    TaskKind::Svg,
+    TaskKind::Sound,
+    TaskKind::Music,
+];
 
 /// What a job of `kind` made, as a plural noun.
 pub fn kind_label(kind: TaskKind) -> &'static str {
@@ -231,7 +244,7 @@ pub fn kind_label(kind: TaskKind) -> &'static str {
         TaskKind::Vision => "Detections",
         TaskKind::WakeWord => "Wake words",
         TaskKind::ModelConvert => "Model conversions",
-        TaskKind::Sound => "Sounds",
+        TaskKind::Sound => "Sound effects",
         TaskKind::Music => "Songs",
     }
 }
@@ -289,7 +302,8 @@ pub struct HomeView {
     pub registered: bool,
     pub milestone: Option<Milestone>,
     pub history: History,
-    /// Kinds with at least one job, in [`TaskKind::ALL`] order so they never move.
+    /// The [`ASSET_KINDS`] and every other kind with at least one job, in
+    /// [`TaskKind::ALL`] order so they never move.  Empty before the first job.
     pub kinds: Vec<KindRow>,
     pub stats: Vec<StatFigure>,
     /// The newest failed job among the recent studio jobs.
@@ -405,6 +419,9 @@ fn note(i: &HomeInputs<'_>, history: &History, total: u64, today: u64) -> String
 }
 
 fn kinds(tally: &TallySnapshot) -> Vec<KindRow> {
+    if sum(&tally.total) == 0 {
+        return Vec::new();
+    }
     let count = |counts: &crate::job_tally::KindCounts, kind| counts.get(&kind).copied();
     TaskKind::ALL
         .into_iter()
@@ -414,7 +431,7 @@ fn kinds(tally: &TallySnapshot) -> Vec<KindRow> {
             today: count(&tally.today, kind).unwrap_or(0),
             total: count(&tally.total, kind).unwrap_or(0),
         })
-        .filter(|row| row.today + row.total > 0)
+        .filter(|row| row.today + row.total > 0 || ASSET_KINDS.contains(&row.kind))
         .collect()
 }
 
@@ -823,7 +840,21 @@ pub mod tests {
         );
         let view = build(&snapshot, today);
         let labels: Vec<_> = view.kinds.iter().map(|k| k.label).collect();
-        assert_eq!(labels, ["Images", "Songs"]);
+        assert_eq!(
+            labels,
+            [
+                "Images",
+                "3D models",
+                "SVG drawings",
+                "Sound effects",
+                "Songs"
+            ],
+            "every asset has its place; text and the rest wait for a first job"
+        );
+        assert_eq!(
+            view.caption(Some(TaskKind::Sound), None),
+            "Sound effects: none yet."
+        );
         assert_eq!(
             view.caption(Some(TaskKind::Music), None),
             "Songs: 1,200 in total, 1,200 today."
