@@ -153,6 +153,25 @@ curl --proto '=https' --tlsv1.2 -LsSf \
 irm https://github.com/webbertakken/studio-worker/releases/latest/download/studio-worker-installer.ps1 | iex
 ```
 
+### Check a download
+
+Every file of a release is signed by the workflow that built it. The installer holds the archive it
+downloads to the sha256 it carries, so to check a first install, download the installer, check that
+with the [GitHub CLI](https://cli.github.com) (2.49 or newer), and run it:
+
+```bash
+curl --proto '=https' --tlsv1.2 -LsSfO \
+  https://github.com/webbertakken/studio-worker/releases/latest/download/studio-worker-installer.sh
+gh attestation verify studio-worker-installer.sh --repo webbertakken/studio-worker \
+  --signer-workflow webbertakken/studio-worker/.github/workflows/release.yml &&
+  sh studio-worker-installer.sh
+```
+
+The same command checks `studio-worker-installer.ps1` and every archive. After that the worker checks
+its own [updates](#auto-update).
+
+### After the install
+
 The installer finishes by running `studio-worker setup`: it starts the
 tray UI (look for its icon) and installs its login entry, so the worker
 runs now and at every login (turn that off with **Start with my machine**), then prints the machine name the studio
@@ -409,11 +428,17 @@ The worker keeps itself on the newest release; there is no setting for it. Every
 daemon polls the GitHub Releases feed, whether or not the studio knows the worker. When a newer
 version is there, it:
 
-1. Waits for the running job to end, turning new ones away meanwhile.
-2. Downloads the release for the current platform and verifies it.
-3. Puts it in place of the running binary.
-4. Re-execs itself so the new code takes over; the tray UI notices its
+1. Has it prove where it was built: by this repository's release workflow, from a commit on `main`, for
+   that very version.
+2. Waits for the running job to end, turning new ones away meanwhile.
+3. Downloads the release for the current platform and holds it to what was signed.
+4. Puts it in place of the running binary.
+5. Re-execs itself so the new code takes over; the tray UI notices its
    binary was replaced and restarts itself on it too.
+
+A release that does not prove it is not installed: the worker goes on as it is, says so on the
+**Worker** page and once in its log, and looks again at the next check. See
+[release origin](./docs/runtime/release-origin.md).
 
 To have it at once: **Worker** page, **Check for updates**, then **Install**.
 
@@ -494,7 +519,8 @@ Integration tests are modules of one test binary, `tests/integration/main.rs`; a
   multipart `complete` plus the tracing-emission contract.
 - `tests/integration/multi_modal.rs` — every TaskKind round-trips through the
   synthetic engine + decoders.
-- `tests/integration/auto_update.rs` — release feed parsing + apply_with full flow.
+- `tests/integration/auto_update.rs` — release feed parsing + the installer download.
+- `tests/integration/release_origin.rs` — which releases count as ours, against a real signature.
 - `tests/integration/runtime_helpers.rs` — one-shot CLI helpers via wiremock.
 - `tests/integration/runtime_ticks.rs` — the updater + `run_returns_when_aborted`
   smoke test that exercises the AuthFailed exit path.
@@ -507,7 +533,7 @@ Integration tests are modules of one test binary, `tests/integration/main.rs`; a
    the changelog.
 3. Merging the release PR creates a git tag.
 4. The tag triggers the `release.yml` workflow (cargo-dist), which builds
-   binaries for all supported targets and uploads them to the GitHub
+   binaries for all supported targets, signs them and uploads them to the GitHub
    release alongside `installer.sh` + `installer.ps1` one-liners.
 
 ## Licence

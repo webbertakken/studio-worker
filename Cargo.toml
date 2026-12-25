@@ -318,10 +318,10 @@ pr-run-mode = "plan"
 # The CUDA variant of the x86_64 Linux binary (.github/workflows/build-cuda.yml), attached to
 # the release beside cargo-dist's archives.  Docs: docs/operations/release.md#cuda-variant
 local-artifacts-jobs = ["./build-cuda"]
-# release.yml carries one hand-written step cargo-dist cannot generate: build-global-artifacts
-# patches the shell installer to offer the CUDA variant and publishes installer checksums; and
-# host's Cleanup copies its own dist-manifest.json into the release files.
-# Re-apply it after `dist init` / `dist generate` (see docs/operations/release.md).
+# release.yml carries hand-written steps cargo-dist cannot generate: build-global-artifacts
+# patches the shell installer to offer the CUDA variant and publishes installer checksums; host
+# copies its own dist-manifest.json into the release files, signs them and has a worker judge them.
+# Re-apply them after `dist init` / `dist generate` (see docs/operations/release.md).
 allow-dirty = ["ci"]
 
 # GitHub retired the macos-14 image cargo-dist 0.30.4 picks for Apple silicon by default.

@@ -1,8 +1,7 @@
 //! Who built a release (docs/runtime/release-origin.md).
 //!
-//! Whoever may publish a release may put anything in it, so a release counts for nothing until
-//! [`Prover`] has shown that this repository's release workflow built it, for that very version,
-//! from a commit on `main`.  The proof is the Sigstore signature the workflow puts beside the files
+//! A release counts once [`Prover`] has shown that this repository's release workflow built it, for
+//! that very version, from a commit on `main`.  The proof is the Sigstore signature the workflow puts beside the files
 //! it built, and GitHub's answer whether the signed commit lies on `main`.
 //!
 //! The installers take a [`ProvenRelease`], which only this module makes, so nothing reaches a
@@ -398,8 +397,7 @@ impl Prover {
         Ok(signed)
     }
 
-    /// A tag can point at any commit, and the workflow then runs as that commit has it, so a build
-    /// is worth what the commit is worth: only `main` takes nothing but reviewed changes.
+    /// A build is worth what its commit is worth, and `main` takes nothing but checked changes.
     fn on_main(&self, commit: &str) -> Result<(), Unproven> {
         #[derive(Deserialize)]
         struct Ref {

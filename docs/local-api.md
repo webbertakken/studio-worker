@@ -132,7 +132,7 @@ carries a credential:
       { "day": "2026-05-12", "jobs": { "image": 4 }, "workedMs": 61200 }
     ]
   },
-  "update": { "phase": "idle" },             // idle | checking | upToDate{checkedAt} | available{version} | waitingForJob{version}
+  "update": { "phase": "idle" },             // idle | checking | upToDate{checkedAt} | unproven{version,reason} | available{version} | waitingForJob{version}
                                              // | installing{version} | restarting{version} | checkFailed{reason} | installFailed{version,reason}
   "lending": {                               // absent on a computer that cannot lend to a Spinner
     "on": true, "onlyWhenIdle": false,

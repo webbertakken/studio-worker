@@ -337,8 +337,7 @@ fn times_logged(updater: &Updater, text: &str) -> usize {
     logs.iter().filter(|e| e.message.contains(text)).count()
 }
 
-/// What may publish a release is not what may build one: a release that carries no signature of this
-/// repository's own build changes nothing.
+/// A release without the signature of this repository's own build changes nothing.
 #[tokio::test]
 async fn a_release_nobody_signed_is_not_installed() {
     let feed = signed::github(&[Release::unsigned("9999.0.0")]).await;

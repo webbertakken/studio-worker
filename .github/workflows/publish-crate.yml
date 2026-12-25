@@ -1,9 +1,8 @@
 name: Publish to crates.io
 
 # Publishes the crate once its new version is on `main`, so `cargo install studio-worker` tracks the
-# releases.  It runs from `main` and from nowhere else: anybody who may push can put a tag or a
-# branch on a commit of their own, with a workflow of their own.  A version crates.io has already is
-# skipped, so a run too many never fails.  Docs: docs/operations/release.md#keys
+# releases.  It runs from `main` and from nowhere else.  A version crates.io has already is skipped,
+# so a run too many never fails.  Docs: docs/operations/release.md#keys
 
 on:
   push:

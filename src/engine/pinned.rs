@@ -1,5 +1,5 @@
 //! The programs this worker downloads and runs, each held to the sha256 of the file it was tried
-//! with: whoever may put another file under a release's name does not get it run here.
+//! with (docs/runtime/release-origin.md#pinned-programs).
 //!
 //! `pinned-programs.sha256` lists them, one `<sha256>  <url>` a line; the *Pinned assets drift*
 //! workflow downloads them all and compares.  An address the operator names (a mirror, a build of
