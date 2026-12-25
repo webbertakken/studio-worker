@@ -28,6 +28,13 @@ pub fn http_client() -> reqwest::blocking::ClientBuilder {
         .redirect(redirect_policy())
 }
 
+/// [`http_client`] for the libraries that ask for an asynchronous one.
+pub fn async_http_client() -> reqwest::ClientBuilder {
+    reqwest::Client::builder()
+        .tls_certs_only(baked_roots().iter().cloned())
+        .redirect(redirect_policy())
+}
+
 /// Most redirects one request follows.
 const MAX_REDIRECTS: usize = 10;
 

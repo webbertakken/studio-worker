@@ -1028,6 +1028,9 @@ pub struct GithubRelease {
 pub struct GithubReleaseAsset {
     pub name: String,
     pub browser_download_url: String,
+    /// `sha256:<hex>` of the file GitHub holds under this name.
+    #[serde(default)]
+    pub digest: Option<String>,
 }
 
 #[cfg(test)]

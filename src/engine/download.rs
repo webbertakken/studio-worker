@@ -361,6 +361,14 @@ pub(crate) fn sha256_of(reader: &mut impl std::io::Read) -> std::io::Result<[u8;
     Ok(writer.hasher.finalize().into())
 }
 
+/// The sha256 of the file at `path`, in lowercase hex.
+pub fn sha256_hex_of_file(path: &Path) -> Result<String> {
+    let mut file = std::fs::File::open(path)
+        .with_context(|| format!("opening {} for hashing", path.display()))?;
+    let digest = sha256_of(&mut file).with_context(|| format!("hashing {}", path.display()))?;
+    Ok(hex::encode(digest))
+}
+
 /// Sniff an image's container format from its leading magic bytes and
 /// return the file extension `sd-cli` expects for it, or `None` when
 /// the bytes match no format we hand to `sd-cli`.

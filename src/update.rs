@@ -2,11 +2,14 @@
 //! platform installer when a newer semver is available, and re-exec
 //! ourselves so the new binary takes over.
 //!
+//! Only a [`ProvenRelease`] is installed: [`crate::release_origin`] makes one.
+//!
 //! The update task in `runtime.rs` only invokes us when the worker is
 //! idle (no job in flight) so generation runs never get killed mid-flow.
 //!
 //! All side-effecting bits (HTTP, filesystem writes, process spawn) flow
 //! through testable helpers; see `apply_with` for the seam.
+use crate::release_origin::ProvenRelease;
 use crate::types::GithubRelease;
 use crate::variant::{self, Variant};
 use anyhow::{anyhow, bail, Context, Result};
@@ -99,9 +102,25 @@ pub fn check(feed_url: &str, current: &Version) -> Result<CheckOutcome> {
 /// Pure decision function so we can unit-test the prerelease/draft
 /// filters without going through HTTP.
 pub fn decide(releases: &[GithubRelease], current: &Version) -> CheckOutcome {
+    match newer_releases(releases, current).into_iter().next() {
+        Some((latest, _)) => CheckOutcome::NewerAvailable {
+            current: current.clone(),
+            latest,
+        },
+        None => CheckOutcome::UpToDate {
+            current: current.clone(),
+        },
+    }
+}
+
+/// The releases a worker at `current` may move to, the newest first.
+pub fn newer_releases<'a>(
+    releases: &'a [GithubRelease],
+    current: &Version,
+) -> Vec<(Version, &'a GithubRelease)> {
     // Count both the candidates that yielded a version and the ones that
     // didn't.  A non-draft, non-prerelease release whose tag fails to
-    // parse is still dropped from the decision (unchanged behaviour) but
+    // parse is still dropped from the decision but
     // warn-logged with its tag and tallied in `dropped`, so a tag-format
     // drift that silently strands every worker on an old build leaves a
     // breadcrumb instead of looking exactly like "already up to date".
@@ -109,16 +128,12 @@ pub fn decide(releases: &[GithubRelease], current: &Version) -> CheckOutcome {
     // so a garbage tag on one of those is an intentional exclusion, not a
     // lost candidate.
     let mut dropped: u32 = 0;
-    let mut candidates: u32 = 0;
-    let latest = releases
+    let mut candidates: Vec<(Version, &GithubRelease)> = releases
         .iter()
         .filter(|r| !r.draft)
         .filter(|r| !r.prerelease)
         .filter_map(|r| match parse_tag(&r.tag_name) {
-            Some(v) => {
-                candidates += 1;
-                Some(v)
-            }
+            Some(version) => Some((version, r)),
             None => {
                 dropped += 1;
                 warn!(
@@ -130,24 +145,18 @@ pub fn decide(releases: &[GithubRelease], current: &Version) -> CheckOutcome {
                 None
             }
         })
-        .max();
+        .collect();
+    candidates.sort_by(|(a, _), (b, _)| b.cmp(a));
     debug!(
         target: TRACE_TARGET,
         op = "decide",
-        candidates,
+        candidates = candidates.len(),
         dropped,
-        latest = latest.as_ref().map(ToString::to_string),
+        latest = candidates.first().map(|(version, _)| version.to_string()),
         "evaluated release feed for a newer version"
     );
-    match latest {
-        Some(v) if v > *current => CheckOutcome::NewerAvailable {
-            current: current.clone(),
-            latest: v,
-        },
-        _ => CheckOutcome::UpToDate {
-            current: current.clone(),
-        },
-    }
+    candidates.retain(|(version, _)| version > current);
+    candidates
 }
 
 /// The cargo-dist installer asset name for the current platform.
@@ -157,17 +166,6 @@ pub fn installer_asset_name() -> &'static str {
     } else {
         "studio-worker-installer.sh"
     }
-}
-
-/// Resolve which installer asset to download for the given release.
-/// Pulled out of `apply` for unit tests.
-pub fn resolve_installer_url(release: &GithubRelease) -> Option<&str> {
-    let name = installer_asset_name();
-    release
-        .assets
-        .iter()
-        .find(|a| a.name == name)
-        .map(|a| a.browser_download_url.as_str())
 }
 
 /// Why an update installs the variant it does.
@@ -196,15 +194,13 @@ pub struct VariantChoice {
 /// the release has no CUDA archive for `target`); a CPU build moves to CUDA once the NVIDIA
 /// driver is present and the release ships the CUDA archive.  CUDA never reverts by choice.
 pub fn choose_variant(
-    release: &GithubRelease,
+    release: &ProvenRelease,
     running: Variant,
     target: Option<&str>,
     nvidia_driver: bool,
 ) -> VariantChoice {
-    let cuda_shipped = target.is_some_and(|target| {
-        let name = variant::cuda_archive_name(target);
-        release.assets.iter().any(|a| a.name == name)
-    });
+    let cuda_shipped =
+        target.is_some_and(|target| release.asset(&variant::cuda_archive_name(target)).is_some());
     let (variant, reason) = match (running, cuda_shipped, nvidia_driver) {
         (Variant::Cuda, true, _) => (Variant::Cuda, VariantReason::KeepCuda),
         (Variant::Cuda, false, _) => (Variant::Cpu, VariantReason::CudaFallback),
@@ -222,7 +218,7 @@ fn log_variant_choice(
     running: Variant,
     target: Option<&str>,
     nvidia_driver: bool,
-    latest: &Version,
+    latest: &str,
 ) {
     let target = target.unwrap_or("(not a release target)");
     let message = match choice.reason {
@@ -235,7 +231,7 @@ fn log_variant_choice(
                 installing = %choice.variant,
                 release_target = target,
                 nvidia_driver,
-                latest = %latest,
+                latest,
                 "release ships no CUDA build for this target; installing the CPU build \
                  (the LLM leaves the GPU until a release ships one again)"
             );
@@ -254,7 +250,7 @@ fn log_variant_choice(
         installing = %choice.variant,
         release_target = target,
         nvidia_driver,
-        latest = %latest,
+        latest,
         "{message}"
     );
 }
@@ -295,23 +291,16 @@ fn verify_download_len(copied: u64, expected: Option<u64>) -> Result<()> {
     }
 }
 
-/// Apply an update by downloading the cargo-dist installer for the
-/// current platform and running it.
-pub fn apply(feed_url: &str, latest: &Version) -> Result<()> {
-    apply_with(feed_url, latest, &RealRunner)
+/// Put `release` in place of this binary, by its platform installer or in this process.
+pub fn apply(release: &ProvenRelease) -> Result<()> {
+    apply_variant_with(release, UpdateHost::current(), &RealRunner)
 }
 
-/// Side-effect abstraction for `apply_with`.  The real implementation
+/// Side-effect abstraction for [`apply_variant_with`].  The real implementation
 /// downloads via HTTP and runs `sh` / `powershell`; tests inject a fake
 /// that records calls.
 pub trait UpdateRunner {
     fn download(&self, url: &str, dest: &Path) -> Result<()>;
-    /// Fetch the published sha256 sidecar for an asset (the
-    /// `<asset-url>.sha256` convention).  `Ok(None)` means the release
-    /// simply doesn't publish one (older releases); an HTTP/transport
-    /// failure is a hard `Err` so a blocked checksum fetch can't be
-    /// mistaken for an absent one.
-    fn fetch_checksum(&self, url: &str) -> Result<Option<String>>;
     /// Run the installer for `variant` (the shell installer reads it from
     /// [`variant::INSTALLER_ENV`]).
     fn run_installer(&self, installer_path: &Path, variant: Variant) -> Result<()>;
@@ -338,9 +327,9 @@ impl UpdateRunner for RealRunner {
         let expected_len = response.content_length();
         let mut file = std::fs::File::create(dest)?;
         let bytes = std::io::copy(&mut response, &mut file)?;
-        // Reject a truncated / overlong download before `apply_with`
+        // Reject a truncated / overlong download before `apply_variant_with`
         // hands the file to the installer runner.  Bailing here means
-        // `run_installer` never executes, and `apply_with`'s tempdir
+        // `run_installer` never executes, and its tempdir
         // drop cleans up the partial file.
         verify_download_len(bytes, expected_len)
             .with_context(|| format!("downloading installer from {url}"))?;
@@ -353,23 +342,6 @@ impl UpdateRunner for RealRunner {
             "installer downloaded"
         );
         Ok(())
-    }
-
-    fn fetch_checksum(&self, url: &str) -> Result<Option<String>> {
-        validate_installer_download_url(url)?;
-        let client = crate::net::http_client()
-            .timeout(Duration::from_secs(60))
-            .user_agent(concat!("studio-worker/", env!("CARGO_PKG_VERSION")))
-            .build()?;
-        let response = client
-            .get(url)
-            .send()
-            .with_context(|| format!("GET {url}"))?;
-        if response.status().as_u16() == 404 {
-            return Ok(None);
-        }
-        let response = response.error_for_status()?;
-        Ok(Some(response.text()?))
     }
 
     fn run_installer(&self, installer_path: &Path, variant: Variant) -> Result<()> {
@@ -412,7 +384,7 @@ impl UpdateRunner for RealRunner {
 /// `net::http_client`); the storage host is pinned for direct links too.
 const ALLOWED_INSTALLER_HOSTS: [&str; 2] = ["github.com", "objects.githubusercontent.com"];
 
-fn validate_installer_download_url(raw: &str) -> Result<()> {
+pub(crate) fn validate_installer_download_url(raw: &str) -> Result<()> {
     // Shared transport gate (https-or-loopback) first…
     crate::net::validate_download_url(raw, "installer")?;
     // …then the host pin.  Loopback stays allowed so wiremock tests
@@ -434,34 +406,6 @@ fn validate_installer_download_url(raw: &str) -> Result<()> {
              (github.com / objects.githubusercontent.com): {raw}"
         ),
     }
-}
-
-/// Parse the hex digest out of a checksum sidecar (`<hex>  <name>` /
-/// `<hex> *<name>` / bare `<hex>`).  Returns `None` when no 64-hex
-/// token leads the first non-empty line.
-pub fn parse_checksum_file(text: &str) -> Option<String> {
-    let first = text.lines().find(|l| !l.trim().is_empty())?;
-    let token = first.split_whitespace().next()?;
-    (token.len() == 64 && token.chars().all(|c| c.is_ascii_hexdigit()))
-        .then(|| token.to_ascii_lowercase())
-}
-
-/// sha256 a file on disk and compare against the expected hex digest.
-pub fn verify_file_sha256(path: &Path, expected_hex: &str) -> Result<()> {
-    let mut file = std::fs::File::open(path)
-        .with_context(|| format!("opening {} for hashing", path.display()))?;
-    let actual: String = crate::engine::download::sha256_of(&mut file)
-        .with_context(|| format!("hashing {}", path.display()))?
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
-    if !actual.eq_ignore_ascii_case(expected_hex.trim()) {
-        bail!(
-            "installer sha256 mismatch: downloaded file hashes to {actual} but the \
-             release publishes {expected_hex} (corrupted or tampered download)"
-        );
-    }
-    Ok(())
 }
 
 /// Where a parked (renamed-aside) running executable lives: the full
@@ -511,7 +455,7 @@ pub fn cleanup_parked_artifact_for_current_exe() {
 /// succeeds; the parked file is removed on the next start.
 ///
 /// The guard is plain filesystem logic so it is unit-tested on every
-/// platform; `apply_with` only activates it on Windows.
+/// platform; `apply_variant_with` only activates it on Windows.
 pub struct ExeReplaceGuard {
     original: PathBuf,
     parked: PathBuf,
@@ -571,10 +515,6 @@ impl ExeReplaceGuard {
     }
 }
 
-pub fn apply_with<R: UpdateRunner>(feed_url: &str, latest: &Version, runner: &R) -> Result<()> {
-    apply_variant_with(feed_url, latest, UpdateHost::current(), runner)
-}
-
 /// What the updater knows about the machine it updates.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct UpdateHost<'a> {
@@ -612,37 +552,28 @@ impl UpdateHost<'static> {
     }
 }
 
-/// [`apply_with`] for a given host, so every variant decision is testable from either build.
+/// [`apply`] for a given host, so every variant decision is testable from either build.
 pub fn apply_variant_with<R: UpdateRunner>(
-    feed_url: &str,
-    latest: &Version,
+    release: &ProvenRelease,
     host: UpdateHost<'_>,
     runner: &R,
 ) -> Result<()> {
-    info!(
-        target: TRACE_TARGET,
-        feed_url,
-        latest = %latest,
-        "applying update"
-    );
-    let releases = fetch_releases(feed_url)?;
-    let release = releases
-        .iter()
-        .find(|r| parse_tag(&r.tag_name).as_ref() == Some(latest))
-        .ok_or_else(|| anyhow!("release {latest} not present in feed"))?;
+    let latest = release.tag();
+    info!(target: TRACE_TARGET, latest, commit = release.commit(), "applying update");
 
     if let Some(exe) = host.self_install_exe {
         let target = host
             .target
             .ok_or_else(|| anyhow!("this build names no release target to update from"))?;
-        crate::self_install::self_install(release, target, exe, &SelfInstallVia(runner))?;
-        info!(target: TRACE_TARGET, latest = %latest, "update installed in process; binary replaced");
+        crate::self_install::self_install(release, target, exe, |url, dest| {
+            runner.download(url, dest)
+        })?;
+        info!(target: TRACE_TARGET, latest, "update installed in process; binary replaced");
         return Ok(());
     }
-    let url = resolve_installer_url(release).ok_or_else(|| {
+    let installer = release.asset(installer_asset_name()).ok_or_else(|| {
         anyhow!(
-            "release {} is missing installer asset {}",
-            latest,
+            "release {latest} is missing installer asset {}",
             installer_asset_name()
         )
     })?;
@@ -659,45 +590,19 @@ pub fn apply_variant_with<R: UpdateRunner>(
     let installer_path = tmp.path().join(installer_asset_name());
     info!(
         target: TRACE_TARGET,
-        url,
+        url = installer.url,
         dest = %installer_path.display(),
-        latest = %latest,
+        latest,
         "downloading installer"
     );
-    runner.download(url, &installer_path)?;
-    // Integrity gate: verify the downloaded installer against the
-    // release's published `<asset>.sha256` sidecar before handing it
-    // to `sh` / `powershell`.  Releases that predate the sidecar are
-    // tolerated with a warn (the transport is still https + pinned to
-    // GitHub); a *published* checksum that doesn't match is a hard
-    // stop — running a tampered installer is remote code execution.
-    match runner.fetch_checksum(&format!("{url}.sha256"))? {
-        Some(text) => match parse_checksum_file(&text) {
-            Some(expected) => {
-                verify_file_sha256(&installer_path, &expected)?;
-                info!(
-                    target: TRACE_TARGET,
-                    latest = %latest,
-                    "installer checksum verified against the release sidecar"
-                );
-            }
-            None => bail!(
-                "the release publishes an installer checksum sidecar but it \
-                 contains no parseable sha256 — refusing to run the installer"
-            ),
-        },
-        None => warn!(
-            target: TRACE_TARGET,
-            latest = %latest,
-            "release publishes no installer checksum sidecar; skipping \
-             verification (transport is https pinned to GitHub)"
-        ),
-    }
+    // The script is the signed one, and it holds the archives it downloads to the checksums it
+    // carries (scripts/release/patch-installer.sh), so the signature reaches the binary.
+    installer.fetch(&installer_path, |url, dest| runner.download(url, dest))?;
     ensure_installer_supports_variants(&installer_path, choice.variant)?;
     info!(
         target: TRACE_TARGET,
         installer = %installer_path.display(),
-        latest = %latest,
+        latest,
         variant = %choice.variant,
         "running installer"
     );
@@ -740,22 +645,10 @@ pub fn apply_variant_with<R: UpdateRunner>(
     }
     info!(
         target: TRACE_TARGET,
-        latest = %latest,
+        latest,
         "installer completed; binary replaced"
     );
     Ok(())
-}
-
-/// The update runner's download and checksum read, for a self-install.
-struct SelfInstallVia<'a, R: UpdateRunner>(&'a R);
-
-impl<R: UpdateRunner> crate::self_install::SelfInstallIo for SelfInstallVia<'_, R> {
-    fn download(&self, url: &str, dest: &Path) -> Result<()> {
-        self.0.download(url, dest)
-    }
-    fn fetch_checksum(&self, url: &str) -> Result<Option<String>> {
-        self.0.fetch_checksum(url)
-    }
 }
 
 /// Compute the (binary, args) tuple we'd re-exec ourselves with.  Pure
@@ -815,10 +708,12 @@ pub fn restart_self() -> ! {
 }
 
 #[cfg(test)]
+mod apply_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::types::{GithubRelease, GithubReleaseAsset};
-    use std::cell::RefCell;
     use std::path::PathBuf;
     use tempfile::tempdir;
 
@@ -827,6 +722,7 @@ mod tests {
             vec![GithubReleaseAsset {
                 name: installer_asset_name().to_string(),
                 browser_download_url: format!("https://example.com/{tag}"),
+                digest: None,
             }]
         } else {
             vec![]
@@ -1224,19 +1120,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn resolve_installer_url_finds_the_right_asset() {
-        let release = rel("v1.0.0", false, false, true);
-        let url = resolve_installer_url(&release).unwrap();
-        assert_eq!(url, "https://example.com/v1.0.0");
-    }
-
-    #[test]
-    fn resolve_installer_url_returns_none_when_missing() {
-        let release = rel("v1.0.0", false, false, false);
-        assert!(resolve_installer_url(&release).is_none());
-    }
-
     // -----------------------------------------------------------------
     // verify_download_len — guards the installer download against a
     // short read before the bytes are handed to `sh` / `powershell`.
@@ -1350,50 +1233,6 @@ mod tests {
     // -----------------------------------------------------------------
 
     #[test]
-    fn parse_checksum_file_accepts_common_shapes() {
-        let hex = "1f2eef5fe020e81929161910fba1dea68e0baf62c6d3067dd7e996bf4a7ea508";
-        assert_eq!(parse_checksum_file(hex), Some(hex.to_string()));
-        assert_eq!(
-            parse_checksum_file(&format!("{hex}  studio-worker-installer.sh\n")),
-            Some(hex.to_string())
-        );
-        assert_eq!(
-            parse_checksum_file(&format!("{hex} *studio-worker-installer.sh")),
-            Some(hex.to_string())
-        );
-        assert_eq!(
-            parse_checksum_file(&format!("\n\n{}  x", hex.to_uppercase())),
-            Some(hex.to_string()),
-            "uppercase digests normalise to lowercase"
-        );
-    }
-
-    #[test]
-    fn parse_checksum_file_rejects_garbage() {
-        assert_eq!(parse_checksum_file(""), None);
-        assert_eq!(parse_checksum_file("not a checksum"), None);
-        assert_eq!(parse_checksum_file("abc123  file"), None, "too short");
-        assert_eq!(
-            parse_checksum_file(&"g".repeat(64)),
-            None,
-            "non-hex characters"
-        );
-    }
-
-    #[test]
-    fn verify_file_sha256_accepts_match_and_rejects_mismatch() {
-        let dir = tempdir().unwrap();
-        let file = dir.path().join("installer.sh");
-        std::fs::write(&file, b"#!/bin/sh\necho fake installer\n").unwrap();
-        verify_file_sha256(&file, FAKE_INSTALLER_SHA256).unwrap();
-        verify_file_sha256(&file, &FAKE_INSTALLER_SHA256.to_uppercase()).unwrap();
-        let err = verify_file_sha256(&file, &"0".repeat(64))
-            .unwrap_err()
-            .to_string();
-        assert!(err.contains("sha256 mismatch"), "got: {err}");
-    }
-
-    #[test]
     fn validate_installer_download_url_rejects_a_malformed_url() {
         // A feed entry that doesn't parse as a URL at all must error at
         // the parse step (carrying the `invalid installer URL` context)
@@ -1465,22 +1304,12 @@ mod tests {
 
     const LINUX_X64: &str = "x86_64-unknown-linux-gnu";
 
-    fn release_with_assets(names: &[&str]) -> GithubRelease {
-        GithubRelease {
-            tag_name: "studio-worker-v0.5.0".into(),
-            prerelease: false,
-            draft: false,
-            assets: names
-                .iter()
-                .map(|name| GithubReleaseAsset {
-                    name: (*name).to_string(),
-                    browser_download_url: format!("https://github.com/o/r/{name}"),
-                })
-                .collect(),
-        }
+    fn release_with_assets(names: &[&str]) -> ProvenRelease {
+        let files: Vec<(&str, &[u8])> = names.iter().map(|name| (*name, &b""[..])).collect();
+        ProvenRelease::of("studio-worker-v0.5.0", &files)
     }
 
-    fn release_with_cuda() -> GithubRelease {
+    fn release_with_cuda() -> ProvenRelease {
         release_with_assets(&[
             "studio-worker-installer.sh",
             "studio-worker-x86_64-unknown-linux-gnu.tar.xz",
@@ -1488,7 +1317,7 @@ mod tests {
         ])
     }
 
-    fn release_without_cuda() -> GithubRelease {
+    fn release_without_cuda() -> ProvenRelease {
         release_with_assets(&[
             "studio-worker-installer.sh",
             "studio-worker-x86_64-unknown-linux-gnu.tar.xz",
@@ -1570,7 +1399,7 @@ mod tests {
     }
 
     /// The log line for one decision.
-    fn logged(release: GithubRelease, running: Variant, driver: bool) -> String {
+    fn logged(release: ProvenRelease, running: Variant, driver: bool) -> String {
         crate::test_support::capture(move || {
             let got = choose_variant(&release, running, Some(LINUX_X64), driver);
             log_variant_choice(
@@ -1578,7 +1407,7 @@ mod tests {
                 running,
                 Some(LINUX_X64),
                 driver,
-                &Version::new(0, 5, 0),
+                "studio-worker-v0.5.0",
             );
         })
     }
@@ -1676,149 +1505,5 @@ mod tests {
     fn restart_argv_uses_current_exe_and_args() {
         let (bin, _args) = restart_argv();
         assert!(!bin.as_os_str().is_empty());
-    }
-
-    // -----------------------------------------------------------------
-    // apply_with — exercised via a fake runner that records calls.
-    // -----------------------------------------------------------------
-
-    /// sha256 of the fake installer body the FakeRunner writes.
-    const FAKE_INSTALLER_SHA256: &str =
-        "1f2eef5fe020e81929161910fba1dea68e0baf62c6d3067dd7e996bf4a7ea508";
-
-    #[derive(Default)]
-    struct FakeRunner {
-        downloaded: RefCell<Vec<(String, PathBuf)>>,
-        checksum_fetches: RefCell<Vec<String>>,
-        ran: RefCell<Vec<(PathBuf, Variant)>>,
-        fail_download: bool,
-        fail_run: bool,
-        /// What `fetch_checksum` hands back (`None` = no sidecar).
-        checksum: Option<String>,
-    }
-
-    impl UpdateRunner for FakeRunner {
-        fn download(&self, url: &str, dest: &Path) -> Result<()> {
-            self.downloaded
-                .borrow_mut()
-                .push((url.to_string(), dest.to_path_buf()));
-            if self.fail_download {
-                bail!("simulated download failure");
-            }
-            // Touch the file so apply's runner contract is satisfied.
-            std::fs::write(dest, b"#!/bin/sh\necho fake installer\n").unwrap();
-            Ok(())
-        }
-        fn fetch_checksum(&self, url: &str) -> Result<Option<String>> {
-            self.checksum_fetches.borrow_mut().push(url.to_string());
-            Ok(self.checksum.clone())
-        }
-        fn run_installer(&self, installer_path: &Path, variant: Variant) -> Result<()> {
-            self.ran
-                .borrow_mut()
-                .push((installer_path.to_path_buf(), variant));
-            if self.fail_run {
-                bail!("simulated installer failure");
-            }
-            Ok(())
-        }
-    }
-
-    #[test]
-    fn fake_installer_sha_constant_matches_the_body() {
-        // Guard the fixture: every checksum test below depends on it.
-        use sha2::{Digest, Sha256};
-        let hex: String = Sha256::digest(b"#!/bin/sh\necho fake installer\n")
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect();
-        assert_eq!(hex, FAKE_INSTALLER_SHA256);
-    }
-
-    fn write_fixture_feed(dir: &tempfile::TempDir, releases: serde_json::Value) -> String {
-        let path = dir.path().join("releases.json");
-        std::fs::write(&path, releases.to_string()).unwrap();
-        format!("file://{}", path.to_string_lossy())
-    }
-
-    fn fake_release_with_installer(tag: &str) -> serde_json::Value {
-        serde_json::json!({
-            "tag_name": tag,
-            "prerelease": false,
-            "draft": false,
-            "assets": [{
-                "name": installer_asset_name(),
-                "browser_download_url": format!("https://example.invalid/{tag}/{}", installer_asset_name()),
-            }],
-        })
-    }
-
-    // The reqwest blocking client doesn't follow `file://` URLs, so we
-    // use wiremock-served feeds for the apply tests via the integration
-    // suite (`tests/integration/auto_update.rs`).  Here we just verify the unit-test
-    // branches: missing release, missing asset.
-    #[test]
-    fn apply_with_errors_when_release_missing() {
-        // Static fixture parsed via parse_releases bypasses HTTP for this
-        // narrow test.  We can't call apply_with without a real HTTP fetch
-        // since fetch_releases is HTTP only — but we can drive the
-        // post-fetch branches directly.
-        let releases: Vec<GithubRelease> = vec![rel("v0.1.0", false, false, true)];
-        let missing = Version::new(9, 9, 9);
-        let url = releases
-            .iter()
-            .find(|r| parse_tag(&r.tag_name).as_ref() == Some(&missing));
-        assert!(url.is_none(), "v9.9.9 should not be in the fixture");
-    }
-
-    // Sanity: we can write a fake feed file (used by integration tests).
-    #[test]
-    fn writing_a_fake_feed_round_trips_through_parse_releases() {
-        let dir = tempdir().unwrap();
-        let url = write_fixture_feed(
-            &dir,
-            serde_json::json!([fake_release_with_installer("v0.1.0")]),
-        );
-        let _ = url;
-        let text = std::fs::read_to_string(dir.path().join("releases.json")).unwrap();
-        let releases = parse_releases(&text).unwrap();
-        assert_eq!(releases.len(), 1);
-        assert_eq!(releases[0].tag_name, "v0.1.0");
-    }
-
-    #[test]
-    fn fake_runner_records_download_and_run() {
-        let runner = FakeRunner::default();
-        let dir = tempdir().unwrap();
-        let dest = dir.path().join("installer.sh");
-        runner.download("https://example.com/a", &dest).unwrap();
-        runner.run_installer(&dest, Variant::Cpu).unwrap();
-        assert_eq!(runner.downloaded.borrow().len(), 1);
-        assert_eq!(runner.ran.borrow().len(), 1);
-        assert!(dest.exists());
-    }
-
-    #[test]
-    fn fake_runner_surfaces_download_errors() {
-        let runner = FakeRunner {
-            fail_download: true,
-            ..FakeRunner::default()
-        };
-        let dir = tempdir().unwrap();
-        let dest = dir.path().join("installer.sh");
-        let err = runner.download("https://example.com/a", &dest).unwrap_err();
-        assert!(err.to_string().contains("simulated download"));
-    }
-
-    #[test]
-    fn fake_runner_surfaces_install_errors() {
-        let runner = FakeRunner {
-            fail_run: true,
-            ..FakeRunner::default()
-        };
-        let dir = tempdir().unwrap();
-        let dest = dir.path().join("installer.sh");
-        let err = runner.run_installer(&dest, Variant::Cpu).unwrap_err();
-        assert!(err.to_string().contains("simulated installer"));
     }
 }

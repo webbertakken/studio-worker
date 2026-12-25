@@ -6,13 +6,17 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use parking_lot::Mutex;
+use semver::Version;
 use studio_worker::job_gate::JobGate;
 use studio_worker::runtime::WorkerObservers;
 use studio_worker::updater::{UpdateDesk, UpdateRequest, UpdateSchedule, UpdateStatus, Updater};
+
+use crate::signed::{self, Release};
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
-const NEWER: &str = "9999.0.0";
+/// The version the fixture's project built and signed.
+const NEWER: &str = "0.54.13";
 
 /// A feed answering `response`.
 async fn feed(response: ResponseTemplate) -> MockServer {
@@ -30,14 +34,9 @@ async fn quiet_feed() -> MockServer {
     feed(ResponseTemplate::new(200).set_body_json(serde_json::json!([]))).await
 }
 
-/// A feed whose newest release is [`NEWER`].
+/// A feed whose newest release is [`NEWER`], signed.
 async fn newer_feed() -> MockServer {
-    feed(
-        ResponseTemplate::new(200).set_body_json(serde_json::json!([{
-            "tag_name": format!("v{NEWER}"), "prerelease": false, "draft": false, "assets": [],
-        }])),
-    )
-    .await
+    signed::github(&[Release::signed(NEWER)]).await
 }
 
 /// An updater on `feed` that waits `limit` for jobs and counts its installs instead of installing.
@@ -52,9 +51,11 @@ fn updater_on(feed: MockServer, limit: Duration) -> (Updater, Arc<AtomicU32>, Mo
         WorkerObservers::default(),
     );
     updater.feed = format!("{}/releases", feed.uri());
+    updater.current = Version::new(0, 4, 0);
+    updater.prover = signed::prover(&feed);
     updater.drain = updater.drain.with_timing(Duration::from_millis(5), limit);
     let counted = installs.clone();
-    updater.install = Arc::new(move |_, _| {
+    updater.install = Arc::new(move |_| {
         counted.fetch_add(1, Ordering::SeqCst);
         Ok(())
     });
@@ -139,7 +140,7 @@ async fn an_install_that_works_ends_in_a_restart_and_takes_no_more_jobs() {
 #[tokio::test]
 async fn an_install_that_fails_says_why_and_jobs_flow_again() {
     let (mut updater, _, _feed) = updater_on(newer_feed().await, PATIENT);
-    updater.install = Arc::new(|_, _| Err(anyhow::anyhow!("disk full")));
+    updater.install = Arc::new(|_| Err(anyhow::anyhow!("disk full")));
     match updater.carry_out(UpdateRequest::Install).await {
         UpdateStatus::InstallFailed { version, reason } => {
             assert_eq!(version, NEWER);
@@ -328,4 +329,83 @@ models_root = "/tmp/studio-worker-test-models"
     tokio::time::sleep(Duration::from_millis(150)).await;
     run_handle.abort();
     let _ = run_handle.await;
+}
+
+/// How often `text` was logged.
+fn times_logged(updater: &Updater, text: &str) -> usize {
+    let logs = updater.logs.lock();
+    logs.iter().filter(|e| e.message.contains(text)).count()
+}
+
+/// What may publish a release is not what may build one: a release that carries no signature of this
+/// repository's own build changes nothing.
+#[tokio::test]
+async fn a_release_nobody_signed_is_not_installed() {
+    let feed = signed::github(&[Release::unsigned("9999.0.0")]).await;
+    let (updater, installs, _feed) = updater_on(feed, PATIENT);
+    let _job = updater.gate.try_reserve().expect("the slot");
+    let unproven = UpdateStatus::Unproven {
+        version: "9999.0.0".into(),
+        reason: "it is not signed".into(),
+    };
+    for request in [
+        UpdateRequest::Install,
+        UpdateRequest::Check,
+        UpdateRequest::Install,
+    ] {
+        assert_eq!(updater.carry_out(request).await, unproven);
+        assert!(
+            !updater.drain.pending.load(Ordering::SeqCst),
+            "jobs flow on"
+        );
+    }
+    assert_eq!(installs.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        times_logged(&updater, "9999.0.0 was not installed: it is not signed"),
+        1,
+        "told once, not every half hour"
+    );
+    assert!(logged(&updater, "warn", "was not installed"));
+}
+
+/// Somebody else's release beside ours never holds a worker back.
+#[tokio::test]
+async fn the_newest_release_that_is_ours_is_installed() {
+    let feed = signed::github(&[Release::unsigned("9999.0.0"), Release::signed(NEWER)]).await;
+    let (updater, installs, _feed) = updater_on(feed, PATIENT);
+    let ended = updater.carry_out(UpdateRequest::Install).await;
+    assert_eq!(ended, UpdateStatus::Restarting { version: newer() });
+    assert_eq!(installs.load(Ordering::SeqCst), 1);
+    assert!(logged(&updater, "warn", "9999.0.0 was not installed"));
+}
+
+/// Nobody can tell yet: the next check asks again, and then it goes on.
+#[tokio::test]
+async fn a_release_nobody_can_judge_yet_is_tried_again() {
+    let feed = signed::github(&[Release::signed(NEWER)]).await;
+    let (mut updater, installs, _feed) = updater_on(feed, PATIENT);
+    let api = std::mem::replace(&mut updater.prover.api, "http://127.0.0.1:9".into());
+    for _ in 0..2 {
+        match updater.carry_out(UpdateRequest::Install).await {
+            UpdateStatus::Unproven { reason, .. } => {
+                assert!(reason.contains("GitHub did not answer"), "{reason}")
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+    assert_eq!(installs.load(Ordering::SeqCst), 0);
+    assert_eq!(times_logged(&updater, "GitHub did not answer"), 1);
+
+    updater.prover.api = api;
+    let ended = updater.carry_out(UpdateRequest::Install).await;
+    assert_eq!(ended, UpdateStatus::Restarting { version: newer() });
+}
+
+#[tokio::test]
+async fn a_feed_that_stays_away_is_told_once() {
+    let (updater, _, _feed) = updater_on(feed(ResponseTemplate::new(500)).await, PATIENT);
+    for _ in 0..3 {
+        updater.carry_out(UpdateRequest::Install).await;
+    }
+    assert_eq!(times_logged(&updater, "check failed"), 1);
 }

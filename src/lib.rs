@@ -59,6 +59,7 @@ pub mod music;
 pub mod net;
 pub mod presence;
 pub mod process;
+pub mod release_origin;
 pub mod relocation;
 pub mod residency;
 pub mod runtime;

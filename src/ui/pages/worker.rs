@@ -240,6 +240,11 @@ impl UpdateRow {
             UpdateStatus::CheckFailed { reason } => {
                 check(look, format!("Check failed: {reason}"), Tone::Bad)
             }
+            UpdateStatus::Unproven { version, reason } => check(
+                look,
+                format!("{version} was not installed: {reason}. The next check looks again."),
+                Tone::Busy,
+            ),
             UpdateStatus::Available { version } => install(
                 version,
                 Some(UpdateRequest::Install),
@@ -849,6 +854,15 @@ mod tests {
                 look,
                 check,
                 "Check failed: no route",
+            ),
+            (
+                Some(UpdateStatus::Unproven {
+                    version: version(),
+                    reason: "it is not signed".into(),
+                }),
+                look,
+                check,
+                "was not installed: it is not signed. The next check looks again.",
             ),
             (
                 Some(UpdateStatus::Available { version: version() }),
