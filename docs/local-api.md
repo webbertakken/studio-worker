@@ -60,6 +60,7 @@ itself a client of this API (see [daemon control](#daemon-control)).
 | PUT    | `/daemon/lending` | yes | `{on?, onlyWhenIdle?, code?}`             | `202` the `lending` below / `400 no_lender_code`, `404 lending_unsupported`, `409 already_joined` |
 | POST   | `/daemon/lending/wsl` | yes | —                                     | `202`: WSL may be installed / `409 not_now` |
 | DELETE | `/daemon/lending/environment` | yes | —                             | `202`: the Linux environment goes / `409 not_now` while lending is on |
+| POST   | `/daemon/update/check`, `/daemon/update/install` | yes | —          | `202` the `update` below: look for a newer version; install it ([updates](runtime/daemon-and-tray.md#updates)) |
 | POST   | `/daemon/shutdown` | yes | —                                        | `202`; the daemon stops gracefully |
 | POST   | `/voice-sample-tokens` | yes | `{ttlSecs?}` | `{token, expiresAt, scheme, host, port, path, certSha256, certPem}`: a grant to upload takes on the LAN listener ([recordings](#recordings-the-operators-voice)) |
 | GET    | `/voice-samples` | yes | - | `{sets: [{set, positive, nearMiss, speech, seconds, bytes, updatedAt, inTraining}]}` |
@@ -112,8 +113,7 @@ carries a credential:
   "registered": true, "workerId": "w-…",
   "registration": { "state": "approved" },   // pristine | pending{requestId,since} | approved | rejected{reason}
   "config": { "apiBaseUrl": "…", "vramThresholdGb": 12.0, "memoryMaxGb": 32, "autoStart": true, "startMinimised": true, "onlyWhenIdle": false,
-              "autoUpdateEnabled": true, "autoUpdateIntervalSecs": 1800,
-              "autoUpdateFeed": "…", "autoUpdatePrerelease": false, "modelsRoot": "…" },
+              "modelsRoot": "…" },
   "session": { "state": "connected" },       // waiting_for_approval | connecting | connected | reconnecting{attempt} | auth_failed{reason} | fatal{reason} | stopped
   "heartbeat": { "outcome": "ok", "lastAttemptAt": "…" },
   "gpuRuntime": { "ok": true, "detail": "GPU runtime available" },
@@ -132,6 +132,8 @@ carries a credential:
       { "day": "2026-05-12", "jobs": { "image": 4 }, "workedMs": 61200 }
     ]
   },
+  "update": { "phase": "idle" },             // idle | checking | upToDate{checkedAt} | available{version} | waitingForJob{version}
+                                             // | installing{version} | restarting{version} | checkFailed{reason} | installFailed{version,reason}
   "lending": {                               // absent on a computer that cannot lend to a Spinner
     "on": true, "onlyWhenIdle": false,
     "main": "Desk",                          // the Spinner it joined; null before

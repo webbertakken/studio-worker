@@ -262,13 +262,6 @@ start_minimised     = true                       # tray UI window starts minimis
 # Where on-demand model files are cached (defaults to ~/models).
 models_root         = "~/models"
 
-# Auto-update — checks the release feed on the cadence below, applies
-# updates only when no job is running, then re-execs the new binary.
-auto_update_enabled       = true
-auto_update_interval_secs = 1800
-auto_update_feed          = "https://api.github.com/repos/webbertakken/studio-worker/releases"
-auto_update_prerelease    = false
-
 # WebSocket reconnect cap.  When the session drops the worker tries
 # to reconnect with exponential backoff up to this many times before
 # exiting non-zero (the tray UI then starts a new daemon).
@@ -406,18 +399,17 @@ appears or the operator cancels.
 
 ## Auto-update
 
-A dedicated background task polls the GitHub Releases feed every
-`auto_update_interval_secs` (default 30 min).  When a higher semver is
-available the worker:
+The worker keeps itself on the newest release; there is no setting for it. Every 30 minutes the
+daemon polls the GitHub Releases feed, whether or not the studio knows the worker. When a newer
+version is there, it:
 
-1. Confirms no job is currently in flight (per a shared `busy` flag).
-2. Downloads the cargo-dist installer for the current platform.
-3. Runs it (it overwrites the binary in place).
+1. Waits for the running job to end, turning new ones away meanwhile.
+2. Downloads the release for the current platform and verifies it.
+3. Puts it in place of the running binary.
 4. Re-execs itself so the new code takes over; the tray UI notices its
    binary was replaced and restarts itself on it too.
 
-Set `auto_update_enabled = false` to opt out.  Set
-`auto_update_prerelease = true` to track pre-releases.
+To have it at once: **Worker** page, **Check for updates**, then **Install**.
 
 ## Observability
 
@@ -498,7 +490,7 @@ Integration tests are modules of one test binary, `tests/integration/main.rs`; a
   synthetic engine + decoders.
 - `tests/integration/auto_update.rs` — release feed parsing + apply_with full flow.
 - `tests/integration/runtime_helpers.rs` — one-shot CLI helpers via wiremock.
-- `tests/integration/runtime_ticks.rs` — auto-update ticks + `run_returns_when_aborted`
+- `tests/integration/runtime_ticks.rs` — the updater + `run_returns_when_aborted`
   smoke test that exercises the AuthFailed exit path.
 
 ## Release process

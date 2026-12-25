@@ -1,27 +1,22 @@
 //! Worker: the worker's state, registration, studio link, hardware, local API and version on one page.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
 use eframe::egui::{self, Align, Layout, RichText};
-use parking_lot::Mutex;
-use tokio::runtime::Handle;
 
 use crate::auto_register::RegistrationState;
 use crate::config::Config;
-use crate::runtime::{self, GpuRuntimeStatus, HeartbeatOutcome, HeartbeatStatus, SessionState};
-use crate::{update, AGENT_VERSION, RELEASE_NAME};
+use crate::daemon_api::DaemonStatus;
+use crate::runtime::{GpuRuntimeStatus, HeartbeatOutcome, HeartbeatStatus, SessionState};
+use crate::updater::{UpdateRequest, UpdateStatus};
+use crate::{AGENT_VERSION, RELEASE_NAME};
 
 use super::super::format::{format_age, format_duration};
 use super::super::icons::{self, Icon};
 use super::super::pulse::{format_gb, Activity};
 use super::super::theme::{Palette, Tone};
 use super::super::widgets;
-
-/// Tracing target of the manual update check.  Stable so operators can
-/// filter with `RUST_LOG=studio_worker::ui::about=info`.
-const TRACE_TARGET: &str = "studio_worker::ui::about";
 
 // ---------------------------------------------------------------------------
 // View model
@@ -161,18 +156,6 @@ impl WorkerFacts {
     }
 }
 
-/// The last manual update check.
-#[derive(Debug, Clone, Default)]
-pub struct AboutState {
-    pub last_check: Arc<Mutex<Option<CheckLine>>>,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub enum CheckLine {
-    InFlight,
-    Result(String),
-}
-
 /// Versions and where things live; shown whether or not the daemon answers.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AboutView {
@@ -182,17 +165,18 @@ pub struct AboutView {
     pub daemon_version: Option<String>,
     pub release_name: &'static str,
     pub config_path: PathBuf,
-    pub last_check: Option<CheckLine>,
+    /// Where the daemon is with its updates; `None` while it does not answer.
+    pub update: Option<UpdateStatus>,
 }
 
 impl AboutView {
-    pub fn build(state: &AboutState, config_path: &Path, daemon_version: Option<String>) -> Self {
+    pub fn build(config_path: &Path, daemon: Option<&DaemonStatus>) -> Self {
         Self {
             version: AGENT_VERSION,
-            daemon_version,
+            daemon_version: daemon.map(|d| d.version.clone()),
             release_name: RELEASE_NAME,
             config_path: config_path.to_path_buf(),
-            last_check: state.last_check.lock().clone(),
+            update: daemon.map(|d| d.update.clone()),
         }
     }
 
@@ -206,68 +190,87 @@ impl AboutView {
     }
 }
 
-/// The release feed the daemon is configured with.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct UpdateFeed {
-    pub url: String,
-    pub prerelease: bool,
+/// The update row: one button and the line beside it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct UpdateRow {
+    /// What the button says and asks for; `None` while there is nothing to press.
+    pub button: String,
+    pub request: Option<UpdateRequest>,
+    pub line: String,
+    pub tone: Tone,
 }
 
-// ---------------------------------------------------------------------------
-// Update check
-// ---------------------------------------------------------------------------
-
-fn spawn_check(tokio: Handle, slot: Arc<Mutex<Option<CheckLine>>>, feed: UpdateFeed) {
-    *slot.lock() = Some(CheckLine::InFlight);
-    tokio.spawn(async move {
-        let outcome = run_check(feed).await;
-        let line = record_check_outcome(outcome);
-        *slot.lock() = Some(CheckLine::Result(line));
-    });
-}
-
-/// Log the outcome of a manual "Check for updates" and return the line to
-/// show; the same wording as `studio-worker check-update`.
-fn record_check_outcome(outcome: anyhow::Result<update::CheckOutcome>) -> String {
-    match outcome {
-        Ok(o) => {
-            match &o {
-                update::CheckOutcome::UpToDate { current } => tracing::info!(
-                    target: TRACE_TARGET,
-                    op = "manual_check",
-                    result = "up_to_date",
-                    current = %current,
-                    "manual update check completed"
-                ),
-                update::CheckOutcome::NewerAvailable { current, latest } => tracing::info!(
-                    target: TRACE_TARGET,
-                    op = "manual_check",
-                    result = "newer_available",
-                    current = %current,
-                    latest = %latest,
-                    "manual update check found a newer release"
-                ),
+impl UpdateRow {
+    /// The button looks for updates until one is there, then installs it.
+    pub fn build(status: Option<&UpdateStatus>, version: &str, now: DateTime<Utc>) -> Self {
+        let check = |request, line: String, tone| Self {
+            button: "Check for updates".into(),
+            request,
+            line,
+            tone,
+        };
+        let install = |newer: &str, request, line: String, tone| Self {
+            button: format!("Install {newer}"),
+            request,
+            line,
+            tone,
+        };
+        let look = Some(UpdateRequest::Check);
+        let Some(status) = status else {
+            return check(None, String::new(), Tone::Neutral);
+        };
+        match status {
+            UpdateStatus::Idle => check(
+                look,
+                "Checks every 30 minutes and updates by itself.".into(),
+                Tone::Neutral,
+            ),
+            UpdateStatus::Checking => {
+                check(None, "Checking for updates\u{2026}".into(), Tone::Neutral)
             }
-            runtime::format_check_outcome(&o)
-        }
-        Err(e) => {
-            tracing::warn!(
-                target: TRACE_TARGET,
-                op = "manual_check",
-                error = %e,
-                "manual update check failed"
-            );
-            format!("check failed: {e}")
+            UpdateStatus::UpToDate { checked_at } => check(
+                look,
+                format!(
+                    "{version} is the newest version \u{00b7} checked {}",
+                    format_age(now, *checked_at)
+                ),
+                Tone::Good,
+            ),
+            UpdateStatus::CheckFailed { reason } => {
+                check(look, format!("Check failed: {reason}"), Tone::Bad)
+            }
+            UpdateStatus::Available { version } => install(
+                version,
+                Some(UpdateRequest::Install),
+                format!("{version} is available, and installs by itself at the next check."),
+                Tone::Info,
+            ),
+            UpdateStatus::WaitingForJob { version } => install(
+                version,
+                None,
+                format!("{version} installs once the running job ends."),
+                Tone::Busy,
+            ),
+            UpdateStatus::Installing { version } => install(
+                version,
+                None,
+                format!("Installing {version}\u{2026}"),
+                Tone::Busy,
+            ),
+            UpdateStatus::Restarting { version } => install(
+                version,
+                None,
+                format!("{version} is installed. Starting it\u{2026}"),
+                Tone::Good,
+            ),
+            UpdateStatus::InstallFailed { version, reason } => install(
+                version,
+                Some(UpdateRequest::Install),
+                format!("{version} was not installed: {reason}"),
+                Tone::Bad,
+            ),
         }
     }
-}
-
-async fn run_check(feed: UpdateFeed) -> anyhow::Result<update::CheckOutcome> {
-    let current = semver::Version::parse(AGENT_VERSION)?;
-    let outcome =
-        tokio::task::spawn_blocking(move || update::check(&feed.url, &current, feed.prerelease))
-            .await??;
-    Ok(outcome)
 }
 
 // ---------------------------------------------------------------------------
@@ -281,6 +284,8 @@ pub enum WorkerAction {
     SetPaused(bool),
     /// Clear a rejected registration and ask the studio again.
     ResetRegistration,
+    /// Look for a newer version, or install it.
+    Update(UpdateRequest),
 }
 
 /// Why the daemon's side of the pages is missing.
@@ -303,9 +308,6 @@ pub struct WorkerContext<'a> {
     /// Set while the daemon does not answer.
     pub offline: Option<&'a Offline>,
     pub about: &'a AboutView,
-    pub about_state: &'a AboutState,
-    pub tokio: &'a Handle,
-    pub feed: &'a UpdateFeed,
     pub glow: f32,
 }
 
@@ -339,12 +341,13 @@ pub fn render(ui: &mut egui::Ui, cx: WorkerContext<'_>) -> Option<WorkerAction> 
         );
         ui.add_space(12.0);
     }
+    let mut asked = None;
     two_columns(
         ui,
-        |ui| about_card(ui, cx.about, cx.about_state, cx.tokio, cx.feed),
+        |ui| asked = about_card(ui, cx.about),
         |ui| local_api_card(ui, cx.facts.and_then(|f| f.local_api_url.as_deref())),
     );
-    action
+    action.or(asked.map(WorkerAction::Update))
 }
 
 /// Two cards side by side, as tall as each other, or stacked on a narrow
@@ -559,50 +562,41 @@ fn local_api_card(ui: &mut egui::Ui, url: Option<&str>) {
     }
 }
 
-fn about_card(
-    ui: &mut egui::Ui,
-    view: &AboutView,
-    state: &AboutState,
-    tokio: &Handle,
-    feed: &UpdateFeed,
-) {
+/// Wide enough for either label of the update button, so the line beside it never moves.
+const UPDATE_BUTTON_WIDTH: f32 = 160.0;
+
+/// Versions, paths and updates; answers what the update button asks for.
+fn about_card(ui: &mut egui::Ui, view: &AboutView) -> Option<UpdateRequest> {
     let p = Palette::of_ui(ui);
-    {
-        widgets::section_label(ui, "ABOUT");
-        widgets::facts(ui, "about-facts", |rows| {
-            rows.mono("Tray UI", view.version);
-            let (line, tone) = view.daemon_line();
-            rows.mono_toned("Daemon", &line, tone);
-            rows.mono("Sentry release", view.release_name);
-            let path = view.config_path.to_string_lossy().to_string();
-            rows.row("Config file", |ui| {
-                ui.label(RichText::new(&path).monospace().color(p.text));
-                widgets::copy_button(ui, "config-path", "Copy", &path);
-            });
+    widgets::section_label(ui, "ABOUT");
+    widgets::facts(ui, "about-facts", |rows| {
+        rows.mono("Tray UI", view.version);
+        let (line, tone) = view.daemon_line();
+        rows.mono_toned("Daemon", &line, tone);
+        rows.mono("Sentry release", view.release_name);
+        let path = view.config_path.to_string_lossy().to_string();
+        rows.row("Config file", |ui| {
+            ui.label(RichText::new(&path).monospace().color(p.text));
+            widgets::copy_button(ui, "config-path", "Copy", &path);
         });
-        ui.add_space(8.0);
-        ui.horizontal(|ui| {
-            let busy = matches!(view.last_check, Some(CheckLine::InFlight));
-            if widgets::button(ui, "Check for updates", !busy, 150.0).clicked() {
-                spawn_check(tokio.clone(), state.last_check.clone(), feed.clone());
-            }
-            match &view.last_check {
-                None => {}
-                Some(CheckLine::InFlight) => {
-                    ui.spinner();
-                    ui.label(widgets::muted(ui, "Checking the release feed\u{2026}"));
-                }
-                Some(CheckLine::Result(line)) => {
-                    let tone = if line.starts_with("check failed") {
-                        Tone::Bad
-                    } else {
-                        Tone::Neutral
-                    };
-                    ui.label(RichText::new(line).color(p.tone(tone)));
-                }
-            }
-        });
-    }
+    });
+    ui.add_space(8.0);
+    let daemon_version = view.daemon_version.as_deref().unwrap_or(view.version);
+    let row = UpdateRow::build(view.update.as_ref(), daemon_version, Utc::now());
+    let mut asked = None;
+    ui.horizontal(|ui| {
+        let enabled = row.request.is_some();
+        let button = if matches!(row.request, Some(UpdateRequest::Install)) {
+            widgets::primary_button(ui, &row.button, enabled, UPDATE_BUTTON_WIDTH)
+        } else {
+            widgets::button(ui, &row.button, enabled, UPDATE_BUTTON_WIDTH)
+        };
+        if button.clicked() {
+            asked = row.request;
+        }
+        ui.add(egui::Label::new(RichText::new(&row.line).color(p.tone(row.tone))).wrap());
+    });
+    asked
 }
 
 /// The card that stands in for the daemon's side of the pages while it
@@ -785,89 +779,123 @@ mod tests {
         assert_eq!(f.held_gb, 1.5);
     }
 
+    /// A daemon's snapshot, saying it runs `version`.
+    fn daemon(version: &str) -> DaemonStatus {
+        let dir = tempfile::tempdir().unwrap();
+        let control = crate::control::DaemonControl::new(
+            crate::config::shared(Config::default()),
+            dir.path().join("config.toml"),
+            0.0,
+        );
+        DaemonStatus {
+            version: version.into(),
+            ..control.status(&crate::runtime::WorkerObservers::default(), false)
+        }
+    }
+
     #[test]
     fn about_says_when_the_daemon_runs_another_version() {
-        let state = AboutState::default();
-        let same = AboutView::build(&state, Path::new("/tmp/c.toml"), Some(AGENT_VERSION.into()));
+        let path = Path::new("/tmp/c.toml");
+        let same = AboutView::build(path, Some(&daemon(AGENT_VERSION)));
         assert_eq!(same.daemon_line().1, Tone::Neutral);
-        let other = AboutView::build(&state, Path::new("/tmp/c.toml"), Some("0.0.1".into()));
+        assert_eq!(same.update, Some(UpdateStatus::Idle));
+        let other = AboutView::build(path, Some(&daemon("0.0.1")));
         assert!(other.daemon_line().0.contains("restart the tray UI"));
         assert_eq!(other.daemon_line().1, Tone::Busy);
-        let none = AboutView::build(&state, Path::new("/tmp/c.toml"), None);
+        let none = AboutView::build(path, None);
         assert_eq!(none.daemon_line(), ("not reachable".into(), Tone::Bad));
         assert_eq!(none.release_name, RELEASE_NAME);
         assert_eq!(none.config_path, PathBuf::from("/tmp/c.toml"));
-        assert!(none.last_check.is_none());
-
-        *state.last_check.lock() = Some(CheckLine::Result("up to date".into()));
-        let view = AboutView::build(&state, Path::new("/tmp/c.toml"), None);
-        assert_eq!(
-            view.last_check,
-            Some(CheckLine::Result("up to date".into()))
-        );
+        assert_eq!(none.update, None);
     }
 
-    use crate::test_support::capture;
-    use semver::Version;
+    /// Every phase, with what the button then says, and asks for when pressed.
+    fn phases() -> Vec<(
+        Option<UpdateStatus>,
+        &'static str,
+        Option<UpdateRequest>,
+        &'static str,
+    )> {
+        let version = || "9.9.9".to_string();
+        let (check, install) = (Some(UpdateRequest::Check), Some(UpdateRequest::Install));
+        let (look, put) = ("Check for updates", "Install 9.9.9");
+        vec![
+            (None, look, None, ""),
+            (Some(UpdateStatus::Idle), look, check, "every 30 minutes"),
+            (Some(UpdateStatus::Checking), look, None, "Checking"),
+            (
+                Some(UpdateStatus::UpToDate {
+                    checked_at: Utc::now(),
+                }),
+                look,
+                check,
+                "0.4.1 is the newest version",
+            ),
+            (
+                Some(UpdateStatus::CheckFailed {
+                    reason: "no route".into(),
+                }),
+                look,
+                check,
+                "Check failed: no route",
+            ),
+            (
+                Some(UpdateStatus::Available { version: version() }),
+                put,
+                install,
+                "9.9.9 is available",
+            ),
+            (
+                Some(UpdateStatus::WaitingForJob { version: version() }),
+                put,
+                None,
+                "once the running job ends",
+            ),
+            (
+                Some(UpdateStatus::Installing { version: version() }),
+                put,
+                None,
+                "Installing 9.9.9",
+            ),
+            (
+                Some(UpdateStatus::Restarting { version: version() }),
+                put,
+                None,
+                "9.9.9 is installed",
+            ),
+            (
+                Some(UpdateStatus::InstallFailed {
+                    version: version(),
+                    reason: "disk full".into(),
+                }),
+                put,
+                install,
+                "was not installed: disk full",
+            ),
+        ]
+    }
 
     #[test]
-    fn a_manual_check_logs_up_to_date_at_info() {
-        let logs = capture(|| {
-            let line = record_check_outcome(Ok(update::CheckOutcome::UpToDate {
-                current: Version::new(1, 2, 3),
-            }));
-            assert_eq!(line, "up to date: 1.2.3");
-        });
-        assert!(logs.contains("INFO"), "{logs}");
-        assert!(logs.contains("studio_worker::ui::about"), "{logs}");
-        assert!(logs.contains("op=\"manual_check\""), "{logs}");
-        assert!(logs.contains("result=\"up_to_date\""), "{logs}");
+    fn the_update_button_looks_for_a_version_until_there_is_one_to_install() {
+        for (status, button, request, line) in phases() {
+            let row = UpdateRow::build(status.as_ref(), "0.4.1", Utc::now());
+            assert_eq!(row.button, button, "{status:?}");
+            assert_eq!(row.request, request, "{status:?}");
+            assert!(row.line.contains(line), "{status:?}: {}", row.line);
+        }
     }
 
     #[test]
-    fn a_manual_check_logs_a_newer_release() {
-        let logs = capture(|| {
-            let line = record_check_outcome(Ok(update::CheckOutcome::NewerAvailable {
-                current: Version::new(1, 0, 0),
-                latest: Version::new(2, 0, 0),
-            }));
-            assert_eq!(line, "update available: 1.0.0 -> 2.0.0");
-        });
-        assert!(logs.contains("result=\"newer_available\""), "{logs}");
-        assert!(logs.contains("2.0.0"), "{logs}");
-    }
-
-    #[test]
-    fn a_failed_manual_check_logs_at_warn() {
-        let logs = capture(|| {
-            let line = record_check_outcome(Err(anyhow::anyhow!("feed exploded")));
-            assert!(line.contains("check failed") && line.contains("feed exploded"));
-        });
-        assert!(logs.contains("WARN"), "{logs}");
-        assert!(logs.contains("op=\"manual_check\""), "{logs}");
-        assert!(logs.contains("feed exploded"), "{logs}");
-    }
-
-    fn tokio_handle() -> Handle {
-        static RT: std::sync::OnceLock<tokio::runtime::Runtime> = std::sync::OnceLock::new();
-        RT.get_or_init(|| {
-            tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .expect("tokio runtime")
-        })
-        .handle()
-        .clone()
+    fn a_check_that_found_nothing_is_good_and_one_that_failed_is_bad() {
+        let tone = |status| UpdateRow::build(Some(&status), "0.4.1", Utc::now()).tone;
+        let now = Utc::now();
+        assert_eq!(tone(UpdateStatus::UpToDate { checked_at: now }), Tone::Good);
+        let reason = String::new();
+        assert_eq!(tone(UpdateStatus::CheckFailed { reason }), Tone::Bad);
     }
 
     #[test]
     fn every_registration_state_draws_connected_and_not() {
-        let state = AboutState::default();
-        let feed = UpdateFeed {
-            url: "http://127.0.0.1:9".into(),
-            prerelease: false,
-        };
-        let tokio = tokio_handle();
         let all = [
             facts(true, RegistrationState::Approved),
             facts(false, RegistrationState::Pristine),
@@ -885,13 +913,12 @@ mod tests {
                 },
             ),
         ];
-        for check in [
-            None,
-            Some(CheckLine::InFlight),
-            Some(CheckLine::Result("check failed: x".into())),
-        ] {
-            *state.last_check.lock() = check;
-            let about = AboutView::build(&state, Path::new("/tmp/c.toml"), Some("0.0.1".into()));
+        for (update, ..) in phases() {
+            let snapshot = update.map(|update| DaemonStatus {
+                update,
+                ..daemon("0.0.1")
+            });
+            let about = AboutView::build(Path::new("/tmp/c.toml"), snapshot.as_ref());
             let offline = Offline {
                 summary: "retrying".into(),
                 detail: "no discovery file".into(),
@@ -912,9 +939,6 @@ mod tests {
                                 facts: f,
                                 offline: f.is_none().then_some(&offline),
                                 about: &about,
-                                about_state: &state,
-                                tokio: &tokio,
-                                feed: &feed,
                                 glow: 0.5,
                             },
                         );

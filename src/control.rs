@@ -38,6 +38,8 @@ pub struct DaemonControl {
     pub apply_ceiling: CeilingApplier,
     /// Lend to Spinner; `None` on a computer that cannot.
     pub lending: Option<crate::lending::Lending>,
+    /// The updater's requests and progress.
+    pub updates: crate::updater::UpdateDesk,
 }
 
 /// Applies a memory ceiling to the running worker.
@@ -68,6 +70,7 @@ impl DaemonControl {
             tray_last_seen_ms: Arc::new(AtomicU64::new(0)),
             apply_ceiling: Arc::new(crate::memory_ceiling::reconcile),
             lending: None,
+            updates: crate::updater::UpdateDesk::default(),
         }
     }
 
@@ -127,6 +130,7 @@ impl DaemonControl {
             local_jobs: finished(&observers.local_jobs),
             logs_seq: observers.recent_logs_seq.load(Ordering::SeqCst),
             tally: observers.job_tally.snapshot(),
+            update: self.updates.status(),
             lending: self.lending.as_ref().map(|lending| lending.status()),
         }
     }
@@ -311,7 +315,9 @@ mod tests {
 
         let mut older_daemon = serde_json::to_value(&status).unwrap();
         older_daemon.as_object_mut().unwrap().remove("tally");
+        older_daemon.as_object_mut().unwrap().remove("update");
         let back: DaemonStatus = serde_json::from_value(older_daemon).unwrap();
+        assert_eq!(back.update, crate::updater::UpdateStatus::Idle);
         assert_eq!(back.tally, crate::job_tally::TallySnapshot::default());
     }
 

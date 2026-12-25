@@ -37,7 +37,6 @@ fn pristine_cfg(api: &str) -> Config {
         api_base_url: api.into(),
         worker_id: None,
         auth_token: None,
-        auto_update_enabled: false,
         ..Config::default()
     }
 }

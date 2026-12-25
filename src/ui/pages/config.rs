@@ -224,16 +224,6 @@ fn worker_sections(ui: &mut egui::Ui, draft: &mut ConfigDraft) {
              grows past it is stopped, not your desktop.",
         );
     });
-    section(ui, "AUTO-UPDATE", "", |ui| {
-        labeled_bool(ui, "Update automatically", &mut c.auto_update_enabled);
-        labeled_u64(
-            ui,
-            "Check every (seconds)",
-            &mut c.auto_update_interval_secs,
-        );
-        labeled_text(ui, "Release feed URL", &mut c.auto_update_feed);
-        labeled_bool(ui, "Track pre-releases", &mut c.auto_update_prerelease);
-    });
     section(ui, "MODELS", "", |ui| {
         labeled_folder(ui, "Models folder", &mut c.models_root);
         hint_row(
@@ -342,20 +332,6 @@ fn labeled_whole(
 ) {
     ui.label(label);
     ui.add(egui::DragValue::new(value).range(range).speed(1.0));
-    ui.end_row();
-}
-
-fn labeled_u64(ui: &mut egui::Ui, label: &str, value: &mut u64) {
-    ui.label(label);
-    let mut buf = value.to_string();
-    if ui
-        .add(egui::TextEdit::singleline(&mut buf).desired_width(120.0))
-        .changed()
-    {
-        if let Ok(n) = buf.parse::<u64>() {
-            *value = n;
-        }
-    }
     ui.end_row();
 }
 

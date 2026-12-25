@@ -37,7 +37,7 @@ Inside `capabilities` on `hello` and every heartbeat (5 s):
 | --- | --- |
 | `agentVersion` | the worker version |
 | `autoStart` | **Start with my machine** (false in a build without the tray UI) |
-| `autoUpdate` | **Update automatically** |
+| `autoUpdate` | always true: every worker [updates itself](daemon-and-tray.md#updates) |
 | `startMinimised` | **Start the window minimised** |
 | `onlyWhenIdle` | **Only utilise when I'm not using this computer** |
 | `userPresence` | `idle` or `active`; absent while unknown |

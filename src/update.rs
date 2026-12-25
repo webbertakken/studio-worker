@@ -91,21 +91,21 @@ pub fn parse_tag(tag: &str) -> Option<Version> {
 
 /// Compare the local version against the feed and decide whether to
 /// update.
-pub fn check(feed_url: &str, current: &Version, prerelease_ok: bool) -> Result<CheckOutcome> {
+pub fn check(feed_url: &str, current: &Version) -> Result<CheckOutcome> {
     let releases = fetch_releases(feed_url)?;
-    Ok(decide(&releases, current, prerelease_ok))
+    Ok(decide(&releases, current))
 }
 
 /// Pure decision function so we can unit-test the prerelease/draft
 /// filters without going through HTTP.
-pub fn decide(releases: &[GithubRelease], current: &Version, prerelease_ok: bool) -> CheckOutcome {
+pub fn decide(releases: &[GithubRelease], current: &Version) -> CheckOutcome {
     // Count both the candidates that yielded a version and the ones that
     // didn't.  A non-draft, non-prerelease release whose tag fails to
     // parse is still dropped from the decision (unchanged behaviour) but
     // warn-logged with its tag and tallied in `dropped`, so a tag-format
     // drift that silently strands every worker on an old build leaves a
     // breadcrumb instead of looking exactly like "already up to date".
-    // Drafts / opted-out prereleases are filtered *before* the parse step,
+    // Drafts and prereleases are filtered *before* the parse step,
     // so a garbage tag on one of those is an intentional exclusion, not a
     // lost candidate.
     let mut dropped: u32 = 0;
@@ -113,7 +113,7 @@ pub fn decide(releases: &[GithubRelease], current: &Version, prerelease_ok: bool
     let latest = releases
         .iter()
         .filter(|r| !r.draft)
-        .filter(|r| prerelease_ok || !r.prerelease)
+        .filter(|r| !r.prerelease)
         .filter_map(|r| match parse_tag(&r.tag_name) {
             Some(v) => {
                 candidates += 1;
@@ -1036,7 +1036,7 @@ mod tests {
             rel("studio-worker-v0.4.1", false, false, true),
             rel("studio-worker-v0.4.2", false, false, true),
         ];
-        let outcome = decide(&releases, &Version::new(0, 4, 1), false);
+        let outcome = decide(&releases, &Version::new(0, 4, 1));
         assert_eq!(
             outcome,
             CheckOutcome::NewerAvailable {
@@ -1076,7 +1076,7 @@ mod tests {
     #[test]
     fn decide_reports_up_to_date_when_no_newer() {
         let releases = vec![rel("v0.1.0", false, false, true)];
-        let outcome = decide(&releases, &Version::new(0, 1, 0), false);
+        let outcome = decide(&releases, &Version::new(0, 1, 0));
         assert_eq!(
             outcome,
             CheckOutcome::UpToDate {
@@ -1091,7 +1091,7 @@ mod tests {
             rel("v0.1.0", false, false, true),
             rel("v0.2.0", false, false, true),
         ];
-        let outcome = decide(&releases, &Version::new(0, 1, 0), false);
+        let outcome = decide(&releases, &Version::new(0, 1, 0));
         assert_eq!(
             outcome,
             CheckOutcome::NewerAvailable {
@@ -1102,15 +1102,13 @@ mod tests {
     }
 
     #[test]
-    fn decide_skips_prereleases_unless_opted_in() {
+    fn decide_skips_prereleases() {
         let releases = vec![
             rel("v0.1.0", false, false, true),
             rel("v0.3.0-rc.1", true, false, true),
         ];
-        let outcome = decide(&releases, &Version::new(0, 1, 0), false);
+        let outcome = decide(&releases, &Version::new(0, 1, 0));
         assert!(matches!(outcome, CheckOutcome::UpToDate { .. }));
-        let outcome = decide(&releases, &Version::new(0, 1, 0), true);
-        assert!(matches!(outcome, CheckOutcome::NewerAvailable { .. }));
     }
 
     #[test]
@@ -1119,13 +1117,13 @@ mod tests {
             rel("v0.1.0", false, false, true),
             rel("v0.9.0", false, true, true),
         ];
-        let outcome = decide(&releases, &Version::new(0, 1, 0), false);
+        let outcome = decide(&releases, &Version::new(0, 1, 0));
         assert!(matches!(outcome, CheckOutcome::UpToDate { .. }));
     }
 
     #[test]
     fn decide_handles_empty_feed() {
-        let outcome = decide(&[], &Version::new(1, 0, 0), false);
+        let outcome = decide(&[], &Version::new(1, 0, 0));
         assert!(matches!(outcome, CheckOutcome::UpToDate { .. }));
     }
 
@@ -1135,7 +1133,7 @@ mod tests {
             rel("garbage", false, false, true),
             rel("v0.1.0", false, false, true),
         ];
-        let outcome = decide(&releases, &Version::new(0, 0, 1), false);
+        let outcome = decide(&releases, &Version::new(0, 0, 1));
         match outcome {
             CheckOutcome::NewerAvailable { latest, .. } => {
                 assert_eq!(latest, Version::new(0, 1, 0))
@@ -1156,7 +1154,7 @@ mod tests {
                 rel("totally-not-a-version", false, false, true),
                 rel("studio-worker-v0.1.0", false, false, true),
             ];
-            let _ = decide(&releases, &Version::new(0, 0, 1), false);
+            let _ = decide(&releases, &Version::new(0, 0, 1));
         });
         assert!(
             logs.contains("studio_worker::update"),
@@ -1180,7 +1178,7 @@ mod tests {
                 rel("also-bad", false, false, true),
                 rel("studio-worker-v0.2.0", false, false, true),
             ];
-            let _ = decide(&releases, &Version::new(0, 1, 0), false);
+            let _ = decide(&releases, &Version::new(0, 1, 0));
         });
         assert!(
             logs.contains("dropped=2"),
@@ -1200,7 +1198,7 @@ mod tests {
                 rel("prerelease-garbage", true, false, true),
                 rel("studio-worker-v0.2.0", false, false, true),
             ];
-            let _ = decide(&releases, &Version::new(0, 1, 0), false);
+            let _ = decide(&releases, &Version::new(0, 1, 0));
         });
         assert!(
             logs.contains("dropped=0"),
