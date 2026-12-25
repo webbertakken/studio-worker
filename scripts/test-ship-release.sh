@@ -10,8 +10,8 @@ cat >"$work/bin/gh" <<'FAKE'
 #!/usr/bin/env bash
 echo "$*" >>"$CALLS"
 case "$*" in
-  "pr list"*"--state merged"*) printf '%b' "${MERGED:-}" ;;
-  "pr list"*"--state open"*) printf '%b' "${OPEN:-}" ;;
+  *"/pulls?state=closed"*) echo "[${MERGED:-}]" ;;
+  *"/pulls?state=open"*) echo "[${OPEN:-}]" ;;
   "pr view"*) echo headsha ;;
   *"git/ref/tags/"*) [ -n "${TAG_EXISTS:-}" ] ;;
   *"/check-runs"*) printf '%b' "$CHECKS" ;;
@@ -21,6 +21,12 @@ chmod +x "$work/bin/gh"
 export PATH="$work/bin:$PATH" GITHUB_REPOSITORY=me/worker GH_TOKEN=x POLL_SECONDS=0 CALLS="$work/calls"
 
 RELEASE='chore(main): release studio-worker 1.2.3'
+pull() { # number, title, merged at (or null), label, repository of its branch
+  jq -n --argjson number "$1" --arg title "$2" --argjson merged "$3" --arg label "${4:-autorelease: pending}" \
+    --arg from "${5:-me/worker}" '{ number: $number, title: $title, merged_at: $merged, merge_commit_sha: "abc",
+      labels: [{ name: $label }], head: { repo: { full_name: $from } } }'
+}
+MERGED_ONE="$(pull 7 "$RELEASE" '"2026-12-25"')" OPEN_ONE="$(pull 8 "$RELEASE" null)"
 GREEN='Tests\tcompleted\tsuccess\nhost\tcompleted\tskipped\n'
 
 expect() { # name, wanted exit code, command, pattern that must (or, with !, must not) be among the calls
@@ -37,14 +43,17 @@ expect() { # name, wanted exit code, command, pattern that must (or, with !, mus
   echo "ok: $name"
 }
 
-MERGED="7\tabc\t$RELEASE\n" expect 'tags a merged release' 0 tag 'git/refs -f ref=refs/tags/studio-worker-v1.2.3 -f sha=abc'
-MERGED="7\tabc\t$RELEASE\n" expect 'relabels it' 0 tag 'issues/7/labels -f labels\[\]=autorelease: tagged'
-MERGED="7\tabc\t$RELEASE\n" TAG_EXISTS=1 expect 'never tags twice' 0 tag '!git/refs -f'
-MERGED="7\tabc\tfeat: not a release\n" expect 'refuses another title' 1 tag '!git/refs -f'
+MERGED="$MERGED_ONE" expect 'tags a merged release' 0 tag 'git/refs -f ref=refs/tags/studio-worker-v1.2.3 -f sha=abc'
+MERGED="$MERGED_ONE" expect 'relabels it' 0 tag 'issues/7/labels -f labels\[\]=autorelease: tagged'
+MERGED="$MERGED_ONE" TAG_EXISTS=1 expect 'never tags twice' 0 tag '!git/refs -f'
+MERGED="$(pull 7 'feat: not a release' '"2026-12-25"')" expect 'refuses another title' 1 tag '!git/refs -f'
+MERGED="$(pull 7 "$RELEASE" null)" expect 'leaves one that was closed unmerged' 0 tag '!git/refs -f'
+MERGED="$(pull 7 "$RELEASE" '"2026-12-25"' 'autorelease: tagged')" expect 'leaves one that is tagged' 0 tag '!git/refs -f'
 expect 'has nothing to tag' 0 tag '!git/refs -f'
-OPEN="8\t-\t$RELEASE\n" CHECKS="$GREEN" expect 'merges a green release PR at the checked commit' 0 merge 'pr merge 8 .*--match-head-commit headsha'
-OPEN="8\t-\t$RELEASE\n" CHECKS="${GREEN}CUDA variant (x)\tin_progress\t-\n" expect 'does not wait for the CUDA build' 0 merge 'pr merge 8'
-OPEN="8\t-\t$RELEASE\n" CHECKS="${GREEN}Lint\tcompleted\tfailure\n" expect 'leaves a red one open' 1 merge '!pr merge'
-OPEN="8\t-\t$RELEASE\n" CHECKS="${GREEN}Lint\tin_progress\t-\n" expect 'waits while a check runs' 124 merge '!pr merge'
-OPEN="8\t-\t$RELEASE\n" CHECKS='' expect 'waits while no check is there yet' 124 merge '!pr merge'
+OPEN="$OPEN_ONE" CHECKS="$GREEN" expect 'merges a green release PR at the checked commit' 0 merge 'pr merge 8 .*--match-head-commit headsha'
+OPEN="$OPEN_ONE" CHECKS="${GREEN}CUDA variant (x)\tin_progress\t-\n" expect 'does not wait for the CUDA build' 0 merge 'pr merge 8'
+OPEN="$OPEN_ONE" CHECKS="${GREEN}Lint\tcompleted\tfailure\n" expect 'leaves a red one open' 1 merge '!pr merge'
+OPEN="$OPEN_ONE" CHECKS="${GREEN}Lint\tin_progress\t-\n" expect 'waits while a check runs' 124 merge '!pr merge'
+OPEN="$OPEN_ONE" CHECKS='' expect 'waits while no check is there yet' 124 merge '!pr merge'
+OPEN="$(pull 8 "$RELEASE" null 'autorelease: pending' else/worker)" CHECKS="$GREEN" expect "never merges a fork's" 0 merge '!pr merge'
 expect 'has nothing to merge' 0 merge '!pr merge'
