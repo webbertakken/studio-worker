@@ -41,7 +41,8 @@ async fn newer_feed() -> MockServer {
 }
 
 /// An updater on `feed` that waits `limit` for jobs and counts its installs instead of installing.
-fn updater_on(feed: &MockServer, limit: Duration) -> (Updater, Arc<AtomicU32>) {
+/// Keep the feed for as long as the updater asks it: wiremock hands a dropped one to the next test.
+fn updater_on(feed: MockServer, limit: Duration) -> (Updater, Arc<AtomicU32>, MockServer) {
     let installs = Arc::new(AtomicU32::new(0));
     let mut updater = Updater::new(
         UpdateDesk::default(),
@@ -57,7 +58,7 @@ fn updater_on(feed: &MockServer, limit: Duration) -> (Updater, Arc<AtomicU32>) {
         counted.fetch_add(1, Ordering::SeqCst);
         Ok(())
     });
-    (updater, installs)
+    (updater, installs, feed)
 }
 
 fn logged(updater: &Updater, level: &str, text: &str) -> bool {
@@ -76,7 +77,7 @@ const PATIENT: Duration = Duration::from_secs(5);
 
 #[tokio::test]
 async fn the_newest_version_is_up_to_date() {
-    let (updater, installs) = updater_on(&quiet_feed().await, PATIENT);
+    let (updater, installs, _feed) = updater_on(quiet_feed().await, PATIENT);
     let ended = updater.carry_out(UpdateRequest::Install).await;
     assert!(matches!(ended, UpdateStatus::UpToDate { .. }), "{ended:?}");
     assert_eq!(updater.desk.status(), ended);
@@ -95,7 +96,7 @@ async fn the_newest_version_is_up_to_date() {
 
 #[tokio::test]
 async fn a_feed_that_fails_is_a_failed_check() {
-    let (updater, _) = updater_on(&feed(ResponseTemplate::new(500)).await, PATIENT);
+    let (updater, _, _feed) = updater_on(feed(ResponseTemplate::new(500)).await, PATIENT);
     let ended = updater.carry_out(UpdateRequest::Check).await;
     assert!(
         matches!(ended, UpdateStatus::CheckFailed { .. }),
@@ -107,7 +108,7 @@ async fn a_feed_that_fails_is_a_failed_check() {
 /// "GET <address>" alone tells nobody what to mend.
 #[tokio::test]
 async fn a_feed_nobody_answers_says_what_went_wrong() {
-    let (mut updater, _) = updater_on(&quiet_feed().await, PATIENT);
+    let (mut updater, _, _feed) = updater_on(quiet_feed().await, PATIENT);
     updater.feed = "http://127.0.0.1:9/releases".into();
     match updater.carry_out(UpdateRequest::Check).await {
         UpdateStatus::CheckFailed { reason } => {
@@ -119,7 +120,7 @@ async fn a_feed_nobody_answers_says_what_went_wrong() {
 
 #[tokio::test]
 async fn a_check_shows_the_newer_version_and_leaves_it() {
-    let (updater, installs) = updater_on(&newer_feed().await, PATIENT);
+    let (updater, installs, _feed) = updater_on(newer_feed().await, PATIENT);
     let ended = updater.carry_out(UpdateRequest::Check).await;
     assert_eq!(ended, UpdateStatus::Available { version: newer() });
     assert_eq!(installs.load(Ordering::SeqCst), 0);
@@ -128,7 +129,7 @@ async fn a_check_shows_the_newer_version_and_leaves_it() {
 
 #[tokio::test]
 async fn an_install_that_works_ends_in_a_restart_and_takes_no_more_jobs() {
-    let (updater, installs) = updater_on(&newer_feed().await, PATIENT);
+    let (updater, installs, _feed) = updater_on(newer_feed().await, PATIENT);
     let ended = updater.carry_out(UpdateRequest::Install).await;
     assert_eq!(ended, UpdateStatus::Restarting { version: newer() });
     assert_eq!(installs.load(Ordering::SeqCst), 1);
@@ -137,7 +138,7 @@ async fn an_install_that_works_ends_in_a_restart_and_takes_no_more_jobs() {
 
 #[tokio::test]
 async fn an_install_that_fails_says_why_and_jobs_flow_again() {
-    let (mut updater, _) = updater_on(&newer_feed().await, PATIENT);
+    let (mut updater, _, _feed) = updater_on(newer_feed().await, PATIENT);
     updater.install = Arc::new(|_, _| Err(anyhow::anyhow!("disk full")));
     match updater.carry_out(UpdateRequest::Install).await {
         UpdateStatus::InstallFailed { version, reason } => {
@@ -155,7 +156,7 @@ async fn an_install_that_fails_says_why_and_jobs_flow_again() {
 /// worker still checks; it only waits to install.
 #[tokio::test]
 async fn a_running_job_never_skips_the_check() {
-    let (updater, _) = updater_on(&quiet_feed().await, PATIENT);
+    let (updater, _, _feed) = updater_on(quiet_feed().await, PATIENT);
     let _job = updater.gate.try_reserve().expect("the slot");
     let ended = updater.carry_out(UpdateRequest::Install).await;
     assert!(matches!(ended, UpdateStatus::UpToDate { .. }), "{ended:?}");
@@ -165,7 +166,7 @@ async fn a_running_job_never_skips_the_check() {
 #[tokio::test]
 async fn an_install_waits_for_every_running_job() {
     for lent in [false, true] {
-        let (updater, installs) = updater_on(&newer_feed().await, PATIENT);
+        let (updater, installs, _feed) = updater_on(newer_feed().await, PATIENT);
         let job = (!lent).then(|| updater.gate.try_reserve().expect("the slot"));
         updater.drain.lent_jobs.store(lent, Ordering::SeqCst);
         let (desk, drain, counted) = (
@@ -197,7 +198,7 @@ async fn an_install_waits_for_every_running_job() {
 
 #[tokio::test]
 async fn a_job_that_outlasts_the_wait_leaves_the_update_for_the_next_check() {
-    let (updater, installs) = updater_on(&newer_feed().await, Duration::from_millis(20));
+    let (updater, installs, _feed) = updater_on(newer_feed().await, Duration::from_millis(20));
     let _job = updater.gate.try_reserve().expect("the slot");
     let ended = updater.carry_out(UpdateRequest::Install).await;
     assert_eq!(ended, UpdateStatus::Available { version: newer() });
@@ -208,7 +209,7 @@ async fn a_job_that_outlasts_the_wait_leaves_the_update_for_the_next_check() {
 
 #[tokio::test]
 async fn a_stop_ends_the_wait_for_a_job() {
-    let (updater, installs) = updater_on(&newer_feed().await, Duration::from_secs(3600));
+    let (updater, installs, _feed) = updater_on(newer_feed().await, Duration::from_secs(3600));
     let _job = updater.gate.try_reserve().expect("the slot");
     updater.stop.store(true, Ordering::SeqCst);
     updater.carry_out(UpdateRequest::Install).await;
@@ -243,7 +244,7 @@ async fn run_until(updater: &Updater, every: Option<Duration>, done: impl Fn() -
 
 #[tokio::test]
 async fn the_schedule_installs_a_newer_version_and_restarts_once() {
-    let (updater, installs) = updater_on(&newer_feed().await, PATIENT);
+    let (updater, installs, _feed) = updater_on(newer_feed().await, PATIENT);
     let stop = updater.stop.clone();
     let restarts = run_until(&updater, Some(Duration::from_millis(5)), || {
         stop.load(Ordering::SeqCst)
@@ -254,7 +255,7 @@ async fn the_schedule_installs_a_newer_version_and_restarts_once() {
 
 #[tokio::test]
 async fn a_request_is_carried_out_without_waiting_for_the_schedule() {
-    let (updater, installs) = updater_on(&newer_feed().await, PATIENT);
+    let (updater, installs, _feed) = updater_on(newer_feed().await, PATIENT);
     updater.desk.ask(UpdateRequest::Check);
     let desk = updater.desk.clone();
     let restarts = run_until(&updater, None, || {
@@ -272,8 +273,7 @@ async fn a_request_is_carried_out_without_waiting_for_the_schedule() {
 
 #[tokio::test]
 async fn an_updater_nobody_asks_and_nothing_schedules_checks_nothing() {
-    let feed = quiet_feed().await;
-    let (updater, _) = updater_on(&feed, PATIENT);
+    let (updater, _, feed) = updater_on(quiet_feed().await, PATIENT);
     let stop = Arc::new(AtomicBool::new(false));
     let later = stop.clone();
     tokio::spawn(async move {
