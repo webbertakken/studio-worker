@@ -82,6 +82,18 @@ fn card_shape(p: &Palette, rect: egui::Rect) -> egui::Shape {
     ))
 }
 
+/// Lay `add` out inside `rect`, which is already allocated: whatever it
+/// draws, what comes after it stays where it is.
+pub fn within<R>(
+    ui: &mut egui::Ui,
+    rect: egui::Rect,
+    layout: egui::Layout,
+    add: impl FnOnce(&mut egui::Ui) -> R,
+) -> R {
+    let builder = egui::UiBuilder::new().max_rect(rect).layout(layout);
+    add(&mut ui.new_child(builder))
+}
+
 /// A page's title and one line saying what it is for.
 pub fn page_title(ui: &mut egui::Ui, title: &str, subtitle: &str) {
     let p = Palette::of_ui(ui);

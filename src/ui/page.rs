@@ -4,8 +4,10 @@
 /// Tracing-free, egui-free: which page the window shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum Page {
-    /// What runs and what ran: the page the window opens on.
+    /// What this machine gives the studio: the page the window opens on.
     #[default]
+    Home,
+    /// What runs and what ran.
     Jobs,
     Models,
     /// The worker's state, registration, hardware and version.
@@ -15,8 +17,9 @@ pub enum Page {
 }
 
 impl Page {
-    /// Rail order; `Ctrl+1` … `Ctrl+5` follow it.
-    pub const ALL: [Page; 5] = [
+    /// Rail order; `Ctrl+1` … `Ctrl+6` follow it.
+    pub const ALL: [Page; 6] = [
+        Page::Home,
         Page::Jobs,
         Page::Models,
         Page::Worker,
@@ -26,6 +29,7 @@ impl Page {
 
     pub fn label(self) -> &'static str {
         match self {
+            Page::Home => "Home",
             Page::Jobs => "Jobs",
             Page::Models => "Models",
             Page::Worker => "Worker",
@@ -37,6 +41,7 @@ impl Page {
     /// One line for the rail's hover text.
     pub fn hint(self) -> &'static str {
         match self {
+            Page::Home => "What this machine gives the studio",
             Page::Jobs => "What runs now and what ran",
             Page::Models => "Load and unload models",
             Page::Worker => "State, registration, hardware and version",
@@ -64,7 +69,7 @@ impl Page {
     }
 
     /// The page on open: `STUDIO_WORKER_UI_PAGE` (screenshots, headless
-    /// inspection) or [`Page::Jobs`].
+    /// inspection) or [`Page::Home`].
     pub fn initial() -> Self {
         Self::initial_from(std::env::var("STUDIO_WORKER_UI_PAGE").ok().as_deref())
     }
@@ -81,14 +86,17 @@ mod tests {
     #[test]
     fn the_rail_lists_every_page_in_order() {
         let labels: Vec<&str> = Page::ALL.iter().map(|p| p.label()).collect();
-        assert_eq!(labels, ["Jobs", "Models", "Worker", "Logs", "Config"]);
+        assert_eq!(
+            labels,
+            ["Home", "Jobs", "Models", "Worker", "Logs", "Config"]
+        );
     }
 
     #[test]
-    fn the_window_opens_on_jobs() {
-        assert_eq!(Page::default(), Page::Jobs);
-        assert_eq!(Page::initial_from(None), Page::Jobs);
-        assert_eq!(Page::initial_from(Some("nonsense")), Page::Jobs);
+    fn the_window_opens_on_home() {
+        assert_eq!(Page::default(), Page::Home);
+        assert_eq!(Page::initial_from(None), Page::Home);
+        assert_eq!(Page::initial_from(Some("nonsense")), Page::Home);
         assert_eq!(Page::initial_from(Some("worker")), Page::Worker);
     }
 
@@ -109,8 +117,8 @@ mod tests {
         for page in Page::ALL {
             assert_eq!(Page::from_digit(page.digit()), Some(page));
         }
-        assert_eq!(Page::from_digit(1), Some(Page::Jobs));
+        assert_eq!(Page::from_digit(1), Some(Page::Home));
         assert_eq!(Page::from_digit(0), None);
-        assert_eq!(Page::from_digit(6), None);
+        assert_eq!(Page::from_digit(7), None);
     }
 }

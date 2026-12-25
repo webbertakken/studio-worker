@@ -95,15 +95,18 @@ sentry use rustls).
 
 The window is a navigation rail, a header that always shows the worker's
 pulse (what runs, the daemon, the studio, GPU memory held, Pause / Resume)
-and a status bar with the result of your last action.  It opens on Jobs.
+and a status bar with the result of your last action.  It opens on Home.
 
 | Page    | What it shows                                                     |
 | ------- | ----------------------------------------------------------------- |
+| Home    | What this machine gives the studio: the jobs it has done and the next round number, the running job with its picture, the last 10 jobs (point at one to see it, click it to open it on Jobs), and a year of days that lights up by job kind, time worked, best day or days in a row. |
 | Jobs    | What runs now (studio offers, local API jobs, chats on a loaded model, streaming speech sessions) and every finished job, grouped by day and filterable by studio / local.  Selecting a job shows its image (click it to view larger), its facts, its failure reason and its log (coloured, wrapping, copyable). |
 | Models  | GPU memory held by loaded models, then each catalogue model's state, residency and memory estimate, with Load / Unload / Retry. |
 | Worker  | State and Pause / Resume, registration (request id while waiting for approval; Reset after a rejection), studio connection and heartbeat, GPU runtime and VRAM, local API URL, versions, config path, "Check for updates". |
 | Logs    | Everything the daemon logs: level filter, search, follow, copy. |
 | Config  | The operator-editable settings (Save sends them to the daemon, which validates, saves and applies them), and this window's theme (dark, light or follow system), reduce motion and notifications. |
+
+![Home page](docs/screenshots/home.png)
 
 ![Jobs page](docs/screenshots/jobs.png)
 
