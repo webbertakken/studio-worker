@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.63](https://github.com/webbertakken/studio-worker/compare/studio-worker-v0.4.62...studio-worker-v0.4.63) (2026-12-25)
+
+
+### Bug Fixes
+
+* a song is waited for until its first event ([#372](https://github.com/webbertakken/studio-worker/issues/372)) ([acbe677](https://github.com/webbertakken/studio-worker/commit/acbe6779b0a8f00b711f811f09e125a53bf4ad01))
+
 ## [0.4.62](https://github.com/webbertakken/studio-worker/compare/studio-worker-v0.4.61...studio-worker-v0.4.62) (2026-12-25)
 
 
