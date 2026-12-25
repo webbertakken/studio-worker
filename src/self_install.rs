@@ -1,5 +1,5 @@
-//! Updating the worker from inside itself (docs/runtime/updates.md, "Self-install"): download the
-//! release's archive for this target, verify it against the release's sha256 sidecar, take the
+//! Updating the worker from inside itself (docs/runtime/daemon-and-tray.md#install): download the
+//! proven release's archive for this target, hold it to the digest that was signed, take the
 //! binary out of the archive and swap it in place of the running one. No shell, no PowerShell and
 //! no installer script run, so a managed Windows machine whose Attack Surface Reduction rules block
 //! a script host changing an executable still updates.
@@ -8,8 +8,8 @@
 //! the operating system caused (access denied, blocked by policy, flagged by the antivirus) reads
 //! "update blocked by the OS: <reason>" ([`describe_failure`]).
 
-use crate::types::GithubRelease;
-use crate::update::{parse_checksum_file, verify_file_sha256, ExeReplaceGuard};
+use crate::release_origin::ProvenRelease;
+use crate::update::ExeReplaceGuard;
 use anyhow::{anyhow, Context, Result};
 use std::path::{Path, PathBuf};
 use tracing::info;
@@ -28,14 +28,6 @@ pub fn binary_name() -> &'static str {
 /// The release archive this self-install takes: `studio-worker-<target>.zip`.
 pub fn archive_asset_name(target: &str) -> String {
     format!("studio-worker-{target}.zip")
-}
-
-/// What a self-install needs from the outside world; tests inject a fake.
-pub trait SelfInstallIo {
-    /// Download `url` to `dest` (https, GitHub only).
-    fn download(&self, url: &str, dest: &Path) -> Result<()>;
-    /// The `<asset>.sha256` sidecar's text, or `None` when the release publishes none.
-    fn fetch_checksum(&self, url: &str) -> Result<Option<String>>;
 }
 
 /// Copy the entry named `name` (at the archive's root or in a folder) out of a zip into `dest`.
@@ -66,36 +58,20 @@ pub fn extract_named_file(archive: &Path, name: &str, dest: &Path) -> Result<()>
 /// parked beside itself (`<exe>.old`, removed on the next start); any failure after that puts it
 /// back, so the worker keeps the version it runs.
 pub fn self_install(
-    release: &GithubRelease,
+    release: &ProvenRelease,
     target: &str,
     exe: &Path,
-    io: &dyn SelfInstallIo,
+    download: impl FnOnce(&str, &Path) -> Result<()>,
 ) -> Result<()> {
     let asset = archive_asset_name(target);
-    let url = release
-        .assets
-        .iter()
-        .find(|candidate| candidate.name == asset)
-        .map(|candidate| candidate.browser_download_url.clone())
-        .ok_or_else(|| anyhow!("release {} has no {asset}", release.tag_name))?;
+    let archived = release
+        .asset(&asset)
+        .ok_or_else(|| anyhow!("release {} has no {asset}", release.tag()))?;
     let work = tempfile::tempdir().context("creating a working folder for the update")?;
     let archive = work.path().join(&asset);
-    info!(target: TRACE_TARGET, op = "self_install", step = "download", url = %url, "downloading the release archive");
-    io.download(&url, &archive)?;
-    // A self-install verifies or refuses: there is no installer to fall back on.
-    let sidecar = io
-        .fetch_checksum(&format!("{url}.sha256"))?
-        .ok_or_else(|| {
-            anyhow!(
-                "release {} publishes no checksum for {asset}; refusing to install it",
-                release.tag_name
-            )
-        })?;
-    let expected = parse_checksum_file(&sidecar).ok_or_else(|| {
-        anyhow!("the checksum sidecar for {asset} holds no sha256; refusing to install it")
-    })?;
-    verify_file_sha256(&archive, &expected)?;
-    info!(target: TRACE_TARGET, op = "self_install", step = "verify", asset = %asset, "release archive matches its checksum");
+    info!(target: TRACE_TARGET, op = "self_install", step = "download", url = archived.url, "downloading the release archive");
+    archived.fetch(&archive, download)?;
+    info!(target: TRACE_TARGET, op = "self_install", step = "verify", asset = %asset, "the release archive is the signed one");
     let new_binary: PathBuf = work.path().join(binary_name());
     extract_named_file(&archive, binary_name(), &new_binary)?;
     info!(target: TRACE_TARGET, op = "self_install", step = "extract", "new binary taken out of the archive");
@@ -153,137 +129,65 @@ pub fn describe_failure(error: &anyhow::Error) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::types::GithubReleaseAsset;
-    use std::cell::RefCell;
-    use std::io::Write as _;
+    use std::io::Write;
 
-    fn zip_with(dir: &Path, entries: &[(&str, &[u8])]) -> PathBuf {
-        let path = dir.join("release.zip");
-        let mut writer = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
-        for (name, bytes) in entries {
-            writer
-                .start_file(*name, zip::write::SimpleFileOptions::default())
-                .unwrap();
-            writer.write_all(bytes).unwrap();
-        }
-        writer.finish().unwrap();
-        path
+    const ARCHIVE: &str = "studio-worker-t.zip";
+
+    fn zip_with(name: &str, content: &[u8]) -> Vec<u8> {
+        let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        writer
+            .start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        writer.write_all(content).unwrap();
+        writer.finish().unwrap().into_inner()
     }
 
-    fn sha256_of(path: &Path) -> String {
-        use sha2::{Digest, Sha256};
-        let bytes = std::fs::read(path).unwrap();
-        Sha256::digest(bytes)
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect()
-    }
-
-    struct FakeIo {
-        archive: PathBuf,
-        checksum: Option<String>,
-        downloads: RefCell<Vec<String>>,
-    }
-
-    impl SelfInstallIo for FakeIo {
-        fn download(&self, url: &str, dest: &Path) -> Result<()> {
-            self.downloads.borrow_mut().push(url.to_string());
-            std::fs::copy(&self.archive, dest)?;
-            Ok(())
-        }
-        fn fetch_checksum(&self, _url: &str) -> Result<Option<String>> {
-            Ok(self.checksum.clone())
-        }
-    }
-
-    fn release(target: &str) -> GithubRelease {
-        let name = archive_asset_name(target);
-        GithubRelease {
-            tag_name: "studio-worker-v0.4.22".into(),
-            prerelease: false,
-            draft: false,
-            assets: vec![GithubReleaseAsset {
-                browser_download_url: format!("https://github.com/x/y/releases/download/t/{name}"),
-                name,
-            }],
-        }
-    }
-
-    fn setup(
-        entries: &[(&str, &[u8])],
-        checksum: Option<&str>,
-    ) -> (tempfile::TempDir, PathBuf, FakeIo) {
+    /// Update a binary holding "old" to a release whose signed archive is `signed` while GitHub
+    /// serves `served`; how it ended and what the binary holds then.
+    fn update(name: &str, signed: &[u8], served: &[u8]) -> (Result<()>, Vec<u8>) {
         let dir = tempfile::tempdir().unwrap();
-        let archive = zip_with(dir.path(), entries);
-        let exe = dir.path().join("bin").join(binary_name());
-        std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+        let exe = dir.path().join(binary_name());
         std::fs::write(&exe, b"old").unwrap();
-        let checksum = checksum
-            .map(str::to_string)
-            .or_else(|| Some(sha256_of(&archive)));
-        let io = FakeIo {
-            archive,
-            checksum,
-            downloads: RefCell::new(vec![]),
-        };
-        (dir, exe, io)
+        let release = ProvenRelease::of("studio-worker-v0.4.22", &[(name, signed)]);
+        let ended = self_install(&release, "t", &exe, |url, dest| {
+            assert!(url.ends_with(ARCHIVE), "{url}");
+            Ok(std::fs::write(dest, served)?)
+        });
+        if ended.is_ok() {
+            let parked = crate::update::parked_artifact_path(&exe);
+            assert_eq!(std::fs::read(parked).unwrap(), b"old");
+        }
+        (ended, std::fs::read(&exe).unwrap())
     }
 
     #[test]
-    fn swaps_in_the_verified_binary_without_any_script() {
-        let (_dir, exe, io) = setup(
-            &[(&format!("studio-worker-t/{}", binary_name()), b"new")],
-            None,
-        );
-        self_install(&release("t"), "t", &exe, &io).unwrap();
-        assert_eq!(std::fs::read(&exe).unwrap(), b"new");
-        assert_eq!(
-            std::fs::read(crate::update::parked_artifact_path(&exe)).unwrap(),
-            b"old"
-        );
-        assert_eq!(io.downloads.borrow().len(), 1);
-        assert!(io.downloads.borrow()[0].ends_with("studio-worker-t.zip"));
+    fn swaps_in_the_signed_binary() {
+        let archive = zip_with(&format!("studio-worker-t/{}", binary_name()), b"new");
+        let (ended, exe) = update(ARCHIVE, &archive, &archive);
+        ended.unwrap();
+        assert_eq!(exe, b"new");
     }
 
     #[test]
-    fn refuses_an_archive_that_does_not_match_its_checksum_and_keeps_the_old_binary() {
-        let (_dir, exe, io) = setup(&[(binary_name(), b"new")], Some(&"0".repeat(64)));
-        let error = self_install(&release("t"), "t", &exe, &io).unwrap_err();
-        assert!(
-            format!("{error:#}").contains("sha256 mismatch"),
-            "{error:#}"
-        );
-        assert_eq!(std::fs::read(&exe).unwrap(), b"old");
-    }
-
-    #[test]
-    fn refuses_a_release_without_a_checksum() {
-        let (_dir, exe, mut io) = setup(&[(binary_name(), b"new")], None);
-        io.checksum = None;
-        let error = self_install(&release("t"), "t", &exe, &io).unwrap_err();
-        assert!(
-            format!("{error:#}").contains("publishes no checksum"),
-            "{error:#}"
-        );
-        assert_eq!(std::fs::read(&exe).unwrap(), b"old");
-    }
-
-    #[test]
-    fn refuses_an_archive_without_the_binary() {
-        let (_dir, exe, io) = setup(&[("README.md", b"hi")], None);
-        let error = self_install(&release("t"), "t", &exe, &io).unwrap_err();
-        assert!(format!("{error:#}").contains("holds no"), "{error:#}");
-        assert_eq!(std::fs::read(&exe).unwrap(), b"old");
-    }
-
-    #[test]
-    fn refuses_a_release_without_this_targets_archive() {
-        let (_dir, exe, io) = setup(&[(binary_name(), b"new")], None);
-        let error = self_install(&release("other"), "t", &exe, &io).unwrap_err();
-        assert!(
-            format!("{error:#}").contains("has no studio-worker-t.zip"),
-            "{error:#}"
-        );
+    fn keeps_the_old_binary_when_the_archive_will_not_do() {
+        let good = zip_with(binary_name(), b"new");
+        let other = zip_with(binary_name(), b"other");
+        let empty = zip_with("README.md", b"hi");
+        for (name, signed, served, why) in [
+            (ARCHIVE, &good, &other, "is not the file that was signed"),
+            (ARCHIVE, &empty, &empty, "holds no studio-worker"),
+            (
+                "studio-worker-u.zip",
+                &good,
+                &good,
+                "has no studio-worker-t.zip",
+            ),
+        ] {
+            let (ended, exe) = update(name, signed, served);
+            let error = format!("{:#}", ended.unwrap_err());
+            assert!(error.contains(why), "no {why:?} in {error}");
+            assert_eq!(exe, b"old");
+        }
     }
 
     #[test]

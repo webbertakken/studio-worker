@@ -126,6 +126,7 @@ pub mod onnx_provision;
 pub mod options;
 #[cfg(feature = "stt-stream")]
 pub mod parakeet;
+pub mod pinned;
 pub mod sa3;
 pub mod sd_provision;
 pub mod sd_server;

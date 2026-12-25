@@ -63,9 +63,28 @@ pub fn sanitise_model_dir(model_id: &str) -> String {
     out
 }
 
-/// Per-model cache directory: `<models_root>/<sanitised-model-id>/`.
+/// The folders under `models_root` that hold what the worker itself downloads and runs.
+const PROGRAM_DIRS: [&str; 8] = [
+    "bin",
+    "onnxruntime",
+    "torch",
+    "torch-hub",
+    "hf-cache",
+    "convert",
+    "wake-word",
+    "acemusic",
+];
+
+/// Per-model cache directory: `<models_root>/<sanitised-model-id>/`.  A model named after a folder
+/// of [`PROGRAM_DIRS`] gets one beside it: a model's files are data, never programs.
 pub fn model_dir(models_root: &Path, model_id: &str) -> PathBuf {
-    models_root.join(sanitise_model_dir(model_id))
+    let dir = sanitise_model_dir(model_id);
+    // Windows takes `BIN` and `bin.` for `bin`.
+    let as_opened = dir.trim_end_matches('.').to_ascii_lowercase();
+    if PROGRAM_DIRS.contains(&as_opened.as_str()) {
+        return models_root.join(format!("{as_opened}_model"));
+    }
+    models_root.join(dir)
 }
 
 /// A copy of `file` already on disk: in the engine's cache `dir`, else at
@@ -359,6 +378,14 @@ pub(crate) fn sha256_of(reader: &mut impl std::io::Read) -> std::io::Result<[u8;
     };
     std::io::copy(reader, &mut writer)?;
     Ok(writer.hasher.finalize().into())
+}
+
+/// The sha256 of the file at `path`, in lowercase hex.
+pub fn sha256_hex_of_file(path: &Path) -> Result<String> {
+    let mut file = std::fs::File::open(path)
+        .with_context(|| format!("opening {} for hashing", path.display()))?;
+    let digest = sha256_of(&mut file).with_context(|| format!("hashing {}", path.display()))?;
+    Ok(hex::encode(digest))
 }
 
 /// Sniff an image's container format from its leading magic bytes and
@@ -765,6 +792,18 @@ mod tests {
         // Unknown / too-short content yields no opinion.
         assert_eq!(sniff_image_extension(b"\x00\x01\x02"), None);
         assert_eq!(sniff_image_extension(b""), None);
+    }
+
+    #[test]
+    fn a_model_never_lands_among_the_programs() {
+        let root = Path::new("/m");
+        for id in ["bin", "BIN", "bin.", "onnxruntime", "torch", "hf-cache"] {
+            let dir = model_dir(root, id);
+            let name = dir.file_name().unwrap().to_string_lossy().into_owned();
+            assert!(name.ends_with("_model"), "{id} -> {name}");
+            assert_eq!(dir.parent(), Some(root));
+        }
+        assert_eq!(model_dir(root, "binary"), root.join("binary"));
     }
 
     #[test]

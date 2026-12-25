@@ -59,6 +59,7 @@ pub mod music;
 pub mod net;
 pub mod presence;
 pub mod process;
+pub mod release_origin;
 pub mod relocation;
 pub mod residency;
 pub mod runtime;
@@ -163,6 +164,9 @@ pub async fn run_cli(args: cli::Cli) -> anyhow::Result<()> {
         cli::Command::SetThreshold { gb } => runtime::set_threshold(args.config.as_deref(), gb),
         cli::Command::Config => runtime::show_config(args.config.as_deref()),
         cli::Command::CheckUpdate => updater::check_update(updater::RELEASE_FEED).await,
+        cli::Command::VerifyRelease { tag, folder } => {
+            release_origin::verify_release(tag, folder).await
+        }
         cli::Command::Ui => run_ui(args.config.as_deref()).await,
         // `main` serves it before any logging starts: stdout carries protocol lines only.
         cli::Command::LlamaServe => {

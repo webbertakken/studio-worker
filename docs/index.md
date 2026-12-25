@@ -24,6 +24,8 @@ top-level [`README.md`](../README.md).  For active plans, see
   thumbnails, model lifecycle, display wait.
 - [Model lifecycle](runtime/model-lifecycle.md) — loaded models, residency, admission, and warm image
   models (`keepWarmSeconds`): an `sd-server` kept between jobs, evicted for anything else.
+- [Release origin](runtime/release-origin.md) — which releases a worker installs, how a release is
+  signed, and the programs the engines pin by sha256.
 - [Machine id](runtime/machine-id.md) — the hashed OS machine identifier that lets the studio
   recognise a reinstall and keep its contribution together.
 - [Memory ceiling](runtime/memory-ceiling.md) — on Linux the worker runs in a capped systemd

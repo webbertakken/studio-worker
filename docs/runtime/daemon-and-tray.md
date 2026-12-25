@@ -180,8 +180,8 @@ Every install method ends with the tray UI running:
 - **The auto-updater on Windows installs in its own process** (`self_install.rs`), never through
   PowerShell or cmd. A managed machine's Attack Surface Reduction rules ("Use advanced protection
   against ransomware") block a script host from changing an executable, and stranded a worker on
-  the old version. It downloads the release's `studio-worker-<target>.zip` and refuses one whose
-  `.sha256` sidecar is missing or does not match. It takes `studio-worker.exe` out of the archive,
+  the old version. It downloads the release's `studio-worker-<target>.zip` and refuses one that is not
+  the [signed one](release-origin.md). It takes `studio-worker.exe` out of the archive,
   parks the running binary as `studio-worker.exe.old` (removed at the next start) and copies the new
   one into place, putting the old one back on any failure. Each step logs `op="self_install"` with
   `step` `download`, `verify`, `extract` or `swap`. A failure the operating system caused (access
@@ -202,13 +202,18 @@ next save.
   worker that waits for approval, was rejected or cannot reach the studio updates all the same.
   Pre-releases and drafts do not count. A debug build checks only when asked, so a release never
   replaces the build a developer is running.
+- **Only what proves where it was built**: this repository's release workflow, from a commit on `main`,
+  for that very version ([release origin](release-origin.md)). That is settled before any job is made to
+  wait. A release that does not prove it is left alone, and the worker goes on as it is.
 - **When asked**: the Worker page's update button. `POST /daemon/update/check` looks for a newer
   version and leaves it; `POST /daemon/update/install` looks and installs. Both answer at once with
   the status; asked while the updater is at work, they change nothing.
 - **Where it is** (`update` in the snapshot, by `phase`): `idle`, `checking`, `upToDate`,
-  `available`, `waitingForJob`, `installing`, `restarting`, `checkFailed`, `installFailed`.
+  `unproven`, `available`, `waitingForJob`, `installing`, `restarting`, `checkFailed`,
+  `installFailed`.
 - Each check logs under `auto-update`, on the Logs page and to the studio: "up to date at <v>",
-  "update available <a> -> <b>", "check failed: …", or the waiting lines below.
+  "update available <a> -> <b>", "update <a> -> <b> was not installed: <reason>", "check failed: …", or
+  the waiting lines below. The same trouble is told once, until the worker is up to date again.
 - **Jobs come first**:
   - A newer version found while a job runs waits for it ("update <a> -> <b> waits for the running
     job to end"). Meanwhile the WS session turns new offers away as `busy` ("worker is installing

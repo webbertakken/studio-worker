@@ -5,19 +5,21 @@
 //! "Install" go through the same [`Updater`], by way of its [`UpdateDesk`], so there is one install
 //! at a time and one account of how it goes.
 
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use anyhow::{anyhow, Result};
+use anyhow::Result;
 use chrono::{DateTime, Utc};
 use parking_lot::Mutex;
 use semver::Version;
 use serde::{Deserialize, Serialize};
 
 use crate::job_gate::{JobGate, JobReservation};
+use crate::release_origin::{ProvenRelease, Prover, Unproven};
 use crate::runtime::{push_log_with_observers, WorkerObservers};
-use crate::types::LogEntry;
+use crate::types::{GithubRelease, LogEntry};
 use crate::{update, AGENT_VERSION};
 
 const TRACE_TARGET: &str = "studio_worker::updater";
@@ -64,6 +66,11 @@ pub enum UpdateStatus {
         version: String,
     },
     CheckFailed {
+        reason: String,
+    },
+    /// A newer version is there, and nothing shows that this repository built it: it is left alone.
+    Unproven {
+        version: String,
         reason: String,
     },
     InstallFailed {
@@ -219,13 +226,16 @@ impl Default for UpdateSchedule {
 }
 
 /// Puts a release's binary in place of this one: [`update::apply`].
-pub type Installer = Arc<dyn Fn(&str, &Version) -> Result<()> + Send + Sync>;
+pub type Installer = Arc<dyn Fn(&ProvenRelease) -> Result<()> + Send + Sync>;
 
-/// Checks the feed, waits for the running job, installs.  Cheap to clone.
+/// Checks the feed, has the release proven, waits for the running job, installs.  Cheap to clone.
 #[derive(Clone)]
 pub struct Updater {
     pub desk: UpdateDesk,
     pub feed: String,
+    /// The version that runs.
+    pub current: Version,
+    pub prover: Prover,
     pub gate: JobGate,
     pub drain: UpdateDrain,
     /// Set when the daemon stops; ends the wait for a job.
@@ -234,6 +244,8 @@ pub struct Updater {
     pub logs: Arc<Mutex<Vec<LogEntry>>>,
     pub observers: WorkerObservers,
     pub install: Installer,
+    /// What went wrong since the worker was last up to date, so nothing is told again every half hour.
+    troubles: Arc<Mutex<HashSet<String>>>,
 }
 
 impl Updater {
@@ -248,6 +260,8 @@ impl Updater {
         Self {
             desk,
             feed: RELEASE_FEED.into(),
+            current: current_version(),
+            prover: Prover::default(),
             gate,
             drain: UpdateDrain::new(observers.update_pending.clone())
                 .with_lent_jobs(observers.lent_jobs.clone()),
@@ -255,6 +269,7 @@ impl Updater {
             logs,
             observers,
             install: Arc::new(update::apply),
+            troubles: Arc::default(),
         }
     }
 
@@ -307,35 +322,77 @@ impl Updater {
 
     fn attempt(&self, request: UpdateRequest) -> UpdateStatus {
         self.desk.set(UpdateStatus::Checking);
-        match check(&self.feed) {
-            Ok(update::CheckOutcome::UpToDate { current }) => {
-                self.log("info", &format!("up to date at {current}"));
-                UpdateStatus::UpToDate {
-                    checked_at: Utc::now(),
-                }
+        let current = &self.current;
+        let releases = match update::fetch_releases(&self.feed) {
+            Ok(releases) => releases,
+            Err(e) => {
+                // The whole chain: its first link only names the address, the last one the cause.
+                let reason = format!("{e:#}");
+                self.log_trouble("warn", &format!("check failed: {reason}"));
+                return UpdateStatus::CheckFailed { reason };
             }
-            Ok(update::CheckOutcome::NewerAvailable { current, latest }) => match request {
+        };
+        let newer = update::newer_releases(&releases, current);
+        if newer.is_empty() {
+            self.troubles.lock().clear();
+            self.log("info", &format!("up to date at {current}"));
+            return UpdateStatus::UpToDate {
+                checked_at: Utc::now(),
+            };
+        }
+        match self.newest_proven(&newer) {
+            Ok((latest, release)) => match request {
                 UpdateRequest::Check => {
                     self.log("info", &format!("update available {current} -> {latest}"));
                     UpdateStatus::Available {
                         version: latest.to_string(),
                     }
                 }
-                UpdateRequest::Install => self.install_once_free(&current, &latest),
+                UpdateRequest::Install => self.install_once_free(latest, &release),
             },
-            Err(e) => {
-                // The whole chain: its first link only names the address, the last one the cause.
-                let reason = format!("{e:#}");
-                self.log("warn", &format!("check failed: {reason}"));
-                UpdateStatus::CheckFailed { reason }
+            Err(unproven) => unproven,
+        }
+    }
+
+    /// The newest of `newer` that this repository built.  One that is not leaves the ones before it
+    /// in play, so nobody holds a worker back by publishing something else; when nobody can tell,
+    /// the next check asks again.
+    fn newest_proven<'a>(
+        &self,
+        newer: &'a [(Version, &GithubRelease)],
+    ) -> Result<(&'a Version, ProvenRelease), UpdateStatus> {
+        let mut refused = None;
+        for (version, release) in newer {
+            let reason = match self.prover.prove(release) {
+                Ok(proven) => return Ok((version, proven)),
+                Err(reason) => reason,
+            };
+            if refused.is_none() {
+                self.log_trouble(
+                    "warn",
+                    &format!(
+                        "update {} -> {version} was not installed: {reason}; this worker goes on as \
+                         it is and looks again at the next check",
+                        self.current
+                    ),
+                );
+                refused = Some(UpdateStatus::Unproven {
+                    version: version.to_string(),
+                    reason: reason.to_string(),
+                });
+            }
+            if matches!(reason, Unproven::NoAnswer(_)) {
+                break;
             }
         }
+        Err(refused.unwrap_or_default())
     }
 
     /// Install `latest` when no job runs.  The one-job slot is held during the install, so an offer
     /// arriving meanwhile is turned away and the restart never ends a job.  A running job is waited
     /// for, never skipped: a worker that is busy all day would stay on an old version.
-    fn install_once_free(&self, current: &Version, latest: &Version) -> UpdateStatus {
+    fn install_once_free(&self, latest: &Version, release: &ProvenRelease) -> UpdateStatus {
+        let current = &self.current;
         let version = latest.to_string();
         self.drain.pending.store(true, Ordering::SeqCst);
         let slot = self.drain.free_slot(&self.gate).or_else(|| {
@@ -369,7 +426,7 @@ impl Updater {
             "info",
             &format!("update available {current} -> {latest}; applying"),
         );
-        match (self.install)(&self.feed, latest) {
+        match (self.install)(release) {
             Ok(()) => {
                 self.log("info", "binary replaced; restart pending");
                 UpdateStatus::Restarting { version }
@@ -377,7 +434,7 @@ impl Updater {
             Err(e) => {
                 // "update blocked by the OS: …" when the OS refused the swap.
                 let reason = crate::self_install::describe_failure(&e);
-                self.log("error", &reason);
+                self.log_trouble("error", &reason);
                 UpdateStatus::InstallFailed { version, reason }
             }
         }
@@ -393,19 +450,26 @@ impl Updater {
             None,
         );
     }
+
+    /// Say `message` unless it was told since the worker was last up to date.
+    fn log_trouble(&self, level: &str, message: &str) {
+        if self.troubles.lock().insert(message.into()) {
+            self.log(level, message);
+        } else {
+            tracing::debug!(target: TRACE_TARGET, op = "trouble", message, "still the same");
+        }
+    }
 }
 
-/// Compare this binary's version with `feed`.
-fn check(feed: &str) -> Result<update::CheckOutcome> {
-    let current = Version::parse(AGENT_VERSION)
-        .map_err(|e| anyhow!("invalid AGENT_VERSION {AGENT_VERSION}: {e}"))?;
-    update::check(feed, &current)
+fn current_version() -> Version {
+    Version::parse(AGENT_VERSION).expect("Cargo takes no other version")
 }
 
 /// `studio-worker check-update`: check `feed` once and print the outcome.
 pub async fn check_update(feed: &str) -> Result<()> {
     let feed = feed.to_string();
-    let outcome = tokio::task::spawn_blocking(move || check(&feed)).await??;
+    let outcome =
+        tokio::task::spawn_blocking(move || update::check(&feed, &current_version())).await??;
     println!("{}", format_check_outcome(&outcome));
     Ok(())
 }

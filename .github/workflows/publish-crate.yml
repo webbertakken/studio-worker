@@ -1,25 +1,32 @@
 name: Publish to crates.io
 
-# Publishes the crate to crates.io whenever a release tag is pushed, so
-# `cargo install studio-worker` always tracks the latest release.  Runs
-# alongside cargo-dist's `release.yml` (which builds the GitHub release
-# binaries from the same tag).  Idempotent: skips a version already on
-# crates.io, so re-runs and out-of-band manual publishes never fail it.
+# Publishes the crate once its new version is on `main`, so `cargo install studio-worker` tracks the
+# releases.  It runs from `main` and from nowhere else.  A version crates.io has already is skipped,
+# so a run too many never fails.  Docs: docs/operations/release.md#keys
 
 on:
   push:
-    tags:
-      - "**[0-9]+.[0-9]+.[0-9]+*"
+    branches: [main]
+    # Only a merged release PR changes it.
+    paths: [.release-please-manifest.json]
 
 permissions:
   contents: read
+
+concurrency:
+  group: publish-crate
+  cancel-in-progress: false
 
 jobs:
   publish:
     name: cargo publish
     runs-on: ubuntu-latest
+    # Holds CARGO_REGISTRY_TOKEN, and takes `main` alone.
+    environment: production
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
 
@@ -45,5 +52,5 @@ jobs:
             exit 0
           fi
           # --no-verify: the build is already validated by checks.yml +
-          # release.yml on this same tag, and avoids needing cmake here.
+          # build.yml on this change, and avoids needing cmake here.
           cargo publish --no-verify
