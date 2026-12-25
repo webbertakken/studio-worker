@@ -38,7 +38,7 @@ use super::{
     prefs::{self, UiPrefs},
     pulse::{Pulse, PulseInputs},
     theme::{self, Palette, ThemeChoice},
-    tray::{self, TrayVariant},
+    tray::{TrayFace, TrayVariant},
 };
 
 /// Tracing target for App-level lifecycle + tray events.  Stable so
@@ -54,7 +54,7 @@ pub const READING_WIDTH: f32 = 1080.0;
 
 /// Emit a structured breadcrumb when the tray health indicator flips
 /// between idle / busy / disconnected.  Pulled out of
-/// [`App::refresh_tray_variant`] so it is unit-testable without
+/// [`App::refresh_tray`] so it is unit-testable without
 /// constructing a (non-`Send`) `App` + a real OS tray.
 fn log_tray_variant_change(from: TrayVariant, to: TrayVariant) {
     tracing::info!(
@@ -66,9 +66,9 @@ fn log_tray_variant_change(from: TrayVariant, to: TrayVariant) {
     );
 }
 
-/// The tray colour: what the header's pulse says ([`tray::variant_of`]).
-pub fn tray_variant_for(link: &LinkState, replica: &Replica) -> TrayVariant {
-    tray::variant_of(&pulse_of(link, replica, chrono::Utc::now()))
+/// The tray's colour and words: what the header's pulse says ([`TrayFace::of`]).
+pub fn tray_face_for(link: &LinkState, replica: &Replica) -> TrayFace {
+    TrayFace::of(&pulse_of(link, replica, chrono::Utc::now()))
 }
 
 /// The pulse the header shows, from the replica.
@@ -138,7 +138,7 @@ pub struct App {
     prefs_path: PathBuf,
     /// The theme last handed to egui; `None` until the first frame.
     applied_theme: Option<ThemeChoice>,
-    tray_variant: TrayVariant,
+    tray_face: TrayFace,
     quit_requested: Arc<std::sync::atomic::AtomicBool>,
     /// Quit is under way: the daemon was told to stop, the window closes.
     quitting: bool,
@@ -176,7 +176,7 @@ impl App {
             prefs,
             prefs_path,
             applied_theme: None,
-            tray_variant: TrayVariant::Disconnected,
+            tray_face: TrayFace::START,
             quit_requested: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             quitting: false,
             tray: None,
@@ -211,7 +211,7 @@ impl App {
     }
 
     pub fn tray_variant(&self) -> TrayVariant {
-        self.tray_variant
+        self.tray_face.variant
     }
 
     /// Exposed for `ui::run` which builds a notifier before App::new.
@@ -252,19 +252,21 @@ impl App {
         }
     }
 
-    /// Recompute the tray variant from live state.  Pushes the new
-    /// icon + tooltip to the OS tray when the variant changes.
-    pub fn refresh_tray_variant(&mut self) -> TrayVariant {
+    /// Recompute the tray's face from live state.  Pushes the new icon,
+    /// tooltip and code to the OS tray when any of them changes.
+    pub fn refresh_tray(&mut self) -> TrayVariant {
         let link = self.deps.replica.link.lock().clone();
-        let v = tray_variant_for(&link, &self.deps.replica);
-        if v != self.tray_variant {
-            log_tray_variant_change(self.tray_variant, v);
-            if let Some(tray) = self.tray.as_mut() {
-                tray.set_variant(v);
-            }
+        let face = tray_face_for(&link, &self.deps.replica);
+        if face.variant != self.tray_face.variant {
+            log_tray_variant_change(self.tray_face.variant, face.variant);
         }
-        self.tray_variant = v;
-        v
+        if face != self.tray_face {
+            if let Some(tray) = self.tray.as_mut() {
+                tray.set_face(face.clone());
+            }
+            self.tray_face = face;
+        }
+        self.tray_face.variant
     }
 
     /// Hand the theme to egui when it changed.
@@ -387,7 +389,7 @@ impl App {
         }
 
         self.drain_notifications();
-        self.refresh_tray_variant();
+        self.refresh_tray();
         self.take_save_result();
 
         // Hide-to-tray: intercept the OS close request and hide the window.
@@ -762,14 +764,14 @@ mod tests {
         let replica = Replica::default();
         replica.busy.store(true, Ordering::SeqCst);
         assert_eq!(
-            tray_variant_for(&LinkState::Connecting, &replica),
+            tray_face_for(&LinkState::Connecting, &replica).variant,
             TrayVariant::Disconnected
         );
         let link = LinkState::Connected {
             url: "u".into(),
             version: "v".into(),
         };
-        assert_eq!(tray_variant_for(&link, &replica), TrayVariant::Busy);
+        assert_eq!(tray_face_for(&link, &replica).variant, TrayVariant::Busy);
     }
 
     #[test]
@@ -791,7 +793,7 @@ mod tests {
             url: "u".into(),
             version: "v".into(),
         };
-        assert_eq!(tray_variant_for(&link, &replica), TrayVariant::Busy);
+        assert_eq!(tray_face_for(&link, &replica).variant, TrayVariant::Busy);
     }
 
     #[test]

@@ -63,8 +63,10 @@ pub fn setup_summary(
         "\nstudio-worker is installed and its tray UI is starting: look for its icon in the \
          system tray.\n{login}\n\n\
          Next step: approve this worker in the studio\n\
-         \u{2022} open {base}/workers and find this machine under Pending Workers\n\
+         \u{2022} open {base}/machines and find this machine under Asking to join\n\
          \u{2022} it appears as: {machine_name}\n\
+         \u{2022} let it join only if the code there is the one this worker shows: in its window, \
+         its tray menu and `studio-worker status`\n\
          \u{2022} once an admin approves it, the worker starts claiming jobs automatically\n\n\
          Local image API (no studio needed):\n\
          \u{2022} URL + bearer token are written to: {discovery_path}\n\
@@ -394,12 +396,13 @@ mod tests {
     fn setup_summary_names_machine_studio_and_discovery() {
         let s = setup_summary(
             "alices-rig",
-            "https://studio.minis.gg/",
+            "https://studio.takken.io/",
             "/home/alice/.config/minis-studio-worker/local-api.json",
             true,
         );
         assert!(s.contains("alices-rig"), "must name the machine: {s}");
-        assert!(s.contains("https://studio.minis.gg/workers"), "got: {s}");
+        assert!(s.contains("https://studio.takken.io/machines"), "got: {s}");
+        assert!(s.contains("studio-worker status"), "where its code is: {s}");
         assert!(
             !s.contains(".gg//workers"),
             "trailing slash not trimmed: {s}"
@@ -411,7 +414,7 @@ mod tests {
         assert!(s.contains("tray UI is starting"), "got: {s}");
         assert!(s.contains("download on demand"), "got: {s}");
         assert!(s.contains("every login"), "got: {s}");
-        let off = setup_summary("alices-rig", "https://studio.minis.gg/", "x", false);
+        let off = setup_summary("alices-rig", "https://studio.takken.io/", "x", false);
         assert!(off.contains("does not start at login"), "got: {off}");
     }
 

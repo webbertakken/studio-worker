@@ -233,7 +233,7 @@ next save.
    console, stdin closed, stdout discarded, stderr appended to `<config dir>/ui.log` (the UI writes
    its log there itself, see [log files](#log-files)). When a tray UI already runs
    for this config, the new one hands over and the running window comes forward;
-3. prints what to do next (the machine name the studio admin approves, the studio URL, where
+3. prints what to do next (the machine name the studio admin approves, where its code is, the studio URL, where
    the local API's URL and token are written) and logs `op="setup"`.
 
 `setup` returns once the UI is started; it never waits for it. In a build without the tray UI it
@@ -509,8 +509,8 @@ pointer and to the keyboard (`Tab`, `Enter`), and keeps its place whatever it sh
 The worker's identity and health on one page (formerly Status and About):
 
 - a hero card with the state (`Idle`, `Running`, `Paused`) and **Pause / Resume**;
-- registration: `Initialising`, `Waiting for approval` (with the request id and a copy
-  button), `Registration rejected` (with the reason and **Reset registration**), or
+- registration: `Initialising`, `Waiting for approval` (with the
+  [code to compare](../architecture/overview.md#the-code-to-compare) and a copy button), `Registration rejected` (with the reason and **Reset registration**), or
   registered (the worker id, copyable);
 - Studio: connection, last heartbeat, API base URL;
 - Hardware: GPU runtime, VRAM total, VRAM threshold per claim, memory held by loaded models;
@@ -560,7 +560,8 @@ selects a job once it shows up, for screenshots and headless inspection.
     for.
 - The Studio card's last heartbeat is the last one the studio acked, or the last send that
   failed (`record_heartbeat`).
-- Menu: Open window, Pause/Resume (sent to the daemon), Quit.
+- Menu: Open window, Pause/Resume (sent to the daemon), Quit. While the worker waits to join, the
+  first line and the tooltip say its code.
 - Quit leaves the quit marker ([exit and relaunch](#exit-and-relaunch)), stops the daemon
   (`POST /daemon/shutdown`) and closes the UI. Closing the window only hides it, shown or
   hidden, minimised or not.

@@ -22,6 +22,7 @@ use std::sync::Arc;
 use parking_lot::Mutex;
 use studio_worker::auto_register::{self, RegistrationState};
 use studio_worker::config::Config;
+use studio_worker::join_code::join_code;
 use studio_worker::test_support::capture;
 use tempfile::tempdir;
 use wiremock::matchers::{method, path};
@@ -185,4 +186,57 @@ async fn approved_save_failure_breadcrumb_carries_op_and_error() {
         !logs.contains("tok-secret"),
         "auth_token must never leak into logs: {logs}"
     );
+}
+
+#[tokio::test]
+async fn a_new_request_logs_the_code_to_compare() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/graphics/api/workers/register-request"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "requestId": "rr-new",
+            "status": "pending",
+        })))
+        .mount(&server)
+        .await;
+    let dir = tempdir().unwrap();
+
+    let (logs, _) = capture_tick(pristine_cfg(&server.uri()), dir.path().join("config.toml"));
+
+    let code = format!("code={}", join_code("rr-new"));
+    assert!(
+        logs.contains(&code),
+        "a headless worker has only its log: {logs}"
+    );
+}
+
+#[tokio::test]
+async fn a_request_that_still_waits_logs_its_code_once_after_a_start() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/graphics/api/workers/register-requests/rr-waits"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "status": "pending",
+        })))
+        .mount(&server)
+        .await;
+    let dir = tempdir().unwrap();
+    let shared = Arc::new(Mutex::new(cfg_with_pending_request(
+        &server.uri(),
+        "rr-waits",
+    )));
+    let config_path = dir.path().join("config.toml");
+    let observers = auto_register::shared_initial();
+
+    let logs = capture(move || {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        for _ in 0..3 {
+            rt.block_on(auto_register::tick(&shared, &config_path, &observers));
+        }
+    });
+
+    assert_eq!(logs.matches(&join_code("rr-waits")).count(), 1, "{logs}");
 }

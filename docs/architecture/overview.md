@@ -339,8 +339,21 @@ Each `register-request` carries a full
 - `taskInputs` (the optional inputs this worker reads, per kind: `{ "sound": ["initAudioUrl"] }`); absent
   when it names none
 
-The operator sees all of this in the dashboard's Pending Workers row
-before deciding.
+The studio's owner reads these beside the request before deciding.  Every one of them is this
+computer's own word, so none of them says which computer asks: the code does.
+
+### The code to compare
+
+- While it waits, the worker shows a code and the studio's Machines page shows the same one beside the
+  request; the owner lets it in only when the two are the same.
+- Both ends read it from the request's id, so it needs no field on the wire: each of the first eight bytes
+  of the id's SHA-256, modulo 20, picks a letter of `BCDFGHJKLMNPQRSTVWXZ`, shown as `XXXX-XXXX`
+  (`rr-00000000-0000-4000-8000-000000000001` reads `STXS-XWJG`).  Changing the rule breaks the comparison
+  with every studio, so [`join_code.rs`](../../src/join_code.rs) and the studio test that example.
+- It stands in every face the worker has: the window (Home, Worker, the header's hover text), the tray's
+  tooltip and the first line of its menu, `studio-worker status`, and the log, once per start and request
+  (`op="waiting"`), for a headless worker.
+- A new worker asks `studio.takken.io` directly, so the studio can also say where the request came from.
 
 ### Operator override
 
@@ -622,7 +635,7 @@ never reads them in-process.
 
 | Field | Default | Purpose |
 |---|---|---|
-| `api_base_url` | `https://studio.minis.gg/` | Studio API root |
+| `api_base_url` | `https://studio.takken.io/` | Studio API root |
 | `vram_threshold_gb` | `12.0` | Max VRAM per claim |
 | `memory_max_gb` | `32` | Linux: memory ceiling of the worker and its jobs ([memory ceiling](../runtime/memory-ceiling.md)) |
 | `auto_start` | `true` | Tray UI starts at login (Start with my machine) |
@@ -702,7 +715,7 @@ on Jobs.
 |---|---|
 | **Jobs** | A running slot that is always reserved (one glowing card per running job, or an empty card), then every finished job (studio and local) grouped by day with All / Studio / Local filters.  Cards have a fixed height: a thumbnail or kind glyph, the prompt, kind and model, source, time and duration, an outcome pill.  The detail pane shows the selected job: image (click for a larger view), facts, whole prompt, failure reason, and its log (monospace, levels coloured, wrapping, selectable, Copy log).  `↑` / `↓` move the selection. |
 | **Models** | GPU memory held (one bar segment per loaded model), then models kept in memory (in-process loader) and models loaded per job, in catalogue order: state, name and id, kind, engine, estimate, resident pin, exclusive group, since, error; one action (Load / Unload / Retry). |
-| **Worker** | State with **Pause / Resume**; registration (worker id, or Initialising / Pending with request id + copy / Rejected with reason + **Reset registration**); studio connection, last heartbeat, API URL; GPU runtime, VRAM total / threshold, memory held; local API URL; tray UI and daemon versions, Sentry release, config path, **Check for updates** / **Install <version>**. |
+| **Worker** | State with **Pause / Resume**; registration (worker id, or Initialising / Pending with the code to compare + copy / Rejected with reason + **Reset registration**); studio connection, last heartbeat, API URL; GPU runtime, VRAM total / threshold, memory held; local API URL; tray UI and daemon versions, Sentry release, config path, **Check for updates** / **Install <version>**. |
 | **Logs** | Everything the daemon logs at info and up (level filter, search, follow, copy), from the daemon's worker log ring. |
 | **Config** | The operator-editable subset of `Config` in cards (Connection / Worker / Models / Start-up: Start with my machine, Start the window minimised, Only utilise when I'm not using this computer); Save sends it to the daemon (`PUT /daemon/config`), which validates, saves and applies it.  This window: theme (dark by default, light, follow system), reduce motion, notifications, stored at once in `<config dir>/ui.toml`. |
 

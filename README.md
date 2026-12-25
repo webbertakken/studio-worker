@@ -102,7 +102,7 @@ and a status bar with the result of your last action.  It opens on Home.
 | Home    | What this machine gives the studio: the jobs it has done and the next round number, the running job with its picture, the last 10 jobs (point at one to see it, click it to open it on Jobs), and a year of days that lights up by job kind, time worked, best day or days in a row. |
 | Jobs    | What runs now (studio offers, local API jobs, chats on a loaded model, streaming speech sessions) and every finished job, grouped by day and filterable by studio / local.  Selecting a job shows its image (click it to view larger), its facts, its failure reason and its log (coloured, wrapping, copyable). |
 | Models  | GPU memory held by loaded models, then each catalogue model's state, residency and memory estimate, with Load / Unload / Retry. |
-| Worker  | State and Pause / Resume, registration (request id while waiting for approval; Reset after a rejection), studio connection and heartbeat, GPU runtime and VRAM, local API URL, versions, config path, "Check for updates". |
+| Worker  | State and Pause / Resume, registration (the code to compare while waiting for approval; Reset after a rejection), studio connection and heartbeat, GPU runtime and VRAM, local API URL, versions, config path, "Check for updates". |
 | Logs    | Everything the daemon logs: level filter, search, follow, copy. |
 | Config  | The operator-editable settings (Save sends them to the daemon, which validates, saves and applies them), and this window's theme (dark, light or follow system), reduce motion and notifications.  On Windows also [Lend to Spinner](docs/runtime/lend-to-spinner.md). |
 
@@ -156,7 +156,7 @@ irm https://github.com/webbertakken/studio-worker/releases/latest/download/studi
 The installer finishes by running `studio-worker setup`: it starts the
 tray UI (look for its icon) and installs its login entry, so the worker
 runs now and at every login (turn that off with **Start with my machine**), then prints the machine name the studio
-admin approves, the studio URL, and where the local API's URL + token
+admin approves, where to find its code, the studio URL, and where the local API's URL + token
 are written.  `setup` is idempotent; run it yourself after a
 `cargo install`.  A headless service from an older version is removed
 when the tray UI starts. After an admin approves the worker it
@@ -211,16 +211,21 @@ Windows and macOS have no CUDA build.  Details:
 ## First run
 
 No shared secret to copy around.  The worker auto-registers against
-`https://studio.minis.gg` on first launch; the studio operator sees a
-row in the dashboard's Pending Workers panel and clicks Approve, and
-the worker's next 30s poll picks up its `worker_id` + `auth_token`
-and starts heartbeating.  The tray UI's Worker page shows `Waiting for
-approval` until then.  To open it by hand: `studio-worker ui`.
+`https://studio.takken.io` on first launch and shows a code while it
+waits.  The studio's owner sees this computer on the Machines page,
+under Asking to join, with a code beside it, and lets it join when the
+two codes are the same.  The worker's next 30s poll then picks up its
+`worker_id` + `auth_token` and starts heartbeating.
+
+The code stands on the tray UI's Home and Worker pages, in the tray's
+tooltip and menu, in `studio-worker status` and in the log
+(`op="waiting"`), which is where a headless worker shows it.  To open
+the window by hand: `studio-worker ui`.
 
 Optional pre-launch tweaks (none of these talk to the network):
 
 ```bash
-# Point at a self-hosted studio instead of studio.minis.gg.
+# Point at a self-hosted studio instead of studio.takken.io.
 studio-worker register --api-base-url https://my-studio.example.com
 ```
 
@@ -252,7 +257,7 @@ Config lives at:
 - Windows — `%APPDATA%\minis\minis-studio-worker\config\config.toml`
 
 ```toml
-api_base_url        = "https://studio.minis.gg"
+api_base_url        = "https://studio.takken.io"
 worker_id           = "<filled on operator approval>"
 auth_token          = "<filled on operator approval>"
 vram_threshold_gb   = 12.0                       # max GB per claim
@@ -283,9 +288,10 @@ The worker doesn't ship a shared secret.  On first launch:
    leaves the box.
 2. POSTs `/workers/register-request` to `api_base_url` with hostname,
    username, VRAM, supported models, optional label.
-3. The studio creates a Pending Workers row.  The operator sees it in
-   the studio dashboard, clicks Approve (or Reject), and the worker's
-   next 30s poll picks up the decision.
+3. The studio lists it on Machines, under Asking to join.  The owner
+   compares the code there with the one this worker shows, lets it join
+   (or turns it away), and the worker's next 30s poll picks up the
+   decision.
 4. On Approve: `worker_id` + `auth_token` written to `config.toml`,
    normal heartbeat / claim loops take over.
 5. On Reject: worker stops trying.  `studio-worker register --reset`

@@ -388,8 +388,8 @@ fn note(i: &HomeInputs<'_>, history: &History, total: u64, today: u64) -> String
             return "It is asking the studio for a place. Until then it only does local work."
                 .into()
         }
-        RegistrationView::Pending { .. } => {
-            return "The studio still has to approve it. Until then it only does local work.".into()
+        RegistrationView::Pending { code, .. } => {
+            return format!("Its code is {code}. The studio's owner compares it and lets it in.")
         }
         RegistrationView::Rejected { .. } => {
             return "The studio turned it down. The Worker page says why, and can ask again.".into()
@@ -679,10 +679,10 @@ pub mod tests {
             (view.registered, view.note)
         };
         let pending = RegistrationView::Pending {
-            request_id: "r".into(),
+            code: "BCDF-GHJK".into(),
             since: chrono::Utc::now(),
         };
-        assert!(note(pending, false).1.contains("approve"));
+        assert!(note(pending, false).1.contains("BCDF-GHJK"));
         assert!(note(RegistrationView::Initialising, false)
             .1
             .contains("asking"));
