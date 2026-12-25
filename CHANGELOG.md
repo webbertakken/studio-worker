@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.57](https://github.com/webbertakken/studio-worker/compare/studio-worker-v0.4.56...studio-worker-v0.4.57) (2026-12-25)
+
+
+### Features
+
+* a home page for what a machine gives ([#356](https://github.com/webbertakken/studio-worker/issues/356)) ([0dfc15e](https://github.com/webbertakken/studio-worker/commit/0dfc15ea248bd4faba655103289f4bdc6d44384e))
+
 ## [0.4.56](https://github.com/webbertakken/studio-worker/compare/studio-worker-v0.4.55...studio-worker-v0.4.56) (2026-12-24)
 
 
