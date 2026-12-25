@@ -6,6 +6,7 @@
 //!
 //! Spec: docs/runtime/lend-to-spinner.md.
 
+pub mod awake;
 pub mod keeper;
 pub mod lender_code;
 pub mod main_link;

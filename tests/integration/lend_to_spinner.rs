@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::json;
 use studio_worker::config::{peek, shared, Config};
+use studio_worker::lending::awake::Awake;
 use studio_worker::lending::keeper::{Keeper, Running, Timing};
 use studio_worker::lending::main_link::Computer;
 use studio_worker::lending::wire::{LendingChange, LendingPhase, LendingStatus};
@@ -22,6 +23,7 @@ const TIMING: Timing = Timing {
     longest_wait: Duration::from_millis(40),
     settled: Duration::from_secs(60),
     stop_grace: Duration::from_secs(20),
+    awake_without_main: Duration::from_millis(150),
 };
 
 /// A computer with a worker on it, and a main to lend to.
@@ -39,6 +41,8 @@ struct Daemon {
     update_pending: Arc<AtomicBool>,
     lent_jobs: Arc<AtomicBool>,
     presence: PresenceSlot,
+    /// Whether Windows was asked to stay awake last.
+    awake: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
     running: Option<Running>,
 }
@@ -51,6 +55,8 @@ impl Daemon {
             windows.wsl(),
         );
         let (paused, update_pending, lent_jobs, presence, stop) = Default::default();
+        let awake = Arc::new(AtomicBool::default());
+        let asked = Arc::clone(&awake);
         let keeper = Keeper {
             lending: lending.clone(),
             computer: Computer {
@@ -62,6 +68,10 @@ impl Daemon {
             update_pending: Arc::clone(&update_pending),
             lent_jobs: Arc::clone(&lent_jobs),
             presence: PresenceSlot::clone(&presence),
+            awake: parking_lot::Mutex::new(Awake::asking(move |stay| {
+                asked.store(stay, Ordering::SeqCst);
+                Ok(())
+            })),
             stop: Arc::clone(&stop),
             log: config_path.with_file_name("lender.log"),
             timing: TIMING,
@@ -72,6 +82,7 @@ impl Daemon {
             update_pending,
             lent_jobs,
             presence,
+            awake,
             stop,
             running: Some(keeper.spawn().unwrap()),
         }
@@ -303,6 +314,50 @@ fn it_takes_no_jobs_while_paused_or_while_somebody_is_there() {
         .filter_map(|line| line["take"].as_bool())
         .collect();
     assert_eq!(takes, [true, false, true, false]);
+}
+
+#[test]
+fn it_stays_awake_while_it_lends_and_not_while_paused_or_off() {
+    let scene = Scene::on(FakeWsl::ready());
+    let awake = || scene.daemon.awake.load(Ordering::SeqCst);
+    scene.turn(true);
+    scene.until_phase(LendingPhase::NeedsCode);
+    assert!(!awake(), "it waits for somebody");
+    scene.join();
+    scene.until_phase(LendingPhase::Ready);
+    scene.until("awake", |_| awake());
+
+    scene.daemon.paused.store(true, Ordering::SeqCst);
+    scene.until("free to sleep", |_| !awake());
+    scene.daemon.paused.store(false, Ordering::SeqCst);
+    scene.until("awake again", |_| awake());
+
+    scene.turn(false);
+    scene.until_phase(LendingPhase::Off);
+    scene.until("free to sleep", |_| !awake());
+}
+
+#[test]
+fn it_may_sleep_once_the_main_has_been_away_for_long() {
+    let scene = Scene::on(FakeWsl::ready());
+    let awake = || scene.daemon.awake.load(Ordering::SeqCst);
+    scene.windows.lender_program(
+        r#"#!/bin/sh
+echo '{"state":"connecting","jobs":0}'
+while read -r line; do
+  case "$line" in *'"stop"'*) exit 0 ;; esac
+done
+"#,
+    );
+    let began = Instant::now();
+    scene.join();
+    scene.until("awake", |_| awake());
+    scene.until("free to sleep", |_| !awake());
+    assert!(began.elapsed() >= TIMING.awake_without_main);
+    assert_eq!(
+        scene.daemon.lending.status().phase,
+        LendingPhase::Connecting
+    );
 }
 
 /// An update ends the daemon and the program with it, so it waits until nothing is lost by that.

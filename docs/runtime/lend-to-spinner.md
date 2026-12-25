@@ -1,7 +1,7 @@
 # Lend to Spinner
 
-A computer can lend its processor to a Spinner on the same network, so a test run that waits in line
-there runs here instead.
+A computer can lend its processor to a Spinner on the same network, so that its long test runs run
+here instead.
 studio-worker is what starts and stops that on Windows: one switch, one code to paste, and it keeps
 itself up to date afterwards.
 
@@ -122,6 +122,23 @@ How it ends says what comes next:
 - An update waits for the jobs that run, as it does for the worker's own, and none is taken meanwhile
   ([when the auto-updater checks](daemon-and-tray.md)).
 
+## Awake
+
+A computer that is asleep lends nothing, and the main does not wake it.
+So Windows does not put this computer to sleep by itself for as long as it lends, and the card says so.
+Its screen may go off, and whoever puts it to sleep or shuts it down does so as ever.
+
+It may sleep again:
+
+- once the worker is paused and no lent job runs;
+- once lending is off, or waits for somebody to do something;
+- once the main has been out of reach for 30 minutes. A main that restarts, a new Linux environment and an update of the
+  worker all take less.
+
+The keeper asks this of Windows with `SetThreadExecutionState` ([`src/lending/awake.rs`](../../src/lending/awake.rs)).
+That holds for the thread that asked and ends with it, so a daemon that breaks keeps nothing awake.
+`powercfg /requests` lists it.
+
 ## Turning it off
 
 The program is told to stop and has 10 seconds for it.
@@ -138,6 +155,7 @@ Everything logs `op="lending"` on `studio_worker::lending` with a `step`:
 - `phase`: another phase, with its `detail`;
 - `wish`: the person changed something;
 - `joined`, `fetched`, `started`, `take`, `ended`, `left`, `removed`: a step went as it should;
+- `awake`: Windows was asked to stay awake, or no longer;
 - `failed`: a step did not, with the wait before the next try; `refused`: lending turned itself off.
 
 A line names the main and never a token, a code or a certificate.
@@ -150,6 +168,7 @@ A line names the main and never a token, a code or a certificate.
 | first and longest wait after a failure | 1 s, 5 min | 0.5 - 10 s, 1 - 30 min |
 | settled | 60 s | 10 s - 5 min |
 | stop grace | 10 s | 5 - 60 s |
+| awake without the main | 30 min | 10 min - 2 h |
 | `CALL_TIMEOUT` | 10 s | 5 - 60 s |
 | `IMAGE_TIMEOUT` | 10 min | 5 - 30 min |
 
@@ -163,4 +182,5 @@ A line names the main and never a token, a code or a certificate.
 | the secret goes to the named certificate alone; the answers of a main | `src/lending/main_link.rs` |
 | what WSL says, in UTF-8 and UTF-16 | `src/lending/wsl.rs` |
 | the whole way, with a main and stand-ins for Windows' programs | `tests/integration/lend_to_spinner.rs` |
+| when the computer is kept awake, and that Windows is asked | `src/lending/awake.rs` |
 | the state line and the card | `src/ui/pages/lending.rs` |
