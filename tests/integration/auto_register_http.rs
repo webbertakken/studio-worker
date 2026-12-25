@@ -32,6 +32,7 @@ fn caps() -> WorkerCapabilities {
         supported_models_per_kind: models_per_kind,
         model_engines: vec![],
         machine_id: None,
+        task_inputs: Default::default(),
     }
 }
 

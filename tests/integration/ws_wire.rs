@@ -3,7 +3,7 @@
 //! Each variant is asserted against a literal JSON fixture so that the
 //! Rust side never silently drifts from the TS `workerWs.ts` contract.
 use serde_json::json;
-use studio_worker::types::{JobClaim, LogEntry, Task, WorkerCapabilities};
+use studio_worker::types::{JobClaim, LogEntry, Task, TaskKind, WorkerCapabilities};
 use studio_worker::ws::types::{
     HelloFrame, JobOfferClaim, WorkerErrorCode, WorkerInbound, WorkerOutbound, WsCloseCode,
 };
@@ -27,6 +27,7 @@ fn capabilities() -> WorkerCapabilities {
         supported_models_per_kind: Default::default(),
         model_engines: vec![],
         machine_id: None,
+        task_inputs: Default::default(),
     }
 }
 
@@ -815,6 +816,21 @@ fn outbound_welcome_carries_the_studio_contribution() {
         chrono::NaiveDate::from_ymd_opt(2026, 5, 12)
     );
     assert_eq!(serde_json::to_value(&parsed).unwrap(), json);
+}
+
+#[test]
+fn capabilities_name_the_optional_inputs_of_the_kinds_that_have_one() {
+    let mut caps = capabilities();
+    assert!(serde_json::to_value(&caps)
+        .unwrap()
+        .get("taskInputs")
+        .is_none());
+    caps.task_inputs = studio_worker::types::task_inputs(&[TaskKind::Image, TaskKind::Sound]);
+    let wire = serde_json::to_value(&caps).unwrap();
+    assert_eq!(
+        wire["taskInputs"],
+        serde_json::json!({ "sound": ["initAudioUrl"] })
+    );
 }
 
 #[test]

@@ -335,6 +335,8 @@ Each `register-request` carries a full
   `sd-cpp`, `llama-cpp`, ...; `ModelEngine::backend` names the compiled-in backend each one needs);
   an engine that serves no announced kind (`sa3-cpp` while no sound model is switched on, `ace-music`
   while no music model is) is left out
+- `taskInputs` (the optional inputs this worker reads, per kind: `{ "sound": ["initAudioUrl"] }`); absent
+  when it names none
 
 The operator sees all of this in the dashboard's Pending Workers row
 before deciding.

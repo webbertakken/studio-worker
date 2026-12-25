@@ -1673,6 +1673,7 @@ pub fn build_capabilities_announcing(
         only_when_idle: cfg.only_when_idle,
         user_presence: presence,
         supported_models,
+        task_inputs: crate::types::task_inputs(&task_kinds),
         task_kinds,
         supported_models_per_kind,
         model_engines: engine.model_engines_serving(kinds),
@@ -2238,6 +2239,9 @@ mod tests {
         );
         assert!(none.task_kinds.is_empty());
         assert!(none.model_engines.is_empty());
+        // A kind that is not announced has no inputs to name either.
+        assert!(none.task_inputs.is_empty());
+        assert_eq!(cap.task_inputs[&TaskKind::Sound], ["initAudioUrl"]);
 
         // Music likewise: the seed's switch announces it, its switch-off withdraws it.
         catalog
@@ -2405,6 +2409,8 @@ mod tests {
             seed: None,
             looped: false,
             ext: "wav".into(),
+            init_audio_url: None,
+            denoise: None,
         });
         assert_eq!(prompt_for(&sound), "a diesel truck idling");
 

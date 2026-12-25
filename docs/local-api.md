@@ -37,7 +37,7 @@ itself a client of this API (see [daemon control](#daemon-control)).
 | POST   | `/video`        | yes  | `{prompt, model?, negativePrompt?, seconds?, width?, height?, ext?}` | video bytes (`video/mp4` etc.) |
 | POST   | `/tokenize`     | yes  | `{content, model?, add_special?}` (llama-server shape) | `{tokens: [...]}` from a loaded chat model |
 | POST   | `/mesh`         | yes  | a picture (raw, multipart or JSON) + `model?`, `seed?` | a 3D model, `model/gltf-binary` ([mesh](#mesh)) |
-| POST   | `/sound`        | yes  | `{prompt, seconds?, seed?, loop?, model?, format?}` | a sound, `audio/wav` ([sound](#sound)) |
+| POST   | `/sound`        | yes  | `{prompt, seconds?, seed?, loop?, initAudioUrl?, denoise?, model?, format?}` | a sound, `audio/wav` ([sound](#sound)) |
 | POST   | `/music`        | yes  | `{caption, lyrics?, duration?, seed?, abc?, score?, bpm?, keyscale?, timesignature?, sampling?, sampler?, steps?, cfgScale?, loop?, model?, format?}` | a song, `audio/mpeg` etc., its plan in `X-Song-Meta` ([music](#music)) |
 | POST   | `/vision/detect` | yes | a picture (raw, multipart or JSON) + `model?`, `minConfidence?`, `iou?` | animals, people, vehicles: boxes and `animalPresent` ([vision](#vision)) |
 | POST   | `/vision/classify` | yes | a picture + `model?`, `minConfidence?`, `topK?` | ranked classes with confidence and taxonomy |
@@ -607,6 +607,8 @@ Small SFX) or, for `synthetic-sound`, a tone keyed by the words. A JSON body:
 | `seconds` | the length, above 0 and within the model's `maxSeconds`; 5 when absent |
 | `seed` | a whole number that makes the sound repeatable; picked (and logged) when absent |
 | `loop` | `true` for a sound whose end runs into its start ([loop](engines/sa3.md#loop)); `false` when absent |
+| `initAudioUrl` | a sound to vary, inline: `data:audio/wav;base64,` ([a varied sound](engines/sa3.md#a-varied-sound)); any other address is refused |
+| `denoise` | how far from that sound: above 0 (nearly the same) to 1; 0.5 when absent; refused without `initAudioUrl` |
 | `model` | a catalogue model of kind `sound`; the first switched-on one when absent |
 | `format` | `wav`, the only one; `wav` when absent |
 

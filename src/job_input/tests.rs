@@ -8,7 +8,9 @@ use std::rc::Rc;
 use std::sync::mpsc;
 
 use super::*;
-use crate::types::{AudioSttParams, ImageParams, LlmParams, MeshParams, SvgParams, VideoParams};
+use crate::types::{
+    AudioSttParams, ImageParams, LlmParams, MeshParams, SoundParams, SvgParams, VideoParams,
+};
 
 const PNG: &[u8] = &[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3];
 
@@ -194,6 +196,7 @@ fn every_address_a_task_names_is_held_to_the_rule() {
             input_url: bad().unwrap(),
             ..Default::default()
         }),
+        sound(bad()),
         Task::Svg(SvgParams {
             image_url: bad().unwrap(),
             ..Default::default()
@@ -205,6 +208,29 @@ fn every_address_a_task_names_is_held_to_the_rule() {
         let error = bring_in(task, None).unwrap_err();
         assert!(error.is_permanent(), "{kind:?}: {error}");
     }
+}
+
+fn sound(init_audio_url: Option<String>) -> Task {
+    Task::Sound(SoundParams {
+        prompt: "a knock".into(),
+        seconds: 0.35,
+        seed: None,
+        looped: false,
+        ext: "wav".into(),
+        init_audio_url,
+        denoise: None,
+    })
+}
+
+#[test]
+fn a_sound_names_an_input_only_when_it_varies_one() {
+    assert!(inputs(&mut sound(None)).is_empty());
+    let mut varied = sound(Some("data:audio/wav;base64,UklGRg==".into()));
+    let named = inputs(&mut varied);
+    assert_eq!(named.len(), 1);
+    assert_eq!(named[0].name, "the start sound");
+    assert_eq!(named[0].media, Media::Audio);
+    assert_eq!(named[0].max_bytes, MAX_INIT_SOUND_BYTES);
 }
 
 #[test]

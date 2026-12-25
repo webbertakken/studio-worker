@@ -30,6 +30,9 @@ const TRACE_TARGET: &str = "studio_worker::job_input";
 /// picture fits.
 pub const MAX_EDIT_PICTURE_BYTES: u64 = 100 * 1024 * 1024;
 
+/// Largest sound a sound job varies, in bytes: two minutes of 48 kHz stereo 32-bit WAV fit.
+pub const MAX_INIT_SOUND_BYTES: u64 = 64 * 1024 * 1024;
+
 /// Largest audio clip, in bytes: about an hour of 48 kHz stereo 16-bit WAV.
 pub const MAX_AUDIO_BYTES: u64 = 700 * 1024 * 1024;
 
@@ -127,7 +130,17 @@ fn inputs(task: &mut Task) -> Vec<Input<'_>> {
             max_bytes: MAX_AUDIO_BYTES,
             address: &mut p.input_url,
         }],
-        Task::AudioTts(_) | Task::ModelConvert(_) | Task::Sound(_) | Task::Music(_) => vec![],
+        Task::Sound(p) => p
+            .init_audio_url
+            .iter_mut()
+            .map(|address| Input {
+                name: "the start sound".into(),
+                media: Media::Audio,
+                max_bytes: MAX_INIT_SOUND_BYTES,
+                address,
+            })
+            .collect(),
+        Task::AudioTts(_) | Task::ModelConvert(_) | Task::Music(_) => vec![],
     };
     named
         .into_iter()

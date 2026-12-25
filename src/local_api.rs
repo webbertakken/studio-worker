@@ -2992,6 +2992,14 @@ mod tests {
                 "not sound",
             ),
             (
+                serde_json::json!({ "prompt": "a horn", "denoise": 0.3 }),
+                "none is given",
+            ),
+            (
+                serde_json::json!({ "prompt": "a horn", "initAudioUrl": "https://studio.invalid/a.wav" }),
+                "not a WAV",
+            ),
+            (
                 serde_json::json!({ "prompt": "a horn", "model": "nope" }),
                 "unknown model",
             ),
