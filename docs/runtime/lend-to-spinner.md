@@ -107,8 +107,8 @@ How it ends says what comes next:
 | after it said `refused` | turns lending off and shows its `detail` |
 | in any other way | starts it again after 1 s, doubling to 5 minutes, and says why |
 
-- A program that was `ready` starts the wait over. So does a new wish of the person.
-- One that ends with 75 within 10 seconds of a start that followed another 75 counts as failing.
+- A program that ran for a minute has settled, and starts the wait over. So does a new wish of the person.
+- A replacement that ends with 75 before it has settled counts as failing.
 - The daemon's end closes the program's standard input, and so ends it: its jobs start again on the main.
   A daemon that updated itself starts the program again.
 
@@ -136,10 +136,10 @@ A line names the main and never a token, a code or a certificate.
 
 | Name | Value | Safe range |
 | --- | --- | --- |
-| `TICK` | 1 s | 0.2 - 5 s |
-| `FIRST_WAIT`, `LONGEST_WAIT` | 1 s, 5 min | 0.5 - 10 s, 1 - 30 min |
-| `QUICK_REPLACEMENT` | 10 s | 5 - 60 s |
-| `STOP_GRACE` | 10 s | 5 - 60 s |
+| tick: a look at pause, presence and the switch | 1 s | 0.2 - 5 s |
+| first and longest wait after a failure | 1 s, 5 min | 0.5 - 10 s, 1 - 30 min |
+| settled | 60 s | 10 s - 5 min |
+| stop grace | 10 s | 5 - 60 s |
 | `CALL_TIMEOUT` | 10 s | 5 - 60 s |
 | `IMAGE_TIMEOUT` | 10 min | 5 - 30 min |
 

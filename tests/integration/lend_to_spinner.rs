@@ -20,7 +20,7 @@ const TIMING: Timing = Timing {
     tick: Duration::from_millis(5),
     first_wait: Duration::from_millis(10),
     longest_wait: Duration::from_millis(40),
-    quick_replacement: Duration::from_secs(60),
+    settled: Duration::from_secs(60),
     stop_grace: Duration::from_secs(20),
 };
 

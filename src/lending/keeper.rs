@@ -27,8 +27,9 @@ pub struct Timing {
     pub first_wait: Duration,
     /// Safe range 1..=30 min.
     pub longest_wait: Duration,
-    /// A program replaced twice within this is failing.  Safe range 5..=60 s.
-    pub quick_replacement: Duration,
+    /// A program that ran this long has settled: what came before it is forgotten.
+    /// Safe range 10 s..=5 min.
+    pub settled: Duration,
     /// How long the program may take to stop.  Safe range 5..=60 s.
     pub stop_grace: Duration,
 }
@@ -39,7 +40,7 @@ impl Default for Timing {
             tick: Duration::from_secs(1),
             first_wait: Duration::from_secs(1),
             longest_wait: Duration::from_secs(300),
-            quick_replacement: Duration::from_secs(10),
+            settled: Duration::from_secs(60),
             stop_grace: Duration::from_secs(10),
         }
     }
@@ -74,11 +75,12 @@ enum Halt {
 /// What the keeper remembers from one pass to the next.
 #[derive(Default)]
 struct Memory {
+    /// Since a program last settled, or a person wished for something.
     failures: u32,
     /// WSL was installed and waits for a restart of the computer.
     restart_due: bool,
-    /// The program was replaced just now.
-    replaced_at: Option<Instant>,
+    /// The program was replaced, and the new one has not settled yet.
+    replaced: bool,
 }
 
 /// Start the keeper of `control`'s daemon and give the daemon its [`Lending`]; nothing on a
@@ -308,6 +310,7 @@ impl Keeper {
         let mut program = LenderProgram::start(self.lending.0.wsl.lender_program(), &self.log)
             .map_err(|e| Halt::Failed(format!("the lender program cannot be started: {e}")))?;
         tracing::info!(target: TRACE_TARGET, op = "lending", step = "started", pid = program.id(), "the lender program runs");
+        let started = Instant::now();
         let mut held = self.held_back();
         program.tell(&serde_json::json!({
             "main": { "address": main.address, "ca": main.ca, "token": main.token },
@@ -335,9 +338,6 @@ impl Keeper {
                     if news.state == Doing::Refused {
                         refusal = Some(news.detail.clone().unwrap_or_default());
                     }
-                    if news.state == Doing::Ready {
-                        memory.failures = 0;
-                    }
                     said = Some(news);
                     self.show_doing(said.as_ref(), held);
                 }
@@ -348,11 +348,11 @@ impl Keeper {
         if let Some(why) = refusal {
             return Err(Halt::Refused(why));
         }
-        if code == Some(REPLACED) {
-            let before = memory.replaced_at.replace(Instant::now());
-            if before.is_none_or(|at| at.elapsed() >= self.timing.quick_replacement) {
-                return Ok(Halt::Wish);
-            }
+        if started.elapsed() >= self.timing.settled {
+            (memory.failures, memory.replaced) = (0, false);
+        }
+        if code == Some(REPLACED) && !std::mem::replace(&mut memory.replaced, true) {
+            return Ok(Halt::Wish);
         }
         let how = code.map_or("was ended".into(), |code| format!("ended with {code}"));
         Err(Halt::Failed(

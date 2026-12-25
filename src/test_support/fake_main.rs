@@ -211,7 +211,7 @@ fn serve(connection: TcpStream, tls: rustls::ServerConnection, shared: &Shared) 
 type TlsReader = BufReader<rustls::StreamOwned<rustls::ServerConnection, TcpStream>>;
 
 fn read_call(stream: &mut TlsReader) -> Option<Call> {
-    let mut line = |stream: &mut TlsReader| {
+    let line = |stream: &mut TlsReader| {
         let mut text = String::new();
         stream.read_line(&mut text).ok().filter(|read| *read > 0)?;
         Some(text.trim_end().to_string())

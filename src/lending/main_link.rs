@@ -108,9 +108,10 @@ fn join_at(address: &str, code: &LenderCode, computer: &Computer) -> Result<Main
             "{address} is not the Spinner this lender code came from"
         )));
     }
+    let nonsense = || MainError::Refused(format!("{address} gave an answer that says nothing"));
     let admitted: Admitted = answer_of(sent.map_err(unreachable)?)?
         .json()
-        .map_err(|_| MainError::Refused(format!("{address} gave an answer that says nothing")))?;
+        .map_err(|_| nonsense())?;
     let main = Main {
         name: admitted.main.name,
         address: admitted.main.address.trim_end_matches('/').to_string(),
@@ -118,10 +119,9 @@ fn join_at(address: &str, code: &LenderCode, computer: &Computer) -> Result<Main
         ca: admitted.ca,
     };
     if !main.address.starts_with("https://") || main.token.is_empty() {
-        return Err(MainError::Refused(format!(
-            "{address} gave an answer that says nothing"
-        )));
+        return Err(nonsense());
     }
+    authorities(&main)?;
     Ok(main)
 }
 
@@ -175,9 +175,14 @@ pub fn leave(main: &Main) -> Result<(), MainError> {
 
 /// A client that trusts the authority the main gave when this computer joined, and nothing else.
 fn client_for(main: &Main) -> Result<Client, MainError> {
-    let authority = reqwest::Certificate::from_pem(main.ca.as_bytes())
-        .map_err(|_| MainError::Refused("the main's certificate cannot be read".into()))?;
-    client(Client::builder().tls_certs_only([authority]))
+    client(Client::builder().tls_certs_only(authorities(main)?))
+}
+
+fn authorities(main: &Main) -> Result<Vec<reqwest::Certificate>, MainError> {
+    reqwest::Certificate::from_pem_bundle(main.ca.as_bytes())
+        .ok()
+        .filter(|certificates| !certificates.is_empty())
+        .ok_or_else(|| MainError::Refused("the main's certificate cannot be read".into()))
 }
 
 /// The main is on this network: no proxy stands before it, and it sends nobody elsewhere.
@@ -411,6 +416,7 @@ mod tests {
         for nonsense in [
             r#"{"ok":true}"#.to_string(),
             r#"{"token":"t","ca":"c","main":{"address":"http://plain","name":"n"}}"#.to_string(),
+            r#"{"token":"t","ca":"c","main":{"address":"https://main","name":"n"}}"#.to_string(),
         ] {
             spinner.answer("POST /api/swarm/lenders", Answer::json(200, &nonsense));
             let refused = join(&spinner.code(), &computer()).unwrap_err();
