@@ -25,6 +25,7 @@ use tracing::{info, warn, Instrument as _};
 
 use crate::config::SharedConfig;
 use crate::engine::Engine;
+use crate::failure::whole_cause;
 use crate::http::{ApiClient, JobOutput};
 use crate::job_run::JobRun;
 use crate::runtime::{
@@ -1201,19 +1202,18 @@ async fn run_offered_job(
             deliver_result(ctx, &job_id, result, &full_prompt).await
         }
         Ok(Err(e)) => {
-            warn!(target: TRACE_TARGET, error = %e, "engine dispatch failed");
+            let reason = whole_cause(&e);
+            warn!(target: TRACE_TARGET, error = %reason, "engine dispatch failed");
             push_log_with_observers(
                 &ctx.logs,
                 Some(&ctx.observers),
                 "error",
                 "ws",
-                &format!("dispatch failed: {e}"),
+                &format!("dispatch failed: {reason}"),
                 Some(job_id.clone()),
             );
-            tell_failure(ctx, &job_id, e.to_string(), !is_permanent_failure(&e)).await;
-            JobOutcome::Failed {
-                reason: e.to_string(),
-            }
+            tell_failure(ctx, &job_id, reason.clone(), !is_permanent_failure(&e)).await;
+            JobOutcome::Failed { reason }
         }
         Err(e) => {
             push_log_with_observers(
@@ -1385,7 +1385,7 @@ async fn upload_result(
                 ctx.held.done(job_id);
                 return Ok(());
             }
-            Ok(Err(e)) => e.to_string(),
+            Ok(Err(e)) => whole_cause(&e),
             Err(e) => format!("upload task panic: {e}"),
         };
         if ctx.held.is_live(session) {

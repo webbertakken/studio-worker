@@ -11,6 +11,7 @@ use chrono::Utc;
 
 use crate::catalog::Catalog;
 use crate::engine::Engine;
+use crate::failure::whole_cause;
 use crate::job_run::JobRun;
 use crate::runtime::{truncate_prompt, CurrentJob, JobOutcome, JobSource, WorkerObservers};
 use crate::types::{ImageParams, Task, TaskKind, TaskResult};
@@ -233,7 +234,7 @@ pub fn chat_on_lane(
         if deadline_passed(deadline) {
             LocalError::DeadlineExceeded
         } else {
-            LocalError::Engine(err.to_string())
+            LocalError::Engine(whole_cause(&err))
         }
     });
     run.finish(outcome_of(&result));
@@ -418,9 +419,9 @@ fn dispatch_and_record(
     if let Ok(result) = &result {
         run.keep_thumbnail(result);
     }
+    let result = result.map_err(|err| whole_cause(&err));
     run.finish(outcome_of(&result));
-
-    result.map_err(|err| LocalError::Engine(err.to_string()))
+    result.map_err(LocalError::Engine)
 }
 
 #[cfg(test)]
@@ -549,6 +550,51 @@ mod tests {
                 ext: "png".into(),
             })
         }
+    }
+
+    /// Fails as an engine's preparing step does: a step, and the cause under it.
+    struct UnpreparedEngine;
+
+    impl Engine for UnpreparedEngine {
+        fn name(&self) -> &'static str {
+            "unprepared"
+        }
+        fn capabilities(&self) -> crate::engine::EngineCapabilities {
+            SyntheticEngine::new().capabilities()
+        }
+        fn dispatch(&self, _model: &str, _task: Task) -> anyhow::Result<TaskResult> {
+            Err(anyhow::anyhow!("no space left on the disk").context("preparing the environment"))
+        }
+    }
+
+    #[test]
+    fn a_failed_job_names_the_step_and_its_cause() {
+        let catalog = catalog_with(vec![synthetic_model("chat", TaskKind::Llm)]);
+        let observers = WorkerObservers::default();
+
+        let err = run_kind(
+            &UnpreparedEngine,
+            &catalog,
+            &observers,
+            TaskKind::Llm,
+            Some("chat"),
+            "hi",
+            Task::Llm(Default::default()),
+        )
+        .unwrap_err();
+
+        let whole = "preparing the environment: no space left on the disk";
+        assert_eq!(err.to_string(), format!("engine error: {whole}"));
+        assert_eq!(
+            observers
+                .local_jobs
+                .lock()
+                .front()
+                .map(|job| job.outcome.clone()),
+            Some(JobOutcome::Failed {
+                reason: whole.into()
+            })
+        );
     }
 
     const PIXEL: &str = "data:image/png;base64,iVBORw0KGgo=";

@@ -31,6 +31,7 @@ pub mod daemon_link;
 pub mod daemon_lock;
 pub mod engine;
 pub mod exe_watch;
+pub mod failure;
 pub mod glb;
 pub mod gpu_slot;
 pub mod host;
