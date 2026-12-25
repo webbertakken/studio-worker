@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.72](https://github.com/webbertakken/studio-worker/compare/studio-worker-v0.4.71...studio-worker-v0.4.72) (2026-12-25)
+
+
+### Bug Fixes
+
+* a sandbox gets the worker's health alone ([#391](https://github.com/webbertakken/studio-worker/issues/391)) ([cdd279d](https://github.com/webbertakken/studio-worker/commit/cdd279d66e1659a59876bcca20c58244906363d6))
+
 ## [0.4.71](https://github.com/webbertakken/studio-worker/compare/studio-worker-v0.4.70...studio-worker-v0.4.71) (2026-12-25)
 
 
