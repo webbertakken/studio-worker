@@ -16,6 +16,9 @@ itself a client of this API (see [daemon control](#daemon-control)).
   non-loopback `Host` or `Origin` header are rejected with `403`
   (DNS-rebinding / CSRF guards — loopback alone is not enough against
   a hostile web page).
+- Sandboxes: a connection from `127.0.83.1` gets `403` on every route
+  except `GET /healthz`, whatever token it carries. Spinner's sandboxes
+  connect from there, and this API runs its work outside them.
 - Port: `4787` by default. Override with `STUDIO_WORKER_LOCAL_API_PORT`
   (or `local_api_port` in `config.toml`; the env var wins); if the
   preferred port is taken the worker falls back to an ephemeral port and logs
