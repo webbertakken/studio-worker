@@ -73,6 +73,10 @@ again goes on where it was.
 - The environment lives in `spinner-lender` in the per-user local data folder, or beside a config
   named with `--config`. No other distribution is read, changed or stopped.
 - The image is deleted once it is imported. An environment someone removed by hand is made again.
+- The main names its image (`ETag`), and the name is kept in `config.toml` once it is imported. Before each start of the
+  program the main is asked for the image unless it still has that name (`If-None-Match`).
+  When it has another, that one is fetched, the old environment goes, and the new one is imported.
+  A main that is away, or that names no image, changes nothing.
 
 ## Joining
 

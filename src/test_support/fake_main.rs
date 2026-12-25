@@ -35,6 +35,8 @@ pub struct Call {
 pub struct Answer {
     status: u16,
     body: Vec<u8>,
+    /// Its name: a caller that has it already is answered 304.
+    etag: Option<String>,
 }
 
 impl Answer {
@@ -45,6 +47,7 @@ impl Answer {
         Self {
             status,
             body: body.as_bytes().to_vec(),
+            etag: None,
         }
     }
 }
@@ -94,13 +97,7 @@ impl FakeMain {
                 .to_string(),
             ),
         );
-        main.answer(
-            "GET /api/swarm/lending/image",
-            Answer {
-                status: 200,
-                body: main.image(),
-            },
-        );
+        main.names_its_image(Some("image-1"));
         main.answer(
             "POST /api/swarm/lending/leave",
             Answer::json(200, r#"{"ok":true}"#),
@@ -120,6 +117,18 @@ impl FakeMain {
             }
         });
         main
+    }
+
+    /// Serve the image under this name from now on, or without one as an older Spinner does.
+    pub fn names_its_image(&self, name: Option<&str>) {
+        self.answer(
+            "GET /api/swarm/lending/image",
+            Answer {
+                status: 200,
+                body: self.image(),
+                etag: name.map(String::from),
+            },
+        );
     }
 
     /// Give `answer` to `route` (`GET /path`) from now on.
@@ -189,15 +198,21 @@ impl Drop for FakeMain {
 /// One request on one connection.  A caller that hangs up half-way is nobody's concern.
 fn serve(connection: TcpStream, tls: rustls::ServerConnection, shared: &Shared) {
     let mut stream = BufReader::new(rustls::StreamOwned::new(tls, connection));
-    let Some(call) = read_call(&mut stream) else {
+    let Some((call, has)) = read_call(&mut stream) else {
         return;
     };
     let answer = shared.answers.lock().get(&call.route).cloned();
-    let Answer { status, body } = answer.unwrap_or(Answer::text(404, "no such route"));
+    let answer = answer.unwrap_or(Answer::text(404, "no such route"));
+    let named = answer.etag.as_ref();
+    let head = named.map_or(String::new(), |name| format!("etag: {name}\r\n"));
+    let (status, body) = match named.is_some() && answer.etag == has {
+        true => (304, Vec::new()),
+        false => (answer.status, answer.body),
+    };
     shared.calls.lock().push(call);
     let stream = stream.get_mut();
     let head = format!(
-        "HTTP/1.1 {status} .\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+        "HTTP/1.1 {status} .\r\n{head}content-length: {}\r\nconnection: close\r\n\r\n",
         body.len()
     );
     let _ = stream
@@ -210,7 +225,8 @@ fn serve(connection: TcpStream, tls: rustls::ServerConnection, shared: &Shared) 
 
 type TlsReader = BufReader<rustls::StreamOwned<rustls::ServerConnection, TcpStream>>;
 
-fn read_call(stream: &mut TlsReader) -> Option<Call> {
+/// A call, and the name of what the caller has already.
+fn read_call(stream: &mut TlsReader) -> Option<(Call, Option<String>)> {
     let line = |stream: &mut TlsReader| {
         let mut text = String::new();
         stream.read_line(&mut text).ok().filter(|read| *read > 0)?;
@@ -218,7 +234,7 @@ fn read_call(stream: &mut TlsReader) -> Option<Call> {
     };
     let first = line(stream)?;
     let route = first.rsplit_once(' ')?.0.to_string();
-    let (mut token, mut length) = (None, 0);
+    let (mut token, mut has, mut length) = (None, None, 0);
     loop {
         let header = line(stream)?;
         let Some((name, value)) = header.split_once(": ") else {
@@ -226,11 +242,12 @@ fn read_call(stream: &mut TlsReader) -> Option<Call> {
         };
         match name.to_ascii_lowercase().as_str() {
             "authorization" => token = value.strip_prefix("Bearer ").map(str::to_string),
+            "if-none-match" => has = Some(value.to_string()),
             "content-length" => length = value.parse().ok()?,
             _ => {}
         }
     }
     let mut body = vec![0; length];
     stream.read_exact(&mut body).ok()?;
-    Some(Call { route, token, body })
+    Some((Call { route, token, body }, has))
 }

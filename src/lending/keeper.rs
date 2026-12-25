@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use super::main_link::{self, Computer, MainError};
+use super::main_link::{self, Computer, Environment, Image, MainError};
 use super::program::{Doing, Heard, LenderProgram, REPLACED};
 use super::wire::{LendingPhase, Main};
 use super::wsl::{Tools, Wsl};
@@ -273,36 +273,75 @@ impl Keeper {
 
     fn see_to_environment(&self, main: &Main) -> Result<(), Halt> {
         let wsl = &self.lending.0.wsl;
-        if wsl.has_environment().map_err(Halt::Failed)? {
-            return Ok(());
-        }
+        let is_there = wsl.has_environment().map_err(Halt::Failed)?;
         let image = wsl.image_file();
-        let made = self.fetch_image(main, &image).and_then(|()| {
-            self.lending.show(LendingPhase::Importing, 0, None);
-            wsl.import(&image).map_err(Halt::Failed)
-        });
+        let made = match self.fetch_image(main, is_there, &image) {
+            Ok(Image::Same) => return Ok(()),
+            // The one that is there does until the main can be asked.
+            Err(Halt::Failed(why)) if is_there => {
+                tracing::warn!(target: TRACE_TARGET, op = "lending", step = "failed", error = %why, "it is not known whether the Linux environment is the newest");
+                Ok(())
+            }
+            Err(halt) => Err(halt),
+            Ok(Image::Fetched { name, .. }) => self.import(is_there, &image, name),
+        };
         if let Err(e) = std::fs::remove_file(&image) {
             tracing::debug!(target: TRACE_TARGET, op = "lending", error = %e, "no image to remove");
         }
         made
     }
 
-    fn fetch_image(&self, main: &Main, image: &std::path::Path) -> Result<(), Halt> {
+    /// Make the environment of a fetched image, in the place of one of another.
+    fn import(
+        &self,
+        is_there: bool,
+        image: &std::path::Path,
+        name: Option<String>,
+    ) -> Result<(), Halt> {
+        let wsl = &self.lending.0.wsl;
+        self.lending.show(LendingPhase::Importing, 0, None);
+        if is_there {
+            wsl.remove().map_err(Halt::Failed)?;
+            tracing::info!(target: TRACE_TARGET, op = "lending", step = "removed", "the Linux environment makes way for a newer one");
+        }
+        wsl.import(image).map_err(Halt::Failed)?;
+        self.keep(|kept| kept.image.clone_from(&name));
+        Ok(())
+    }
+
+    fn fetch_image(
+        &self,
+        main: &Main,
+        is_there: bool,
+        image: &std::path::Path,
+    ) -> Result<Image, Halt> {
+        let made_of = self.lending.kept().image;
+        let environment = match is_there {
+            true => Environment::Of(made_of.as_deref()),
+            false => Environment::None,
+        };
         let show = |bytes: u64| {
             let far = format!("{} MB", bytes / 1_000_000);
             self.lending.show(LendingPhase::Fetching, 0, Some(far));
         };
-        self.lending.show(LendingPhase::Fetching, 0, None);
+        let phase = match is_there {
+            true => LendingPhase::Connecting,
+            false => LendingPhase::Fetching,
+        };
+        self.lending.show(phase, 0, None);
         let folder = image.parent().unwrap_or(image);
         std::fs::create_dir_all(folder)
             .map_err(|e| Halt::Failed(format!("{}: {e}", folder.display())))?;
-        let fetched = main_link::fetch_image(main, image, &mut |bytes| show(bytes), &|| {
-            self.ends() || !self.lending.kept().on
-        });
+        let fetched =
+            main_link::fetch_image(main, &environment, image, &mut |bytes| show(bytes), &|| {
+                self.ends() || !self.lending.kept().on
+            });
         match fetched {
-            Ok(bytes) => {
-                tracing::info!(target: TRACE_TARGET, op = "lending", step = "fetched", bytes, "the Linux environment's image is here");
-                Ok(())
+            Ok(image) => {
+                if let Image::Fetched { bytes, .. } = &image {
+                    tracing::info!(target: TRACE_TARGET, op = "lending", step = "fetched", bytes, "the Linux environment's image is here");
+                }
+                Ok(image)
             }
             Err(MainError::Unwanted) => Err(Halt::Wish),
             Err(forgotten @ MainError::Forgotten) => Err(Halt::Refused(forgotten.to_string())),

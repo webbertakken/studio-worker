@@ -10,6 +10,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use reqwest::blocking::{Client, ClientBuilder, Response};
+use reqwest::header::{ETAG, IF_NONE_MATCH};
+use reqwest::StatusCode;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::crypto::{verify_tls12_signature, verify_tls13_signature, CryptoProvider};
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
@@ -125,20 +127,49 @@ fn join_at(address: &str, code: &LenderCode, computer: &Computer) -> Result<Main
     Ok(main)
 }
 
-/// Fetch the Linux environment's image into `to`, telling `on_bytes` how much has come.
+/// The Linux environment that is on this computer, by what it was made of.
+pub enum Environment<'a> {
+    None,
+    /// Of the image the main called so; one made before images had names has none.
+    Of(Option<&'a str>),
+}
+
+/// What became of the question for an image.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Image {
+    /// The environment that is there is as good as a new one.
+    Same,
+    /// Another one is here, whole.
+    Fetched { bytes: u64, name: Option<String> },
+}
+
+/// Fetch the Linux environment's image into `to`, unless `environment` was made of it, telling
+/// `on_bytes` how much has come.
 pub fn fetch_image(
     main: &Main,
+    environment: &Environment,
     to: &Path,
     on_bytes: &mut dyn FnMut(u64),
     unwanted: &dyn Fn() -> bool,
-) -> Result<u64, MainError> {
+) -> Result<Image, MainError> {
     let local = |e: std::io::Error| MainError::Refused(format!("{}: {e}", to.display()));
-    let response = client_for(main)?
+    let mut asked = client_for(main)?
         .get(format!("{}/api/swarm/lending/image", main.address))
         .timeout(IMAGE_TIMEOUT)
-        .bearer_auth(&main.token)
-        .send();
-    let mut image = lenders_answer_of(response.map_err(unreachable)?)?;
+        .bearer_auth(&main.token);
+    if let Environment::Of(Some(name)) = environment {
+        asked = asked.header(IF_NONE_MATCH, *name);
+    }
+    let answer = asked.send().map_err(unreachable)?;
+    if answer.status() == StatusCode::NOT_MODIFIED {
+        return Ok(Image::Same);
+    }
+    let mut image = lenders_answer_of(answer)?;
+    let name = image.headers().get(ETAG);
+    let name = name.and_then(|name| name.to_str().ok().map(String::from));
+    if name.is_none() && matches!(environment, Environment::Of(_)) {
+        return Ok(Image::Same);
+    }
     let mut file = std::fs::File::create(to).map_err(local)?;
     let mut part = vec![0; IMAGE_PART];
     let mut fetched = 0;
@@ -157,7 +188,10 @@ pub fn fetch_image(
         on_bytes(fetched);
     }
     file.sync_all().map_err(local)?;
-    Ok(fetched)
+    Ok(Image::Fetched {
+        bytes: fetched,
+        name,
+    })
 }
 
 /// Tell the main that this computer lends no more.  One that has forgotten it already is content.
@@ -216,7 +250,7 @@ fn answer_of(response: Response) -> Result<Response, MainError> {
 
 /// The answer to a call with this computer's token, which a main that forgot it does not take.
 fn lenders_answer_of(response: Response) -> Result<Response, MainError> {
-    if response.status() == reqwest::StatusCode::UNAUTHORIZED {
+    if response.status() == StatusCode::UNAUTHORIZED {
         return Err(MainError::Forgotten);
     }
     answer_of(response)
@@ -430,15 +464,18 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let to = dir.path().join("image.tar");
         let mut last = 0;
-        let bytes = fetch_image(
+        let fetched = fetch_image(
             &spinner.credential(),
+            &Environment::None,
             &to,
             &mut |fetched| last = fetched,
             &|| false,
         )
         .unwrap();
         assert_eq!(std::fs::read(&to).unwrap(), spinner.image());
-        assert_eq!((bytes, last), (spinner.image().len() as u64, bytes));
+        let bytes = spinner.image().len() as u64;
+        let name = Some("image-1".to_string());
+        assert_eq!((fetched, last), (Image::Fetched { bytes, name }, bytes));
         assert_eq!(
             spinner.calls()[0].token.as_deref(),
             Some(spinner.credential().token.as_str())
@@ -450,7 +487,8 @@ mod tests {
             ca: other.credential().ca,
             ..spinner.credential()
         };
-        let refused = fetch_image(&misled, &to, &mut |_| {}, &|| false).unwrap_err();
+        let refused =
+            fetch_image(&misled, &Environment::None, &to, &mut |_| {}, &|| false).unwrap_err();
         assert!(matches!(refused, MainError::Away(_)), "{refused:?}");
         assert_eq!(spinner.calls().len(), 1);
 
@@ -459,7 +497,7 @@ mod tests {
             ..spinner.credential()
         };
         assert!(matches!(
-            fetch_image(&unreadable, &to, &mut |_| {}, &|| false),
+            fetch_image(&unreadable, &Environment::None, &to, &mut |_| {}, &|| false),
             Err(MainError::Refused(_))
         ));
     }
@@ -470,12 +508,24 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let to = dir.path().join("image.tar");
         assert_eq!(
-            fetch_image(&spinner.credential(), &to, &mut |_| {}, &|| true),
+            fetch_image(
+                &spinner.credential(),
+                &Environment::None,
+                &to,
+                &mut |_| {},
+                &|| true
+            ),
             Err(MainError::Unwanted)
         );
         let nowhere = dir.path().join("missing").join("image.tar");
         assert!(matches!(
-            fetch_image(&spinner.credential(), &nowhere, &mut |_| {}, &|| false),
+            fetch_image(
+                &spinner.credential(),
+                &Environment::None,
+                &nowhere,
+                &mut |_| {},
+                &|| false
+            ),
             Err(MainError::Refused(_))
         ));
     }
@@ -489,7 +539,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let to = dir.path().join("image.tar");
         assert_eq!(
-            fetch_image(&spinner.credential(), &to, &mut |_| {}, &|| false),
+            fetch_image(
+                &spinner.credential(),
+                &Environment::None,
+                &to,
+                &mut |_| {},
+                &|| false
+            ),
             Err(MainError::Forgotten)
         );
         assert_eq!(leave(&spinner.credential()), Ok(()));

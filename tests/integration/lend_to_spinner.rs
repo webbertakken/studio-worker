@@ -159,9 +159,17 @@ impl Scene {
         self.windows.heard()
     }
 
+    fn times_called(&self, start: &str) -> usize {
+        let calls = self.windows.calls();
+        calls.iter().filter(|call| call.starts_with(start)).count()
+    }
+
     fn times_started(&self) -> usize {
-        let starts = |call: &&String| call.starts_with("wsl -d Spinner-Lender --cd / --exec");
-        self.windows.calls().iter().filter(starts).count()
+        self.times_called("wsl -d Spinner-Lender --cd / --exec")
+    }
+
+    fn times_imported(&self) -> usize {
+        self.times_called("wsl --import Spinner-Lender")
     }
 }
 
@@ -214,8 +222,53 @@ fn a_daemon_that_starts_again_goes_on_without_fetching_anything() {
     scene.restart_the_daemon();
     scene.until_phase(LendingPhase::Ready);
     assert_eq!(scene.times_started(), 2);
-    assert_eq!(scene.spinner.routes().len(), 2, "joined and fetched once");
+    assert_eq!(scene.times_imported(), 1);
     assert_eq!(scene.heard(3)[2], json!({ "stop": true }));
+}
+
+/// The tools jobs find there come with the image, and nobody else renews it.
+#[test]
+fn an_environment_of_an_older_image_is_made_anew_between_two_programs() {
+    let mut scene = Scene::on(FakeWsl::ready());
+    scene.join();
+    scene.until_phase(LendingPhase::Ready);
+    assert_eq!(scene.config().lending.image.as_deref(), Some("image-1"));
+
+    // A main that is away, or names nothing, changes nothing.
+    let away = Answer::text(502, "nobody home");
+    scene.spinner.answer("GET /api/swarm/lending/image", away);
+    scene.restart_the_daemon();
+    scene.until_phase(LendingPhase::Ready);
+    scene.spinner.names_its_image(None);
+    scene.restart_the_daemon();
+    scene.until_phase(LendingPhase::Ready);
+    assert_eq!((scene.times_started(), scene.times_imported()), (3, 1));
+
+    scene.spinner.names_its_image(Some("image-2"));
+    scene.restart_the_daemon();
+    scene.until_phase(LendingPhase::Ready);
+    assert_eq!((scene.times_started(), scene.times_imported()), (4, 2));
+    assert_eq!(scene.config().lending.image.as_deref(), Some("image-2"));
+    assert_eq!(
+        scene.windows.distributions(),
+        ["Ubuntu", "Spinner-Lender"],
+        "the old one went, and nobody else's"
+    );
+    assert!(!scene.windows.wsl().image_file().exists());
+}
+
+/// One made before images had names is not known to be the newest.
+#[test]
+fn an_environment_nobody_knows_the_image_of_is_made_anew() {
+    let mut scene = Scene::on(FakeWsl::ready());
+    scene.spinner.names_its_image(None);
+    scene.join();
+    scene.until_phase(LendingPhase::Ready);
+    assert_eq!(scene.config().lending.image, None);
+    scene.spinner.names_its_image(Some("image-1"));
+    scene.restart_the_daemon();
+    scene.until_phase(LendingPhase::Ready);
+    assert_eq!(scene.times_imported(), 2);
 }
 
 #[test]

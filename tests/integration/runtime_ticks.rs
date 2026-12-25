@@ -205,7 +205,7 @@ async fn auto_update_tick_waits_for_the_running_job_then_installs() {
         .any(|e| e.message.contains("waits for the running job to end")));
 }
 
-/// Guest PC lost a lent test run of four minutes to an update.  It waits for those jobs as well, and
+/// An update once ended a lent test run after four minutes.  It waits for those jobs as well, and
 /// takes nothing new until the worker has started again or the install has failed.
 #[tokio::test]
 async fn auto_update_tick_waits_for_lent_jobs_and_holds_back_during_the_install() {

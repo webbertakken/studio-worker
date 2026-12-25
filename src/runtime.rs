@@ -2693,7 +2693,7 @@ mod tests {
             stop.clone(),
             logs,
             busy,
-            Arc::new(AtomicBool::new(false)),
+            UpdateDrain::new(Arc::new(AtomicBool::new(false))),
             schedule,
         );
         // Let the loop reach its idle wait, then request shutdown.
