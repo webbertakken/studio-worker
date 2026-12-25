@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.70](https://github.com/webbertakken/studio-worker/compare/studio-worker-v0.4.69...studio-worker-v0.4.70) (2026-12-25)
+
+
+### Features
+
+* an update proves where it was built ([#387](https://github.com/webbertakken/studio-worker/issues/387)) ([017e479](https://github.com/webbertakken/studio-worker/commit/017e4799d8df6816abf8bdba90d97137b987393e))
+
 ## [0.4.69](https://github.com/webbertakken/studio-worker/compare/studio-worker-v0.4.68...studio-worker-v0.4.69) (2026-12-25)
 
 
