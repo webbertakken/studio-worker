@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.61](https://github.com/webbertakken/studio-worker/compare/studio-worker-v0.4.60...studio-worker-v0.4.61) (2026-12-25)
+
+
+### Features
+
+* **ui:** the Arms up icon ([#367](https://github.com/webbertakken/studio-worker/issues/367)) ([84e98cc](https://github.com/webbertakken/studio-worker/commit/84e98cc866e6337c64a2d9996af8e8b2907b8efd))
+
 ## [0.4.60](https://github.com/webbertakken/studio-worker/compare/studio-worker-v0.4.59...studio-worker-v0.4.60) (2026-12-25)
 
 
