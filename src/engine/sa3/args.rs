@@ -52,6 +52,14 @@ pub fn whole_seconds(seconds: f32) -> f32 {
     seconds.ceil()
 }
 
+/// What `sa3-generate` adds to the length of a start when it tells the model how long the sound is.
+const TOLD_BESIDE_A_START: f32 = 0.5;
+
+/// The length to lay a start out to, so that the model is told whole seconds for a varied sound too.
+pub fn start_seconds(seconds: f32) -> f32 {
+    whole_seconds(seconds + TOLD_BESIDE_A_START) - TOLD_BESIDE_A_START
+}
+
 /// One run of `sa3-generate`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Generation<'a> {
@@ -163,6 +171,14 @@ mod tests {
         args.iter()
             .map(|a| a.to_string_lossy().into_owned())
             .collect()
+    }
+
+    #[test]
+    fn a_start_is_laid_out_to_the_next_half_second() {
+        assert_eq!(start_seconds(0.35), 0.5);
+        assert_eq!(start_seconds(0.5), 0.5);
+        assert_eq!(start_seconds(1.0), 1.5);
+        assert_eq!(start_seconds(2.75), 3.5);
     }
 
     #[test]
