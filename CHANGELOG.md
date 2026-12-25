@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.58](https://github.com/webbertakken/studio-worker/compare/studio-worker-v0.4.57...studio-worker-v0.4.58) (2026-12-25)
+
+
+### Features
+
+* lend this computer to a Spinner ([#358](https://github.com/webbertakken/studio-worker/issues/358)) ([8245b52](https://github.com/webbertakken/studio-worker/commit/8245b5233532db83684c32014f69e645fd7cbdd4))
+
 ## [0.4.57](https://github.com/webbertakken/studio-worker/compare/studio-worker-v0.4.56...studio-worker-v0.4.57) (2026-12-25)
 
 
