@@ -2409,6 +2409,8 @@ mod tests {
             seed: None,
             looped: false,
             ext: "wav".into(),
+            init_audio_url: None,
+            denoise: None,
         });
         assert_eq!(prompt_for(&sound), "a diesel truck idling");
 
