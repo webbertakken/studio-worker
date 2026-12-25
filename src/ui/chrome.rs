@@ -8,6 +8,7 @@ use eframe::egui::{
 };
 
 use super::actions::Feedback;
+use super::app_icon;
 use super::icons::{self, Icon};
 use super::page::Page;
 use super::pulse::{Pulse, Signal};
@@ -65,7 +66,7 @@ pub fn rail(ui: &mut egui::Ui, current: Page, version: &str) -> Option<Page> {
     let mut picked = None;
     ui.add_space(14.0);
     ui.vertical_centered(|ui| {
-        icons::show(ui, Icon::Worker, 26.0, p.accent);
+        app_icon::show(ui, 32.0, p.accent, p.text);
         ui.label(RichText::new("studio").small().strong().color(p.text));
         ui.label(RichText::new("worker").small().color(p.muted));
     });

@@ -200,6 +200,10 @@ windows-sys = { version = "0.101", features = ["Win32_System_SystemInformation"]
 llama-cpp-2 = { version = "0.1.157", optional = true, default-features = false }
 encoding_rs = { version = "0.8", optional = true }
 
+# The icon inside the Windows executable (build.rs).
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1.34"
+
 [features]
 # Turnkey by default: `cargo install studio-worker` (and the prebuilt
 # installer) ship the full engine set — UI + llama.cpp LLM + onnx LaMa

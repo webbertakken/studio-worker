@@ -115,7 +115,7 @@ card rather than stale data.  One tray UI runs per config: launching it
 again brings the running window forward instead of adding a second tray
 icon.
 
-The tray icon reflects state (idle = green, busy = amber,
+The dot of the tray icon reflects state (idle = green, busy = lit white,
 disconnected = red) and exposes:
 
 - **Open Window** — re-show the window after hide-to-tray.

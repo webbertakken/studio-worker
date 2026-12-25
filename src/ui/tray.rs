@@ -5,6 +5,9 @@
 //! ARGB byte order) free of any platform types so it stays
 //! unit-testable.
 
+use eframe::egui::Color32;
+
+use super::app_icon;
 use super::pulse::{Activity, Pulse};
 use super::theme::Tone;
 
@@ -17,35 +20,24 @@ pub enum TrayVariant {
 }
 
 impl TrayVariant {
-    /// 16x16 RGBA bytes for the icon.  Each variant is a solid
-    /// coloured disk so users distinguish state at a glance without
-    /// shipping bespoke art for v1.
-    pub fn rgba_16(self) -> Vec<u8> {
-        const SIZE: usize = 16;
-        let (r, g, b) = match self {
-            TrayVariant::Idle => (0x6B, 0xCE, 0x6B),         // green
-            TrayVariant::Busy => (0xE8, 0xA8, 0x38),         // amber
-            TrayVariant::Disconnected => (0xD0, 0x60, 0x60), // red
-        };
-        let cx = (SIZE as f32 - 1.0) / 2.0;
-        let cy = cx;
-        let radius = 6.5;
-        let mut buf = vec![0u8; SIZE * SIZE * 4];
-        for y in 0..SIZE {
-            for x in 0..SIZE {
-                let dx = x as f32 - cx;
-                let dy = y as f32 - cy;
-                let dist = (dx * dx + dy * dy).sqrt();
-                let i = (y * SIZE + x) * 4;
-                if dist <= radius {
-                    buf[i] = r;
-                    buf[i + 1] = g;
-                    buf[i + 2] = b;
-                    buf[i + 3] = 0xFF;
-                }
-            }
+    pub const ALL: [TrayVariant; 3] = [
+        TrayVariant::Idle,
+        TrayVariant::Busy,
+        TrayVariant::Disconnected,
+    ];
+
+    /// The colour of the mark's dot, the only part of the icon that changes.
+    fn dot(self) -> Color32 {
+        match self {
+            TrayVariant::Idle => Color32::from_rgb(0x4F, 0xD6, 0x85),
+            TrayVariant::Busy => Color32::from_rgb(0xFF, 0xF3, 0xD6),
+            TrayVariant::Disconnected => Color32::from_rgb(0xFF, 0x5A, 0x4A),
         }
-        buf
+    }
+
+    /// The icon as `side` x `side` straight-alpha RGBA.
+    pub fn rgba(self, side: u32) -> Vec<u8> {
+        app_icon::rgba(side, self.dot())
     }
 
     pub fn tooltip(self) -> &'static str {
@@ -57,7 +49,13 @@ impl TrayVariant {
     }
 }
 
-/// Convert an RGBA byte buffer (what [`TrayVariant::rgba_16`] produces,
+/// Sides the Linux tray offers its host, which picks the one that fits its panel and scale.
+pub const LINUX_SIDES: [u32; 6] = [16, 22, 24, 32, 48, 64];
+
+/// Side of the icon handed to macOS and Windows, which scale it down to the tray themselves.
+pub const NATIVE_SIDE: u32 = 32;
+
+/// Convert an RGBA byte buffer (what [`TrayVariant::rgba`] produces,
 /// the format `tray-icon` wants) into the ARGB32 network-byte-order
 /// layout `ksni` expects for its `icon_pixmap`.  Each 4-byte
 /// `[R, G, B, A]` group is rotated right by one to `[A, R, G, B]`.
@@ -119,6 +117,7 @@ pub fn menu_labels(auto_enabled: bool) -> MenuLabels {
 mod tests {
     use super::*;
     use crate::ui::pulse::Signal;
+    use crate::ui::theme::{contrast_ratio, NON_TEXT_CONTRAST_MIN};
 
     fn pulse(activity: Activity, studio: Tone) -> Pulse {
         let signal = |tone| Signal {
@@ -193,10 +192,21 @@ mod tests {
     }
 
     #[test]
-    fn rgba_16_is_correct_size() {
-        assert_eq!(TrayVariant::Idle.rgba_16().len(), 16 * 16 * 4);
-        assert_eq!(TrayVariant::Busy.rgba_16().len(), 16 * 16 * 4);
-        assert_eq!(TrayVariant::Disconnected.rgba_16().len(), 16 * 16 * 4);
+    fn every_state_has_a_dot_that_stands_out_from_the_others_and_from_the_tile() {
+        let tile = Color32::from_rgb(27, 28, 32);
+        for a in TrayVariant::ALL {
+            assert!(
+                contrast_ratio(a.dot(), tile) >= NON_TEXT_CONTRAST_MIN,
+                "{a:?}"
+            );
+            for b in TrayVariant::ALL {
+                // In lightness too, for eyes that do not tell red from green.
+                assert!(
+                    a == b || contrast_ratio(a.dot(), b.dot()) > 1.4,
+                    "{a:?} {b:?}"
+                );
+            }
+        }
     }
 
     #[test]
@@ -207,21 +217,11 @@ mod tests {
         // A transparent pixel keeps its zero alpha at the front.
         let clear = vec![0x40, 0x50, 0x60, 0x00];
         assert_eq!(rgba_to_argb32(&clear), vec![0x00, 0x40, 0x50, 0x60]);
-        // Length is preserved for the real 16x16 icon buffer.
+        // Length is preserved for a real icon.
         assert_eq!(
-            rgba_to_argb32(&TrayVariant::Idle.rgba_16()).len(),
+            rgba_to_argb32(&TrayVariant::Idle.rgba(16)).len(),
             16 * 16 * 4
         );
-    }
-
-    #[test]
-    fn rgba_16_disk_has_opaque_centre_and_clear_corners() {
-        let buf = TrayVariant::Idle.rgba_16();
-        // Centre pixel (8, 8): alpha = 0xFF
-        let centre = (8 * 16 + 8) * 4;
-        assert_eq!(buf[centre + 3], 0xFF);
-        // Corner pixel (0, 0): alpha = 0
-        assert_eq!(buf[3], 0);
     }
 
     #[test]

@@ -232,6 +232,7 @@ src/
     ├── theme.rs      Dark + light palettes held to WCAG AA by tests; egui visuals; glow.
     ├── prefs.rs      Window preferences (theme, reduce motion, notifications) in ui.toml.
     ├── widgets.rs    Cards, pills, dots, buttons, fact rows, copy buttons, meters.
+    ├── app_icon.rs   The app's mark: tray, window, rail and .ico from one drawing.
     ├── icons.rs      Line icons painted from geometry (rail, job kinds).
     ├── log_view.rs   Shared log view: monospace, levels coloured, wrapping, copyable.
     ├── format.rs     Durations, ages, day labels, clock times.
@@ -713,10 +714,11 @@ happen, never as toasts.  Screenshots in
 
 ### Tray icon
 
-Three coloured variants:
+The app's mark, a W that is also a person cheering, whose dot alone changes colour
+([daemon and tray](../runtime/daemon-and-tray.md#tray)):
 
 - **Idle** — green; daemon reachable, nothing running, heartbeat fresh + ok
-- **Busy** — amber; a job runs (any source)
+- **Busy** — lit, a warm white; a job runs (any source)
 - **Disconnected** — red; daemon not reachable, or heartbeat stale
   (> 3 × interval), missing, or failed
 
