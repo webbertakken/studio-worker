@@ -83,7 +83,8 @@ impl JobRun {
     /// ring (studio jobs in the recent ring, the rest in the local ring).  A
     /// completed studio job also counts in the job tally.
     pub fn finish(self, outcome: JobOutcome) -> RecentJob {
-        let elapsed_ms = self.started.elapsed().as_millis() as u64;
+        let worked = self.started.elapsed();
+        let elapsed_ms = worked.as_millis() as u64;
         self.span.in_scope(|| match &outcome {
             JobOutcome::Completed => tracing::info!(
                 target: TRACE_TARGET,
@@ -113,7 +114,7 @@ impl JobRun {
         };
         if self.job.source == JobSource::Studio && recent.outcome == JobOutcome::Completed {
             let _in_job = self.span.enter();
-            self.observers.job_tally.record(self.job.kind);
+            self.observers.job_tally.record(self.job.kind, worked);
         }
         match self.job.source {
             JobSource::Studio => record_recent_job(&self.observers, recent.clone()),

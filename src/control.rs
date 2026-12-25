@@ -285,7 +285,9 @@ mod tests {
             source: JobSource::Local,
         });
         observers.thumbnails.insert("img-1", vec![1, 2, 3]);
-        observers.job_tally.record(TaskKind::Video);
+        observers
+            .job_tally
+            .record(TaskKind::Video, std::time::Duration::from_secs(3));
         control.set_paused(true);
 
         let status = control.status(&observers, true);

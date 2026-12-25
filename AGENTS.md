@@ -62,7 +62,7 @@ CI.
 - **wiremock** — test-only mock HTTP server for integration tests
 - **tracing / tracing-subscriber** — structured logging
 - **egui / eframe** (`ui` feature, **on by default**) — the tray UI: a
-  navigation rail (Jobs, Models, Worker, Logs, Config), a pulse header
+  navigation rail (Home, Jobs, Models, Worker, Logs, Config), a pulse header
   (running job, daemon, studio, GPU memory, Pause), a status bar; dark and
   light palettes held to WCAG AA by tests; line icons painted from
   geometry. glow/dlopen GL so the build needs no pkg-config / GTK.
@@ -153,7 +153,8 @@ CI.
   wait), `single_instance.rs` (`ui.lock` + `ui.raise`), `app.rs`,
   `chrome.rs` (rail, pulse header, status bar), `pulse.rs`, `theme.rs`,
   `prefs.rs` (`ui.toml`), `widgets.rs`, `icons.rs`, `log_view.rs`,
-  `format.rs`, `page.rs`, `pages/{jobs,models,worker,logs,config}.rs`,
+  `format.rs`, `page.rs`, `pages/home/` (view model, stage, wall),
+  `pages/{jobs,models,worker,logs,config}.rs`,
   `tray.rs` + `tray_host.rs`, `notifier.rs`, `actions.rs`.  Pure view
   models are unit-tested; rendering stays thin and is smoke-tested with
   `egui::__run_test_ui`.

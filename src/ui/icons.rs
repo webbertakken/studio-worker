@@ -9,6 +9,7 @@ use super::theme::stroke;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Icon {
+    Home,
     Jobs,
     Models,
     Worker,
@@ -29,10 +30,15 @@ pub enum Icon {
     Notes,
     /// A vector drawing: a curve through an anchor with its two handles.
     Curve,
+    /// Done.
+    Check,
+    /// Failed.
+    Cross,
 }
 
 impl Icon {
-    pub const ALL: [Icon; 17] = [
+    pub const ALL: [Icon; 20] = [
+        Icon::Home,
         Icon::Jobs,
         Icon::Models,
         Icon::Worker,
@@ -50,6 +56,8 @@ impl Icon {
         Icon::Burst,
         Icon::Notes,
         Icon::Curve,
+        Icon::Check,
+        Icon::Cross,
     ];
 
     /// The glyph of a job kind.
@@ -93,6 +101,21 @@ pub fn shapes(icon: Icon, rect: Rect, colour: Color32) -> Vec<Shape> {
     let dot = |c: Pos2, r: f32| Shape::circle_filled(c, r * unit, colour);
 
     match icon {
+        Icon::Home => vec![
+            path(vec![p(2.5, 11.5), p(12.0, 3.0), p(21.5, 11.5)]),
+            path(vec![p(5.0, 9.5), p(5.0, 20.5), p(19.0, 20.5), p(19.0, 9.5)]),
+            path(vec![
+                p(9.5, 20.5),
+                p(9.5, 14.0),
+                p(14.5, 14.0),
+                p(14.5, 20.5),
+            ]),
+        ],
+        Icon::Check => vec![path(vec![p(4.0, 12.5), p(9.5, 18.0), p(20.0, 6.5)])],
+        Icon::Cross => vec![
+            seg(p(5.5, 5.5), p(18.5, 18.5)),
+            seg(p(18.5, 5.5), p(5.5, 18.5)),
+        ],
         Icon::Jobs => vec![
             rounded(p(4.0, 8.0), p(20.0, 20.0), 2.0),
             seg(p(6.0, 5.0), p(18.0, 5.0)),
