@@ -40,6 +40,28 @@ images is refused before anything is fetched.
 
 The [local API](../local-api.md) takes inline inputs only.
 
+## The most a task may ask
+
+An engine reserves memory by the numbers of its task and by what a file says of itself, and an
+allocation that fails ends the whole program, with every other job. So each is held to a most before
+memory is reserved. What is refused is refused for good (`retryable: false`): no worker makes it.
+
+| What | At most | Where |
+| --- | --- | --- |
+| A picture's or a video's side | 8,192 pixels | `task_limits.rs` |
+| A side drawn by `stable-diffusion-v1-5` in this program | 768 pixels | `engine/candle_image.rs` |
+| A video | 60 seconds | `task_limits.rs` |
+| Text said in one speech task | 10,000 characters | `task_limits.rs` |
+| A sound | 120 seconds, less when its model says so | `sound.rs` |
+| A song | what its model says | `music.rs` |
+| Speech written down | 2 hours | `sound.rs` |
+| A WAV's header | 8,000 to 192,000 samples a second, 8 channels, no more sound than the file holds | `sound.rs` |
+| A picture as it unfolds | 512 MiB, and 1 GiB for all pictures of one chat | `vision.rs` |
+
+`MultiEngine` asks `task_limits::check` before an engine sees a task, from the studio or the local
+API, and logs a refusal as `op="refuse"` (warn) under `studio_worker::engine::multi`. A WAV is read in
+one place, `Sound::read`, and a picture for a model in one place, `vision::decoder_within`.
+
 ## What the studio learns
 
 | The studio is told | Retried | When |

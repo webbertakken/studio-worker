@@ -40,8 +40,8 @@ Decision and licences: `DECISIONS.md`, "Sound from words".
   code `model_switched_off`: the studio requeues it for another worker and counts no attempt. For
   every other kind, an offer is refused this way only if the operator switched that model off.
 - **What can never be made fails for good.** A blank prompt, a format other than wav, `seconds`
-  not above 0 or above `maxSeconds`, or a source missing a role is a `sound::Refusal`: a studio job
-  ends `fail` with `retryable: false`, so it is not queued again.
+  not above 0, above `maxSeconds` or above 120 whatever the model says, or a source missing a role is
+  a `sound::Refusal`: a studio job ends `fail` with `retryable: false`, so it is not queued again.
 - Order of releases: the studio learns `sound`, `sa3-cpp`, the roles `tokenizer` and `conditioner`,
   `maxSeconds` and the reject code `model_switched_off` and is deployed first; then the worker
   release that announces `sound`.
@@ -63,7 +63,9 @@ Decision and licences: `DECISIONS.md`, "Sound from words".
   - Measured in worker 0.4.64, which laid a start out to whole seconds: a breath and a knock, 1 s
     each, varied at 0.1, 0.3 and 0.5 with three seeds. The model was told 1.5 s, and all 18 were
     steady noise, their quietest tenth of a second at -12 to -19 dB.
-- A start that is not a WAV fails for good.
+- A start that is not a WAV fails for good, and so does one whose header claims what no recording
+  has ([the most a task may ask](../runtime/job-inputs.md#the-most-a-task-may-ask)). The silence
+  after a short start is written to its file and never held in memory.
 - An older worker ignores both fields and makes a sound from the words alone. So a worker that reads
   them says so in its capabilities, `taskInputs: { "sound": ["initAudioUrl"] }`, and a studio offers
   a job with a start sound only to such a worker.

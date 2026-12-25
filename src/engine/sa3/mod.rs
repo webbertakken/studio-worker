@@ -229,8 +229,11 @@ impl Sa3Engine {
 /// its length, or a cut.
 fn write_start(start: Sound, seconds: f32, to: PathBuf) -> Result<PathBuf> {
     let frames = start.frames_in(seconds);
-    let wav = start.lasting(frames).pcm16().to_wav()?;
-    std::fs::write(&to, wav).context("writing the start sound")?;
+    let file = std::fs::File::create(&to).context("creating the start sound")?;
+    start
+        .pcm16()
+        .write_lasting(frames, std::io::BufWriter::new(file))
+        .context("writing the start sound")?;
     Ok(to)
 }
 

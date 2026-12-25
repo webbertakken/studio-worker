@@ -131,17 +131,17 @@ impl ServiceClient for Client {
         if ext != "wav" {
             return Ok(format!("{ext} song").into_bytes());
         }
-        // A WAV as long as the last song asked, at 1 000 frames a second.
+        // A WAV as long as the last song asked, at 8 000 frames a second.
         let seconds = self.0.bodies.lock().last().unwrap()["duration"]
             .as_f64()
             .unwrap();
         let spec = hound::WavSpec {
             channels: 1,
-            sample_rate: 1_000,
+            sample_rate: 8_000,
             bits_per_sample: 16,
             sample_format: hound::SampleFormat::Int,
         };
-        let frames = (seconds * 1_000.0).round() as usize;
+        let frames = (seconds * 8_000.0).round() as usize;
         let samples = (0..frames).map(|n| (n % 100) as f32 / 200.0).collect();
         crate::sound::Sound { spec, samples }.to_wav()
     }
@@ -494,5 +494,5 @@ fn a_loop_is_asked_longer_and_comes_back_as_wav_of_whole_bars() {
         body["caption"],
         format!("dusty drums, {}", crate::music::LOOP_WORDS)
     );
-    assert_eq!(crate::sound::Sound::read(&bytes).unwrap().frames(), 30_508);
+    assert_eq!(crate::sound::Sound::read(&bytes).unwrap().frames(), 244_068);
 }

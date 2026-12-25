@@ -9,6 +9,7 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context, Result};
+use image::{DynamicImage, ImageDecoder, ImageReader, Limits};
 use tracing::{info, warn};
 
 use crate::types::{ChatMessage, ModelFileRole, ModelSource, Task};
@@ -24,6 +25,10 @@ pub const MAX_IMAGES: usize = 16;
 /// 1 MiB..=256 MiB.
 pub const MAX_IMAGE_BYTES: u64 = 25 * 1024 * 1024;
 
+/// What the pictures of one chat may unfold to together, in bytes: sixteen of 21 megapixels.  One
+/// alone has the picture library's own ceiling, half of this.  Safe range 128 MiB..=4 GiB.
+pub const MAX_UNFOLDED_BYTES: u64 = 1024 * 1024 * 1024;
+
 /// Why a chat task with images is refused before it runs.  Permanent: no retry or other worker
 /// can make the same model read them.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -35,6 +40,8 @@ pub enum ImageRefusal {
     Unsupported { model: String },
     #[error("the task carries {count} images; a chat reads at most {MAX_IMAGES}")]
     TooMany { count: usize },
+    #[error("a picture is too large to unfold: it says it is {width}x{height} pixels")]
+    TooLarge { width: u32, height: u32 },
 }
 
 /// Whether a model with `source` reads images: it carries a vision projector.
@@ -87,9 +94,29 @@ pub struct RgbImage {
     pub pixels: Vec<u8>,
 }
 
+/// A decoder of a PNG, JPEG or WebP picture, once `room` holds what it unfolds to: a file of some
+/// hundred bytes may say it is 65,000 pixels wide.
+pub fn decoder_within<'a>(bytes: &'a [u8], room: &mut Limits) -> Result<impl ImageDecoder + 'a> {
+    let decoder = ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .context("reading the picture")?
+        .into_decoder()
+        .context("the picture is no PNG, JPEG or WebP")?;
+    let (width, height) = decoder.dimensions();
+    room.reserve(decoder.total_bytes())
+        .map_err(|_| ImageRefusal::TooLarge { width, height })?;
+    Ok(decoder)
+}
+
 /// Decode a PNG, JPEG or WebP picture to RGB (alpha dropped).
 pub fn decode_rgb(bytes: &[u8]) -> Result<RgbImage> {
-    let image = image::load_from_memory(bytes).context("decoding an input image")?;
+    decode_rgb_within(bytes, &mut Limits::default())
+}
+
+fn decode_rgb_within(bytes: &[u8], room: &mut Limits) -> Result<RgbImage> {
+    let image = decoder_within(bytes, room)
+        .and_then(|decoder| Ok(DynamicImage::from_decoder(decoder)?))
+        .context("decoding an input image")?;
     let rgb = image.to_rgb8();
     Ok(RgbImage {
         width: rgb.width(),
@@ -114,9 +141,11 @@ pub fn picture_bytes(url: &str) -> Result<Vec<u8>> {
 pub fn load_all(urls: &[String]) -> Result<Vec<RgbImage>> {
     let started = std::time::Instant::now();
     let mut images = Vec::with_capacity(urls.len());
+    let mut room = Limits::default();
+    room.max_alloc = Some(MAX_UNFOLDED_BYTES);
     for (index, url) in urls.iter().enumerate() {
         let image = picture_bytes(url)
-            .and_then(|bytes| decode_rgb(&bytes))
+            .and_then(|bytes| decode_rgb_within(&bytes, &mut room))
             .with_context(|| format!("input image {} of {}", index + 1, urls.len()))
             .inspect_err(|e| {
                 warn!(
@@ -168,6 +197,21 @@ pub fn with_markers(
 mod tests {
     use super::*;
     use crate::types::{LlmParams, ModelCliDefaults, ModelEngine, ModelFile};
+
+    #[test]
+    fn the_pictures_of_one_chat_share_what_they_may_unfold_to() {
+        let mut png = Vec::new();
+        image::RgbImage::new(10, 10)
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        let mut room = Limits::default();
+        room.max_alloc = Some(2 * 300 + 299);
+        assert_eq!(decode_rgb_within(&png, &mut room).unwrap().width, 10);
+        decode_rgb_within(&png, &mut room).unwrap();
+        let err = decode_rgb_within(&png, &mut room).unwrap_err();
+        assert!(format!("{err:#}").contains("too large"), "{err:#}");
+        assert!(crate::runtime::is_permanent_failure(&err), "{err}");
+    }
 
     fn file(role: ModelFileRole, name: &str) -> ModelFile {
         ModelFile {

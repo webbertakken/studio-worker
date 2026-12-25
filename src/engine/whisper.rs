@@ -2,8 +2,8 @@
 //!
 //! Compiled in with `--features whisper`.  Looks for `*.bin` GGML
 //! whisper models under `<models_root>/stt/` and exposes their stems as
-//! model ids.  For an STT task it reads the inline audio in `input_url`,
-//! decodes it as WAV (16-bit PCM mono, 16 kHz), and returns a
+//! model ids.  For an STT task it reads the inline WAV in `input_url`
+//! as one channel of 16 kHz (`sound::speech_of`), and returns a
 //! Whisper-shape transcript.
 use crate::engine::{Engine, EngineCapabilities};
 use crate::types::*;
@@ -126,85 +126,8 @@ impl WhisperEngine {
     }
 }
 
-/// Decode the inline audio at `url` (`data:audio/...;base64,`) into a vector of mono f32
-/// samples at 16 kHz (Whisper's expected input).  Supports WAV in 16-bit
-/// PCM or 32-bit float, mono or stereo (downmixed by averaging).
-pub fn decode_inline_audio(url: &str) -> Result<Vec<f32>> {
-    let bytes = crate::job_input::audio(url)?;
-    decode_wav_to_mono_16khz(&bytes)
-}
-
-pub fn decode_wav_to_mono_16khz(bytes: &[u8]) -> Result<Vec<f32>> {
-    let mut reader = hound::WavReader::new(std::io::Cursor::new(bytes))
-        .context("WAV parse: not a valid WAV file")?;
-    let spec = reader.spec();
-    let channels = spec.channels as usize;
-    let source_rate = spec.sample_rate;
-
-    // Read into f32 samples in [-1, 1].
-    let mut interleaved: Vec<f32> = Vec::new();
-    match (spec.sample_format, spec.bits_per_sample) {
-        (hound::SampleFormat::Int, 16) => {
-            for s in reader.samples::<i16>() {
-                interleaved.push(s? as f32 / i16::MAX as f32);
-            }
-        }
-        (hound::SampleFormat::Int, 32) => {
-            for s in reader.samples::<i32>() {
-                interleaved.push(s? as f32 / i32::MAX as f32);
-            }
-        }
-        (hound::SampleFormat::Float, 32) => {
-            for s in reader.samples::<f32>() {
-                interleaved.push(s?);
-            }
-        }
-        other => bail!(
-            "unsupported WAV sample format: {:?} {} bits",
-            other.0,
-            other.1
-        ),
-    };
-
-    // Downmix to mono.
-    let mono: Vec<f32> = if channels == 1 {
-        interleaved
-    } else {
-        let frames = interleaved.len() / channels;
-        let mut mono = Vec::with_capacity(frames);
-        for i in 0..frames {
-            let mut sum = 0.0_f32;
-            for c in 0..channels {
-                sum += interleaved[i * channels + c];
-            }
-            mono.push(sum / channels as f32);
-        }
-        mono
-    };
-
-    // Resample to 16 kHz using linear interpolation.  Cheap, accurate
-    // enough for Whisper at low-res model sizes; for >= small models
-    // operators should provide 16 kHz audio directly.
-    Ok(resample_linear(&mono, source_rate, 16_000))
-}
-
-fn resample_linear(samples: &[f32], source_rate: u32, target_rate: u32) -> Vec<f32> {
-    if source_rate == target_rate || samples.is_empty() {
-        return samples.to_vec();
-    }
-    let ratio = source_rate as f64 / target_rate as f64;
-    let out_len = ((samples.len() as f64) / ratio).ceil() as usize;
-    let mut out = Vec::with_capacity(out_len);
-    for n in 0..out_len {
-        let pos = n as f64 * ratio;
-        let i = pos.floor() as usize;
-        let frac = (pos - i as f64) as f32;
-        let a = samples[i.min(samples.len() - 1)];
-        let b = samples[(i + 1).min(samples.len() - 1)];
-        out.push(a + (b - a) * frac);
-    }
-    out
-}
+/// Samples a second that Whisper hears.
+const SAMPLE_RATE: u32 = 16_000;
 
 impl Engine for WhisperEngine {
     fn name(&self) -> &'static str {
@@ -247,14 +170,14 @@ impl Engine for WhisperEngine {
         })?;
         let ctx = self.load_or_get(model, &path)?;
         let audio_started = Instant::now();
-        let audio = decode_inline_audio(&stt.input_url)
+        let audio = crate::sound::speech_of(&stt.input_url, SAMPLE_RATE)
             .context("the input audio cannot be decoded")
             .inspect_err(|e| {
                 warn!(
                     target: TRACE_TARGET,
                     op = "decode_audio",
                     elapsed_ms = audio_started.elapsed().as_millis() as u64,
-                    error = %e,
+                    error = %format!("{e:#}"),
                     "audio decode failed"
                 );
             })?;
@@ -460,68 +383,5 @@ mod tests {
             logs.contains("dropping it from the transcript"),
             "expected drop message: {logs}"
         );
-    }
-
-    #[test]
-    fn resample_linear_passes_through_when_rates_match() {
-        let samples = vec![0.1, 0.2, 0.3];
-        let out = resample_linear(&samples, 16_000, 16_000);
-        assert_eq!(out, samples);
-    }
-
-    #[test]
-    fn resample_linear_downsamples_to_target_length() {
-        let samples: Vec<f32> = (0..3200).map(|i| (i as f32) / 3200.0).collect();
-        let out = resample_linear(&samples, 16_000, 8_000);
-        assert_eq!(out.len(), 1600);
-    }
-
-    #[test]
-    fn decode_wav_round_trips_mono_16bit_to_f32() {
-        // Synthesise 0.1 s of sine wave at 16 kHz, encode WAV, decode.
-        let mut buf = std::io::Cursor::new(Vec::<u8>::new());
-        {
-            let spec = hound::WavSpec {
-                channels: 1,
-                sample_rate: 16_000,
-                bits_per_sample: 16,
-                sample_format: hound::SampleFormat::Int,
-            };
-            let mut writer = hound::WavWriter::new(&mut buf, spec).unwrap();
-            for i in 0..1600 {
-                let t = i as f32 / 16_000.0;
-                let s = (t * 2.0 * std::f32::consts::PI * 440.0).sin();
-                writer
-                    .write_sample((s * 0.4 * i16::MAX as f32) as i16)
-                    .unwrap();
-            }
-            writer.finalize().unwrap();
-        }
-        let bytes = buf.into_inner();
-        let samples = decode_wav_to_mono_16khz(&bytes).unwrap();
-        assert_eq!(samples.len(), 1600);
-        assert!(samples.iter().any(|s| s.abs() > 0.1));
-    }
-
-    #[test]
-    fn inline_audio_is_decoded_and_an_address_is_never_opened() {
-        use base64::Engine as _;
-        let spec = hound::WavSpec {
-            channels: 1,
-            sample_rate: 16_000,
-            bits_per_sample: 16,
-            sample_format: hound::SampleFormat::Int,
-        };
-        let tmp = tempfile::tempdir().unwrap();
-        let path = tmp.path().join("clip.wav");
-        let mut writer = hound::WavWriter::create(&path, spec).unwrap();
-        for _ in 0..1600 {
-            writer.write_sample(0_i16).unwrap();
-        }
-        writer.finalize().unwrap();
-        let clip = base64::engine::general_purpose::STANDARD.encode(std::fs::read(&path).unwrap());
-        let samples = decode_inline_audio(&format!("data:audio/wav;base64,{clip}")).unwrap();
-        assert_eq!(samples.len(), 1600);
-        assert!(decode_inline_audio(&format!("file://{}", path.display())).is_err());
     }
 }

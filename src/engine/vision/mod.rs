@@ -12,10 +12,8 @@ pub mod onnx;
 pub mod postprocess;
 pub mod preprocess;
 
-use std::io::Cursor;
-
 use anyhow::{bail, Context, Result};
-use image::{ImageDecoder, ImageReader, RgbImage};
+use image::{ImageDecoder, Limits, RgbImage};
 use serde::Serialize;
 
 use crate::catalog::CatalogModel;
@@ -366,11 +364,7 @@ pub fn assess(model: &dyn VisionModel, picture: &RgbImage) -> Result<f32> {
 /// Decode a PNG, JPEG or WebP picture to RGB, turned upright as its EXIF orientation says
 /// (camera pictures are often stored on their side).
 pub fn decode_picture(bytes: &[u8]) -> Result<RgbImage> {
-    let mut decoder = ImageReader::new(Cursor::new(bytes))
-        .with_guessed_format()
-        .context("reading the picture")?
-        .into_decoder()
-        .context("the picture is no PNG, JPEG or WebP")?;
+    let mut decoder = crate::vision::decoder_within(bytes, &mut Limits::default())?;
     let orientation = decoder
         .orientation()
         .context("reading the picture's orientation")?;
@@ -383,12 +377,33 @@ pub fn decode_picture(bytes: &[u8]) -> Result<RgbImage> {
 mod tests {
     use super::*;
     use crate::test_support::{vision_defaults as defaults, vision_model, CannedVision as Canned};
+    use std::io::Cursor;
 
     fn detector_spec() -> VisionSpec {
         let mut d = defaults(VisionTask::Detect, &["animal", "person", "vehicle"]);
         d.animal_labels = Some(vec!["animal".into()]);
         d.min_confidence = Some(0.2);
         VisionSpec::from_model(&vision_model("md", 100, d), None).unwrap()
+    }
+
+    /// A PNG that says it is `side` by `side` and holds no pixels.
+    fn png_claiming(side: u32) -> Vec<u8> {
+        let mut png = Vec::new();
+        image::RgbImage::new(1, 1)
+            .write_to(&mut Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        png[16..20].copy_from_slice(&side.to_be_bytes());
+        png[20..24].copy_from_slice(&side.to_be_bytes());
+        let mut crc = flate2::Crc::new();
+        crc.update(&png[12..29]);
+        png[29..33].copy_from_slice(&crc.sum().to_be_bytes());
+        png
+    }
+
+    #[test]
+    fn a_small_file_that_claims_a_giant_picture_is_refused_by_its_size() {
+        let err = decode_picture(&png_claiming(65_000)).unwrap_err();
+        assert!(format!("{err:#}").contains("too large"), "{err:#}");
     }
 
     #[test]
