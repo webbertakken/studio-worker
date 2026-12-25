@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.4.69](https://github.com/webbertakken/studio-worker/compare/studio-worker-v0.4.68...studio-worker-v0.4.69) (2026-12-25)
+
+
+### Features
+
+* a waiting worker shows the code to compare ([#385](https://github.com/webbertakken/studio-worker/issues/385)) ([ecfbf24](https://github.com/webbertakken/studio-worker/commit/ecfbf24b25a4eca630cc2b3d191b837da3f5517b))
+
+
+### Bug Fixes
+
+* a task's sizes have a most ([#384](https://github.com/webbertakken/studio-worker/issues/384)) ([c52d07f](https://github.com/webbertakken/studio-worker/commit/c52d07f8d71e75038353f12475232a6d44bd7f7d))
+
 ## [0.4.68](https://github.com/webbertakken/studio-worker/compare/studio-worker-v0.4.67...studio-worker-v0.4.68) (2026-12-25)
 
 
