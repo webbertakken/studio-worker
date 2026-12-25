@@ -326,8 +326,10 @@ impl Keeper {
             }
             let now_held = self.held_back();
             if now_held != held {
+                if now_held.is_none() != held.is_none() {
+                    program.tell(&serde_json::json!({ "take": now_held.is_none() }));
+                }
                 held = now_held;
-                program.tell(&serde_json::json!({ "take": held.is_none() }));
                 tracing::info!(target: TRACE_TARGET, op = "lending", step = "take", held_back = held, "whether it takes jobs changed");
                 self.show_doing(said.as_ref(), held);
             }
@@ -381,8 +383,12 @@ impl Keeper {
         if self.paused.load(Ordering::SeqCst) {
             return Some("this worker is paused");
         }
-        let only_when_idle = self.lending.kept().only_when_idle;
-        holds_back(only_when_idle, *self.presence.lock()).then_some("this computer is in use")
+        let presence = *self.presence.lock();
+        let why = match presence {
+            Some(_) => "this computer is in use",
+            None => "it cannot be told whether this computer is in use",
+        };
+        holds_back(self.lending.kept().only_when_idle, presence).then_some(why)
     }
 
     // --- Turned off ----------------------------------------------------------------------

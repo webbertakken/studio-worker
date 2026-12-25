@@ -226,6 +226,12 @@ fn it_takes_no_jobs_while_paused_or_while_somebody_is_there() {
     let status = scene.until_phase(LendingPhase::HeldBack);
     assert_eq!(status.detail.as_deref(), Some("this computer is in use"));
 
+    *scene.daemon.presence.lock() = None;
+    let unknown = "it cannot be told whether this computer is in use";
+    scene.until("told so", |status| {
+        status.detail.as_deref() == Some(unknown)
+    });
+
     *scene.daemon.presence.lock() = Some(UserPresence::Idle);
     scene.until_phase(LendingPhase::Ready);
 

@@ -35,9 +35,12 @@ Config has a card **Lend to Spinner**, applied and stored at once.
 - **Lend to Spinner**: the switch, off by default. Someone at this computer turns it on; nothing else does.
 - **Lender code**, with **Join**: shown while the switch is on and this computer has not joined a main.
 - **Only when I'm not using this computer**: off by default. It reads the [user presence](user-presence.md).
-- **State**: one line that says what it does now, or what it needs.
+- **State**: one line that says what it does now, or what it needs. A text that is no lender code is told there at
+  once, and stays in the field.
 - A button when the state asks for one: **Install** for Windows Subsystem for Linux, and, once lending is off,
   **Remove the Linux environment**.
+
+![The card, from the lender code to a running job, and off again](../screenshots/lend-to-spinner.png)
 
 ## What it goes through
 

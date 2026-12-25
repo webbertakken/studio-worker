@@ -5,6 +5,7 @@
 use eframe::egui;
 
 use crate::daemon_link::Action;
+use crate::lending::lender_code::{LenderCode, LenderCodeError};
 use crate::lending::wire::{LendingChange, LendingPhase, LendingStatus};
 
 use super::super::theme::{Palette, Tone};
@@ -14,6 +15,19 @@ use super::super::widgets;
 #[derive(Default)]
 pub struct LendingCard {
     code: String,
+    /// Why what was entered is no lender code, until it is changed.
+    refusal: Option<LenderCodeError>,
+}
+
+impl LendingCard {
+    /// The person is done with the code: the change to send, unless it is none.
+    fn enter(&mut self) -> Option<LendingChange> {
+        self.refusal = LenderCode::parse(&self.code).err();
+        self.refusal.is_none().then(|| LendingChange {
+            code: Some(std::mem::take(&mut self.code)),
+            ..LendingChange::default()
+        })
+    }
 }
 
 /// What a state asks of the person, as one button.
@@ -49,7 +63,7 @@ pub fn state_line(status: &LendingStatus) -> (String, Tone) {
             None => ("Off".into(), Tone::Neutral),
         },
         LendingPhase::NeedsCode => match &status.detail {
-            Some(detail) => (detail.clone(), Tone::Bad),
+            Some(detail) => (sentence(detail), Tone::Bad),
             None => (
                 "Paste a lender code. Spinner makes one on its Register page.".into(),
                 Tone::Busy,
@@ -103,6 +117,13 @@ pub fn state_line(status: &LendingStatus) -> (String, Tone) {
     }
 }
 
+/// `text` with a capital, for one that stands by itself.
+fn sentence(text: &str) -> String {
+    let mut letters = text.chars();
+    let first = letters.next().into_iter().flat_map(char::to_uppercase);
+    first.chain(letters).collect()
+}
+
 /// Draw the card.  Answers what the person asked for.
 pub fn render(ui: &mut egui::Ui, status: &LendingStatus, card: &mut LendingCard) -> Option<Action> {
     let mut action = None;
@@ -136,7 +157,7 @@ fn rows(ui: &mut egui::Ui, status: &LendingStatus, card: &mut LendingCard) -> Op
     let label = ui.label("Lend to Spinner");
     let mut on = status.on;
     if ui.checkbox(&mut on, "").labelled_by(label.id).changed() {
-        card.code.clear();
+        *card = LendingCard::default();
         action = change(LendingChange {
             on: Some(on),
             ..LendingChange::default()
@@ -156,14 +177,14 @@ fn rows(ui: &mut egui::Ui, status: &LendingStatus, card: &mut LendingCard) -> Op
                         .desired_width(300.0),
                 )
                 .labelled_by(label.id);
+            if field.changed() {
+                card.refusal = None;
+            }
             let entered = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
             let is_typed = !card.code.trim().is_empty();
             let pressed = widgets::primary_button(ui, "Join", is_typed, 72.0).clicked();
             if is_typed && (pressed || entered) {
-                action = change(LendingChange {
-                    code: Some(std::mem::take(&mut card.code)),
-                    ..LendingChange::default()
-                });
+                action = card.enter().map(Action::Lend);
             }
         });
         ui.end_row();
@@ -183,9 +204,13 @@ fn rows(ui: &mut egui::Ui, status: &LendingStatus, card: &mut LendingCard) -> Op
     }
     ui.end_row();
 
-    ui.label("State");
+    // Level with the first line beside it, however many there are.
+    ui.vertical(|ui| ui.label("State"));
     ui.vertical(|ui| {
-        let (text, tone) = state_line(status);
+        let (text, tone) = match card.refusal {
+            Some(refusal) if ask == Some(Ask::Code) => (sentence(&refusal.to_string()), Tone::Bad),
+            _ => state_line(status),
+        };
         let colour = match tone {
             Tone::Neutral => Palette::of_ui(ui).text,
             tone => Palette::of_ui(ui).tone(tone),
@@ -196,7 +221,9 @@ fn rows(ui: &mut egui::Ui, status: &LendingStatus, card: &mut LendingCard) -> Op
         });
         match ask {
             Some(Ask::InstallWsl) => {
-                if widgets::primary_button(ui, "Install", true, 96.0).clicked() {
+                let install =
+                    |ui: &mut egui::Ui| widgets::primary_button(ui, "Install", true, 96.0);
+                if ui.horizontal(install).inner.clicked() {
                     action = Some(Action::InstallWsl);
                 }
                 let hint =
@@ -205,10 +232,11 @@ fn rows(ui: &mut egui::Ui, status: &LendingStatus, card: &mut LendingCard) -> Op
                 ui.add(egui::Label::new(widgets::muted(ui, hint)).wrap());
             }
             Some(Ask::RemoveEnvironment) => {
-                if widgets::button(ui, "Remove the Linux environment", true, 200.0)
-                    .on_hover_text("frees its disk space; lending again makes a new one")
-                    .clicked()
-                {
+                let remove = |ui: &mut egui::Ui| {
+                    widgets::button(ui, "Remove the Linux environment", true, 200.0)
+                        .on_hover_text("frees its disk space; lending again makes a new one")
+                };
+                if ui.horizontal(remove).inner.clicked() {
                     action = Some(Action::RemoveLendingEnvironment);
                 }
             }
@@ -264,7 +292,7 @@ mod tests {
             ),
             (
                 LendingPhase::NeedsCode,
-                Some("The code has expired"),
+                Some("the code has expired"),
                 "The code has expired",
                 Tone::Bad,
             ),
@@ -349,6 +377,26 @@ mod tests {
             ..status(LendingPhase::Off, None)
         };
         assert_eq!(ask_of(&left_behind), Some(Ask::RemoveEnvironment));
+    }
+
+    #[test]
+    fn a_text_that_is_no_code_stays_in_the_field_with_the_reason() {
+        let mut card = LendingCard {
+            code: "hello".into(),
+            refusal: None,
+        };
+        assert_eq!(card.enter(), None);
+        assert_eq!(card.refusal, Some(LenderCodeError::NotOne));
+        assert_eq!(card.code, "hello");
+        let asks = LendingStatus {
+            main: None,
+            ..status(LendingPhase::NeedsCode, None)
+        };
+        egui::__run_test_ui(|ui| assert!(render(ui, &asks, &mut card).is_none()));
+
+        card.code = crate::test_support::fake_main::FakeMain::start().pasted_code();
+        assert!(card.enter().is_some_and(|change| change.code.is_some()));
+        assert_eq!((card.refusal, card.code.as_str()), (None, ""));
     }
 
     #[test]

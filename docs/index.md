@@ -94,4 +94,5 @@ top-level [`README.md`](../README.md).  For active plans, see
 [Worker (waiting for approval)](screenshots/worker-register.png) ·
 [Logs](screenshots/logs.png) ·
 [Config](screenshots/config.png) ·
+[Lend to Spinner](screenshots/lend-to-spinner.png) ·
 [Daemon not reachable](screenshots/daemon-unreachable.png)
