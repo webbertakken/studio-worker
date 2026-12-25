@@ -39,6 +39,11 @@ jobs:
             echo "::error::the CUDA build needs no secret: drop 'secrets: inherit'"
             exit 1
           fi
+          if grep 'gh release create' "$release" | grep -q -e '--target'; then
+            echo "::error::a release names its tag, not a commit: see docs/operations/release.md"
+            exit 1
+          fi
+          grep 'gh release create' "$release" | grep -q -e '--verify-tag'
 
       - name: Install dist
         shell: bash

@@ -190,7 +190,11 @@ the installer step, the signing steps, and one line `host`'s `Cleanup` adds. Aft
    release then ships without the manifest;
 4. re-add `host`'s `permissions` and its two steps after `Cleanup` (`sign`, and the one that runs
    `prove-release.sh`), and drop `secrets: inherit` from `custom-build-cuda`, which needs none;
-5. run `installer.yml` (it also checks the steps are present) and fix any anchor `patch-installer.sh`
+5. in `host`'s `gh release create`, replace `--target "$RELEASE_COMMIT"` with `--verify-tag` and drop
+   `RELEASE_COMMIT`: GitHub refuses a release whose target commit has other workflow files than `main`
+   ([403](https://docs.github.com/en/rest/releases/releases#create-a-release)), which a workflow change
+   merged during the build would cause, and `GITHUB_TOKEN` cannot be given that right;
+6. run `installer.yml` (it also checks the steps are present) and fix any anchor `patch-installer.sh`
    reports.
 
 ## Keys
