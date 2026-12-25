@@ -99,6 +99,7 @@ impl Lending {
             on,
             only_when_idle,
             main,
+            image: _,
         } = self.kept();
         let environment = self.0.wsl.takes_room();
         let desk = self.0.desk.lock();

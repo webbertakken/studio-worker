@@ -146,7 +146,7 @@ impl FakeWsl {
             .collect()
     }
 
-    fn touch(&self, name: &str) {
+    pub fn touch(&self, name: &str) {
         std::fs::write(self.folder().join(name), "").expect("touch");
     }
 

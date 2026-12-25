@@ -16,6 +16,9 @@ pub struct LendingConfig {
     /// The main this computer has joined.  A credential.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub main: Option<Main>,
+    /// What the main called the image the Linux environment was made of.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<String>,
 }
 
 /// The main this computer lends to, and what lets it: never printed whole.
@@ -121,6 +124,7 @@ mod tests {
             on: true,
             only_when_idle: false,
             main: Some(main),
+            image: None,
         };
         let text = toml::to_string(&kept).unwrap();
         assert_eq!(toml::from_str::<LendingConfig>(&text).unwrap(), kept);

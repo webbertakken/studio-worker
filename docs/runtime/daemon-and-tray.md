@@ -194,10 +194,12 @@ Every install method ends with the tray UI running:
     job to end"). Meanwhile the WS session turns new offers away as `busy` ("worker is installing
     an update"), which the studio requeues with no attempt counted, so the running job is the last
     (`UpdateDrain`, `observers.update_pending`).
+  - It waits for [lent jobs](lend-to-spinner.md#running) in the same way (`observers.lent_jobs`): no new one is
+    taken, and those that run are finished first. An install ends them, and their main starts them all over.
   - The job slot is tried every 5 s (`UPDATE_DRAIN_POLL`); once free, the updater holds it and
     installs.
   - A job still running after 30 min (`UPDATE_DRAIN_LIMIT`) is left alone: "gave up waiting"
-    (warn), offers flow again, and the next check tries again.
+    (warn), offers and lent jobs flow again, and the next check tries again.
 - **From source** (`cargo install studio-worker`): run `studio-worker setup` once.
 
 `studio-worker setup`:

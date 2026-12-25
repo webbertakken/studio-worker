@@ -9,13 +9,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use super::main_link::{self, Computer, MainError};
+use super::main_link::{self, Computer, Environment, Image, MainError};
 use super::program::{Doing, Heard, LenderProgram, REPLACED};
 use super::wire::{LendingPhase, Main};
 use super::wsl::{Tools, Wsl};
 use super::{Lending, TRACE_TARGET};
 use crate::control::DaemonControl;
 use crate::presence::{holds_back, PresenceSlot};
+use crate::runtime::WorkerObservers;
 
 /// How long the keeper does as it pleases.
 #[derive(Debug, Clone, Copy)]
@@ -53,6 +54,10 @@ pub struct Keeper {
     pub computer: Computer,
     /// The worker's own pause.
     pub paused: Arc<AtomicBool>,
+    /// The worker waits to be updated, which ends the program.
+    pub update_pending: Arc<AtomicBool>,
+    /// What it tells the updater: jobs run, or may start at any moment.
+    pub lent_jobs: Arc<AtomicBool>,
     pub presence: PresenceSlot,
     /// The daemon ends.
     pub stop: Arc<AtomicBool>,
@@ -85,7 +90,7 @@ struct Memory {
 
 /// Start the keeper of `control`'s daemon and give the daemon its [`Lending`]; nothing on a
 /// computer that cannot lend.
-pub fn start(control: &mut DaemonControl, presence: &PresenceSlot) -> Option<Running> {
+pub fn start(control: &mut DaemonControl, observers: &WorkerObservers) -> Option<Running> {
     let tools = Tools::of_this_computer()?;
     let folder = super::environment_folder(&control.config_path);
     let lending = Lending::new(
@@ -99,7 +104,9 @@ pub fn start(control: &mut DaemonControl, presence: &PresenceSlot) -> Option<Run
         lending: lending.clone(),
         computer: Computer::this_one(),
         paused: control.paused.clone(),
-        presence: presence.clone(),
+        update_pending: observers.update_pending.clone(),
+        lent_jobs: observers.lent_jobs.clone(),
+        presence: observers.user_presence.clone(),
         stop: control.stop.clone(),
         log,
         timing: Timing::default(),
@@ -266,36 +273,75 @@ impl Keeper {
 
     fn see_to_environment(&self, main: &Main) -> Result<(), Halt> {
         let wsl = &self.lending.0.wsl;
-        if wsl.has_environment().map_err(Halt::Failed)? {
-            return Ok(());
-        }
+        let is_there = wsl.has_environment().map_err(Halt::Failed)?;
         let image = wsl.image_file();
-        let made = self.fetch_image(main, &image).and_then(|()| {
-            self.lending.show(LendingPhase::Importing, 0, None);
-            wsl.import(&image).map_err(Halt::Failed)
-        });
+        let made = match self.fetch_image(main, is_there, &image) {
+            Ok(Image::Same) => return Ok(()),
+            // The one that is there does until the main can be asked.
+            Err(Halt::Failed(why)) if is_there => {
+                tracing::warn!(target: TRACE_TARGET, op = "lending", step = "failed", error = %why, "it is not known whether the Linux environment is the newest");
+                Ok(())
+            }
+            Err(halt) => Err(halt),
+            Ok(Image::Fetched { name, .. }) => self.import(is_there, &image, name),
+        };
         if let Err(e) = std::fs::remove_file(&image) {
             tracing::debug!(target: TRACE_TARGET, op = "lending", error = %e, "no image to remove");
         }
         made
     }
 
-    fn fetch_image(&self, main: &Main, image: &std::path::Path) -> Result<(), Halt> {
+    /// Make the environment of a fetched image, in the place of one of another.
+    fn import(
+        &self,
+        is_there: bool,
+        image: &std::path::Path,
+        name: Option<String>,
+    ) -> Result<(), Halt> {
+        let wsl = &self.lending.0.wsl;
+        self.lending.show(LendingPhase::Importing, 0, None);
+        if is_there {
+            wsl.remove().map_err(Halt::Failed)?;
+            tracing::info!(target: TRACE_TARGET, op = "lending", step = "removed", "the Linux environment makes way for a newer one");
+        }
+        wsl.import(image).map_err(Halt::Failed)?;
+        self.keep(|kept| kept.image.clone_from(&name));
+        Ok(())
+    }
+
+    fn fetch_image(
+        &self,
+        main: &Main,
+        is_there: bool,
+        image: &std::path::Path,
+    ) -> Result<Image, Halt> {
+        let made_of = self.lending.kept().image;
+        let environment = match is_there {
+            true => Environment::Of(made_of.as_deref()),
+            false => Environment::None,
+        };
         let show = |bytes: u64| {
             let far = format!("{} MB", bytes / 1_000_000);
             self.lending.show(LendingPhase::Fetching, 0, Some(far));
         };
-        self.lending.show(LendingPhase::Fetching, 0, None);
+        let phase = match is_there {
+            true => LendingPhase::Connecting,
+            false => LendingPhase::Fetching,
+        };
+        self.lending.show(phase, 0, None);
         let folder = image.parent().unwrap_or(image);
         std::fs::create_dir_all(folder)
             .map_err(|e| Halt::Failed(format!("{}: {e}", folder.display())))?;
-        let fetched = main_link::fetch_image(main, image, &mut |bytes| show(bytes), &|| {
-            self.ends() || !self.lending.kept().on
-        });
+        let fetched =
+            main_link::fetch_image(main, &environment, image, &mut |bytes| show(bytes), &|| {
+                self.ends() || !self.lending.kept().on
+            });
         match fetched {
-            Ok(bytes) => {
-                tracing::info!(target: TRACE_TARGET, op = "lending", step = "fetched", bytes, "the Linux environment's image is here");
-                Ok(())
+            Ok(image) => {
+                if let Image::Fetched { bytes, .. } = &image {
+                    tracing::info!(target: TRACE_TARGET, op = "lending", step = "fetched", bytes, "the Linux environment's image is here");
+                }
+                Ok(image)
             }
             Err(MainError::Unwanted) => Err(Halt::Wish),
             Err(forgotten @ MainError::Forgotten) => Err(Halt::Refused(forgotten.to_string())),
@@ -306,6 +352,13 @@ impl Keeper {
     // --- The program ---------------------------------------------------------------------
 
     fn run_program(&self, main: &Main, memory: &mut Memory) -> Result<Halt, Halt> {
+        self.lent_jobs.store(true, Ordering::SeqCst);
+        let end = self.watch_program(main, memory);
+        self.lent_jobs.store(false, Ordering::SeqCst);
+        end
+    }
+
+    fn watch_program(&self, main: &Main, memory: &mut Memory) -> Result<Halt, Halt> {
         self.lending.show(LendingPhase::Connecting, 0, None);
         let mut program = LenderProgram::start(self.lending.0.wsl.lender_program(), &self.log)
             .map_err(|e| Halt::Failed(format!("the lender program cannot be started: {e}")))?;
@@ -326,6 +379,9 @@ impl Keeper {
             }
             let now_held = self.held_back();
             if now_held != held {
+                if now_held.is_none() {
+                    self.lent_jobs.store(true, Ordering::SeqCst);
+                }
                 if now_held.is_none() != held.is_none() {
                     program.tell(&serde_json::json!({ "take": now_held.is_none() }));
                 }
@@ -334,11 +390,19 @@ impl Keeper {
                 self.show_doing(said.as_ref(), held);
             }
             match program.hear(self.timing.tick) {
-                Heard::Nothing => {}
+                // Told to take none, it has had a tick to say that one came just before.
+                Heard::Nothing => {
+                    let running = said.as_ref().is_some_and(|said| said.jobs > 0);
+                    self.lent_jobs
+                        .store(held.is_none() || running, Ordering::SeqCst);
+                }
                 Heard::Ended => break,
                 Heard::Said(news) => {
                     if news.state == Doing::Refused {
                         refusal = Some(news.detail.clone().unwrap_or_default());
+                    }
+                    if news.jobs > 0 {
+                        self.lent_jobs.store(true, Ordering::SeqCst);
                     }
                     said = Some(news);
                     self.show_doing(said.as_ref(), held);
@@ -382,6 +446,9 @@ impl Keeper {
     fn held_back(&self) -> Option<&'static str> {
         if self.paused.load(Ordering::SeqCst) {
             return Some("this worker is paused");
+        }
+        if self.update_pending.load(Ordering::SeqCst) {
+            return Some("an update waits");
         }
         let presence = *self.presence.lock();
         let why = match presence {

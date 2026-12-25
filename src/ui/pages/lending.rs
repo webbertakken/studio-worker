@@ -177,6 +177,7 @@ fn rows(ui: &mut egui::Ui, status: &LendingStatus, card: &mut LendingCard) -> Op
                         .desired_width(300.0),
                 )
                 .labelled_by(label.id);
+            widgets::paste_menu(&field);
             if field.changed() {
                 card.refusal = None;
             }

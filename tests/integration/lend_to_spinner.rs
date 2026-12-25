@@ -36,6 +36,8 @@ struct Scene {
 struct Daemon {
     lending: Lending,
     paused: Arc<AtomicBool>,
+    update_pending: Arc<AtomicBool>,
+    lent_jobs: Arc<AtomicBool>,
     presence: PresenceSlot,
     stop: Arc<AtomicBool>,
     running: Option<Running>,
@@ -48,7 +50,7 @@ impl Daemon {
             config_path.clone(),
             windows.wsl(),
         );
-        let (paused, presence, stop) = Default::default();
+        let (paused, update_pending, lent_jobs, presence, stop) = Default::default();
         let keeper = Keeper {
             lending: lending.clone(),
             computer: Computer {
@@ -57,6 +59,8 @@ impl Daemon {
                 memory_bytes: 64 << 30,
             },
             paused: Arc::clone(&paused),
+            update_pending: Arc::clone(&update_pending),
+            lent_jobs: Arc::clone(&lent_jobs),
             presence: PresenceSlot::clone(&presence),
             stop: Arc::clone(&stop),
             log: config_path.with_file_name("lender.log"),
@@ -65,6 +69,8 @@ impl Daemon {
         Self {
             lending,
             paused,
+            update_pending,
+            lent_jobs,
             presence,
             stop,
             running: Some(keeper.spawn().unwrap()),
@@ -153,9 +159,17 @@ impl Scene {
         self.windows.heard()
     }
 
+    fn times_called(&self, start: &str) -> usize {
+        let calls = self.windows.calls();
+        calls.iter().filter(|call| call.starts_with(start)).count()
+    }
+
     fn times_started(&self) -> usize {
-        let starts = |call: &&String| call.starts_with("wsl -d Spinner-Lender --cd / --exec");
-        self.windows.calls().iter().filter(starts).count()
+        self.times_called("wsl -d Spinner-Lender --cd / --exec")
+    }
+
+    fn times_imported(&self) -> usize {
+        self.times_called("wsl --import Spinner-Lender")
     }
 }
 
@@ -208,8 +222,53 @@ fn a_daemon_that_starts_again_goes_on_without_fetching_anything() {
     scene.restart_the_daemon();
     scene.until_phase(LendingPhase::Ready);
     assert_eq!(scene.times_started(), 2);
-    assert_eq!(scene.spinner.routes().len(), 2, "joined and fetched once");
+    assert_eq!(scene.times_imported(), 1);
     assert_eq!(scene.heard(3)[2], json!({ "stop": true }));
+}
+
+/// The tools jobs find there come with the image, and nobody else renews it.
+#[test]
+fn an_environment_of_an_older_image_is_made_anew_between_two_programs() {
+    let mut scene = Scene::on(FakeWsl::ready());
+    scene.join();
+    scene.until_phase(LendingPhase::Ready);
+    assert_eq!(scene.config().lending.image.as_deref(), Some("image-1"));
+
+    // A main that is away, or names nothing, changes nothing.
+    let away = Answer::text(502, "nobody home");
+    scene.spinner.answer("GET /api/swarm/lending/image", away);
+    scene.restart_the_daemon();
+    scene.until_phase(LendingPhase::Ready);
+    scene.spinner.names_its_image(None);
+    scene.restart_the_daemon();
+    scene.until_phase(LendingPhase::Ready);
+    assert_eq!((scene.times_started(), scene.times_imported()), (3, 1));
+
+    scene.spinner.names_its_image(Some("image-2"));
+    scene.restart_the_daemon();
+    scene.until_phase(LendingPhase::Ready);
+    assert_eq!((scene.times_started(), scene.times_imported()), (4, 2));
+    assert_eq!(scene.config().lending.image.as_deref(), Some("image-2"));
+    assert_eq!(
+        scene.windows.distributions(),
+        ["Ubuntu", "Spinner-Lender"],
+        "the old one went, and nobody else's"
+    );
+    assert!(!scene.windows.wsl().image_file().exists());
+}
+
+/// One made before images had names is not known to be the newest.
+#[test]
+fn an_environment_nobody_knows_the_image_of_is_made_anew() {
+    let mut scene = Scene::on(FakeWsl::ready());
+    scene.spinner.names_its_image(None);
+    scene.join();
+    scene.until_phase(LendingPhase::Ready);
+    assert_eq!(scene.config().lending.image, None);
+    scene.spinner.names_its_image(Some("image-1"));
+    scene.restart_the_daemon();
+    scene.until_phase(LendingPhase::Ready);
+    assert_eq!(scene.times_imported(), 2);
 }
 
 #[test]
@@ -244,6 +303,47 @@ fn it_takes_no_jobs_while_paused_or_while_somebody_is_there() {
         .filter_map(|line| line["take"].as_bool())
         .collect();
     assert_eq!(takes, [true, false, true, false]);
+}
+
+/// An update ends the daemon and the program with it, so it waits until nothing is lost by that.
+#[test]
+fn a_job_that_runs_is_finished_before_an_update_and_none_starts() {
+    let scene = Scene::on(FakeWsl::ready());
+    scene.windows.lender_program(
+        r#"#!/bin/sh
+echo '{"state":"running","jobs":1}'
+while read -r line; do
+  printf '%s\n' "$line" >> "$1/heard"
+  case "$line" in
+    *'"stop"'*) exit 0 ;;
+    *'"take":false'*) while [ ! -e "$1/job-done" ]; do sleep 0.01; done
+      echo '{"state":"ready","jobs":0}' ;;
+  esac
+done
+"#,
+    );
+    let lent = || scene.daemon.lent_jobs.load(Ordering::SeqCst);
+    assert!(!lent());
+    scene.join();
+    scene.until_phase(LendingPhase::Running);
+    assert!(lent());
+
+    scene.daemon.update_pending.store(true, Ordering::SeqCst);
+    let status = scene.until("held back", |status| status.detail.is_some());
+    assert_eq!(status.phase, LendingPhase::Running);
+    assert_eq!(status.detail.as_deref(), Some("an update waits"));
+    assert!(lent());
+
+    scene.windows.touch("job-done");
+    scene.until_phase(LendingPhase::HeldBack);
+    scene.until("at rest", |_| !lent());
+
+    // It came to nothing: jobs may come again.
+    scene.daemon.update_pending.store(false, Ordering::SeqCst);
+    scene.until("lending again", |_| lent());
+    scene.turn(false);
+    scene.until_phase(LendingPhase::Off);
+    assert!(!lent());
 }
 
 #[test]

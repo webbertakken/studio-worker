@@ -34,6 +34,7 @@ Config has a card **Lend to Spinner**, applied and stored at once.
 
 - **Lend to Spinner**: the switch, off by default. Someone at this computer turns it on; nothing else does.
 - **Lender code**, with **Join**: shown while the switch is on and this computer has not joined a main.
+  It is pasted with the keyboard or the field's right-click menu, as in every text field of the window.
 - **Only when I'm not using this computer**: off by default. It reads the [user presence](user-presence.md).
 - **State**: one line that says what it does now, or what it needs. A text that is no lender code is told there at
   once, and stays in the field.
@@ -72,6 +73,10 @@ again goes on where it was.
 - The environment lives in `spinner-lender` in the per-user local data folder, or beside a config
   named with `--config`. No other distribution is read, changed or stopped.
 - The image is deleted once it is imported. An environment someone removed by hand is made again.
+- The main names its image (`ETag`), and the name is kept in `config.toml` once it is imported. Before each start of the
+  program the main is asked for the image unless it still has that name (`If-None-Match`).
+  When it has another, that one is fetched, the old environment goes, and the new one is imported.
+  A main that is away, or that names no image, changes nothing.
 
 ## Joining
 
@@ -114,6 +119,8 @@ How it ends says what comes next:
 - A replacement that ends with 75 before it has settled counts as failing.
 - The daemon's end closes the program's standard input, and so ends it: its jobs start again on the main.
   A daemon that updated itself starts the program again.
+- An update waits for the jobs that run, as it does for the worker's own, and none is taken meanwhile
+  ([when the auto-updater checks](daemon-and-tray.md)).
 
 ## Turning it off
 

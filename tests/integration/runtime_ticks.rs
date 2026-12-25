@@ -205,6 +205,41 @@ async fn auto_update_tick_waits_for_the_running_job_then_installs() {
         .any(|e| e.message.contains("waits for the running job to end")));
 }
 
+/// An update once ended a lent test run after four minutes.  It waits for those jobs as well, and
+/// takes nothing new until the worker has started again or the install has failed.
+#[tokio::test]
+async fn auto_update_tick_waits_for_lent_jobs_and_holds_back_during_the_install() {
+    let (_feed, url) = newer_feed().await;
+    let mut cfg = registered_cfg("http://api.invalid");
+    cfg.auto_update_enabled = true;
+    cfg.auto_update_feed = url;
+    let logs = Arc::new(Mutex::new(Vec::new()));
+    let gate = JobGate::new();
+    let pending = Arc::new(AtomicBool::new(false));
+    let lent = Arc::new(AtomicBool::new(true));
+    let drain = drain_for_tests(&pending, Duration::from_millis(50)).with_lent_jobs(lent.clone());
+    let decision = auto_update_tick(&cfg, &gate, &drain, &logs).await;
+    assert_eq!(decision, AutoUpdateDecision::SkippedBusy);
+    assert!(!pending.load(Ordering::SeqCst), "work flows again");
+    assert!(gate.try_reserve().is_some(), "the slot was not kept");
+
+    let (watched, ending) = (pending.clone(), lent.clone());
+    let job = std::thread::spawn(move || {
+        while !watched.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        ending.store(false, Ordering::SeqCst);
+    });
+    let drain = drain_for_tests(&pending, Duration::from_secs(5)).with_lent_jobs(lent);
+    let decision = auto_update_tick(&cfg, &gate, &drain, &logs).await;
+    job.join().unwrap();
+    assert!(
+        matches!(decision, AutoUpdateDecision::UpdateError(_)),
+        "{decision:?}"
+    );
+    assert!(!pending.load(Ordering::SeqCst));
+}
+
 /// A job that outlasts the wait: the update gives up until the next check, and offers flow again.
 #[tokio::test]
 async fn auto_update_tick_gives_up_waiting_for_a_long_job() {
@@ -290,7 +325,7 @@ async fn spawn_auto_updater_throttles_then_checks_until_stopped() {
         stop.clone(),
         logs,
         busy,
-        Arc::new(AtomicBool::new(false)),
+        UpdateDrain::new(Arc::new(AtomicBool::new(false))),
         schedule,
     );
 
