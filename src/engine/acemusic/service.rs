@@ -539,11 +539,6 @@ impl HttpClient {
             .ok()
             .and_then(|v| v.get("error").and_then(Value::as_str).map(str::to_string))
             .unwrap_or_else(|| text.chars().take(300).collect());
-        if status == reqwest::StatusCode::BAD_REQUEST {
-            bail!(Refusal(format!(
-                "the music service refused {what}: {reason}"
-            )));
-        }
         bail!("the music service answered {what} with {status}: {reason}")
     }
 
@@ -583,7 +578,23 @@ impl ServiceClient for HttpClient {
     }
 
     fn create(&self, port: u16, body: &Value) -> Result<String> {
-        let answer = self.post(port, "/api/sessions", body, "for a song")?;
+        let what = "for a song";
+        let response = self
+            .http
+            .post(Self::url(port, "/api/sessions"))
+            .json(body)
+            .send()
+            .context("asking the music service for a song")?;
+        // Only here does a 400 speak of the request, which no other try changes.  Of a song already
+        // taken it says the service lost it, and another try makes it.
+        let refused = response.status() == reqwest::StatusCode::BAD_REQUEST;
+        let answer: Value = Self::checked(response, what)
+            .map_err(|error| match refused {
+                true => anyhow!(Refusal(error.to_string())),
+                false => error,
+            })?
+            .json()
+            .context("the music service answered for a song without JSON")?;
         answer
             .get("id")
             .and_then(Value::as_str)
@@ -1270,7 +1281,7 @@ mod tests {
         }
 
         #[tokio::test(flavor = "multi_thread")]
-        async fn a_400_is_a_refusal_and_other_failures_name_their_status() {
+        async fn only_a_refused_request_is_a_refusal_and_other_failures_name_their_status() {
             let server = MockServer::start().await;
             Mock::given(method("POST"))
                 .and(path("/api/sessions"))
@@ -1290,12 +1301,22 @@ mod tests {
                 .respond_with(ResponseTemplate::new(200))
                 .mount(&server)
                 .await;
+            Mock::given(method("GET"))
+                .and(path("/api/sessions/lost/events"))
+                .respond_with(
+                    ResponseTemplate::new(400).set_body_json(json!({ "error": "no such session" })),
+                )
+                .mount(&server)
+                .await;
             let port = port_of(&server);
             tokio::task::spawn_blocking(move || {
                 let client = HttpClient::new();
                 let refused = client.create(port, &json!({})).unwrap_err();
                 assert!(refused.downcast_ref::<Refusal>().is_some());
                 assert!(refused.to_string().contains("caption is required"));
+                let lost = client.events(port, "lost", 0).unwrap_err();
+                assert!(lost.downcast_ref::<Refusal>().is_none());
+                assert!(lost.to_string().contains("no such session"), "{lost}");
                 let busy = client.audio(port, "abc", "flac").unwrap_err();
                 assert!(busy.downcast_ref::<Refusal>().is_none());
                 assert!(busy.to_string().contains("503"), "{busy}");
