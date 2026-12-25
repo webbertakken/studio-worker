@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.65](https://github.com/webbertakken/studio-worker/compare/studio-worker-v0.4.64...studio-worker-v0.4.65) (2026-12-25)
+
+
+### Bug Fixes
+
+* a varied sound is told whole seconds ([#376](https://github.com/webbertakken/studio-worker/issues/376)) ([e9affe8](https://github.com/webbertakken/studio-worker/commit/e9affe8f470d132d41e67ed09979bd994c43b06d))
+
 ## [0.4.64](https://github.com/webbertakken/studio-worker/compare/studio-worker-v0.4.63...studio-worker-v0.4.64) (2026-12-25)
 
 
