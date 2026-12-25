@@ -24,8 +24,9 @@ use super::{
     notifier::{decide, NotificationPrefs, Notifier, NotifyDecision},
     page::Page,
     pages::{
-        config::{self as config_page, ConfigDraft},
+        config::{self as config_page, ConfigDraft, LendingInputs},
         jobs::{self as jobs_page, JobsContext, JobsState},
+        lending::LendingCard,
         logs::{self as logs_page, LogFilter},
         models::{self as models_page, ModelAction, ModelsView},
         worker::{self as worker_page, AboutState, UpdateFeed, WorkerAction},
@@ -115,6 +116,7 @@ pub struct App {
     deps: AppDeps,
     page: Page,
     config_draft: ConfigDraft,
+    lending_card: LendingCard,
     pending_save: PendingSave,
     log_filter: LogFilter,
     about_state: AboutState,
@@ -160,6 +162,7 @@ impl App {
             deps,
             page: Page::initial(),
             config_draft,
+            lending_card: LendingCard::default(),
             pending_save: Arc::default(),
             log_filter: LogFilter::default(),
             about_state: AboutState::default(),
@@ -546,12 +549,26 @@ impl App {
     fn render_config(&mut self, ui: &mut egui::Ui) {
         let live = self.deps.replica.cfg.lock().clone();
         self.config_draft.follow(&live);
+        let lending = self
+            .deps
+            .replica
+            .status
+            .lock()
+            .as_ref()
+            .and_then(|s| s.lending.clone());
         let outcome = config_page::render(
             ui,
             &mut self.config_draft,
             &self.deps.config_path,
             &mut self.prefs,
+            lending.as_ref().map(|status| LendingInputs {
+                status,
+                card: &mut self.lending_card,
+            }),
         );
+        if let Some(action) = outcome.lending {
+            self.deps.actions.run(action);
+        }
         if outcome.prefs_changed {
             // A failed save is logged; the preference still applies now.
             let _ = prefs::save(&self.prefs_path, &self.prefs);

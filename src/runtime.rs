@@ -613,7 +613,7 @@ pub async fn run(config_path: Option<&str>) -> Result<()> {
     // A tray-started daemon writes to daemon.log; nothing else rotates it.
     crate::log_trim::spawn(crate::daemon_link::daemon_log_path(&path));
 
-    let control = crate::control::DaemonControl::new(
+    let mut control = crate::control::DaemonControl::new(
         config::shared(cfg),
         path,
         sys::detect_vram_gb().unwrap_or(0.0),
@@ -642,6 +642,7 @@ pub async fn run(config_path: Option<&str>) -> Result<()> {
             }
         },
     );
+    let keeper = crate::lending::keeper::start(&mut control, &observers.user_presence);
     // A tray UI that vanished (crashed, killed, lost with its session bus) comes back.
     #[cfg(feature = "ui")]
     crate::tray_watchdog::spawn(control.clone());
@@ -667,6 +668,9 @@ pub async fn run(config_path: Option<&str>) -> Result<()> {
         let _ = handle.join();
     }
     presence_monitor.abort();
+    if let Some(keeper) = keeper {
+        keeper.settle();
+    }
     crate::engine::warm::evict_started("shutdown");
     outcome
 }

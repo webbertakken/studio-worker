@@ -182,9 +182,11 @@ zbus = { version = "6", default-features = false, features = ["tokio"] }
 # winreg is a tiny pure-FFI wrapper over advapi32 (always present on
 # Windows), so it's a plain target dep — no feature gate, no system libs.
 # system-idle-time wraps `GetLastInputInfo` for user presence.
+# windows-sys: how much memory this computer has (`GlobalMemoryStatusEx`), for Lend to Spinner.
 [target.'cfg(target_os = "windows")'.dependencies]
 winreg = "0.56"
 system-idle-time = { version = "1.0.4", default-features = false }
+windows-sys = { version = "0.101", features = ["Win32_System_SystemInformation"] }
 
 # In-process llama.cpp LLM — gated OFF Windows.  llama-cpp-2 0.1.x builds
 # llama.cpp via cmake (which links the dynamic MSVC CRT and ignores

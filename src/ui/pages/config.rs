@@ -4,7 +4,7 @@
 //! answer comes back through [`ConfigDraft::saved`] or
 //! [`ConfigDraft::save_failed`].  The window's own preferences (theme,
 //! reduce motion, notifications) sit on the same page but are applied and
-//! stored at once (see `ui::prefs`).
+//! stored at once (see `ui::prefs`), and so is the card **Lend to Spinner** (see `lending`).
 //!
 //! Internal state (`worker_id`, `auth_token`, `install_id`,
 //! `registration_*`) is deliberately not surfaced here.  The
@@ -15,10 +15,13 @@ use std::path::{Path, PathBuf};
 use eframe::egui;
 
 use crate::config::{self, default_models_root, Config};
+use crate::daemon_link::Action;
+use crate::lending::wire::LendingStatus;
 
 use super::super::prefs::UiPrefs;
 use super::super::theme::{Palette, ThemeChoice, Tone};
 use super::super::widgets;
+use super::lending::{self, LendingCard};
 
 /// Buffer the user is editing.  `dirty` is true when any field
 /// differs from `original`; Save / Reset clear it.
@@ -110,14 +113,23 @@ pub struct ConfigOutcome {
     pub save: Option<Config>,
     /// A window preference changed: apply and store it.
     pub prefs_changed: bool,
+    /// What the person asked of lending.
+    pub lending: Option<Action>,
 }
 
-/// Draw the page.
+/// The card **Lend to Spinner**: what the daemon says, and what is typed in it.
+pub struct LendingInputs<'a> {
+    pub status: &'a LendingStatus,
+    pub card: &'a mut LendingCard,
+}
+
+/// Draw the page.  `lend` is absent on a computer that cannot lend.
 pub fn render(
     ui: &mut egui::Ui,
     draft: &mut ConfigDraft,
     config_path: &Path,
     prefs: &mut UiPrefs,
+    lend: Option<LendingInputs<'_>>,
 ) -> ConfigOutcome {
     let mut outcome = ConfigOutcome::default();
     egui::Panel::bottom("config-footer")
@@ -147,6 +159,9 @@ pub fn render(
                         ),
                     );
                     worker_sections(ui, draft);
+                    if let Some(LendingInputs { status, card }) = lend {
+                        outcome.lending = lending::render(ui, status, card);
+                    }
                     ui.add_space(12.0);
                     outcome.prefs_changed = window_section(ui, prefs);
                     ui.add_space(12.0);
@@ -495,8 +510,16 @@ mod tests {
                 _ => {}
             }
             egui::__run_test_ui(|ui| {
-                let outcome = render(ui, &mut draft, Path::new("/tmp/c.toml"), &mut prefs);
+                let status = LendingStatus::default();
+                let mut card = LendingCard::default();
+                let lend = (step > 0).then_some(LendingInputs {
+                    status: &status,
+                    card: &mut card,
+                });
+                let path = Path::new("/tmp/c.toml");
+                let outcome = render(ui, &mut draft, path, &mut prefs, lend);
                 assert!(outcome.save.is_none() && !outcome.prefs_changed);
+                assert!(outcome.lending.is_none());
             });
         }
     }

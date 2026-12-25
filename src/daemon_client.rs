@@ -12,6 +12,7 @@ use serde::Deserialize;
 
 use crate::daemon_api::{DaemonStatus, EditableConfig, ErrorBody, LogsPage, ModelEntry};
 use crate::job_log::JobLog;
+use crate::lending::wire::LendingChange;
 
 /// Per-request timeout.  Every route the UI calls answers at once; a
 /// daemon that takes longer is treated as unreachable.
@@ -195,6 +196,22 @@ impl DaemonClient {
 
     pub fn reset_registration(&self) -> Result<(), ClientError> {
         self.send(self.post("/daemon/registration/reset")).map(drop)
+    }
+
+    /// Change **Lend to Spinner**; the daemon brings it about after it answered.
+    pub fn change_lending(&self, change: &LendingChange) -> Result<(), ClientError> {
+        let request = self.http.put(format!("{}/daemon/lending", self.url));
+        self.send(request.json(change)).map(drop)
+    }
+
+    /// Agree to WSL being installed.
+    pub fn install_wsl(&self) -> Result<(), ClientError> {
+        self.send(self.post("/daemon/lending/wsl")).map(drop)
+    }
+
+    pub fn remove_lending_environment(&self) -> Result<(), ClientError> {
+        let url = format!("{}/daemon/lending/environment", self.url);
+        self.send(self.http.delete(url)).map(drop)
     }
 
     pub fn shutdown(&self) -> Result<(), ClientError> {

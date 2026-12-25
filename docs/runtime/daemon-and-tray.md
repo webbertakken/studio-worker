@@ -471,6 +471,7 @@ The worker's identity and health on one page (formerly Status and About):
   this computer**, experimental and off by default, see [user presence](user-presence.md)), sent to the daemon
   with **Save** (it validates, saves and applies them); and This window (appearance, reduce motion,
   notifications), applied and stored at once.
+- On Windows also **Lend to Spinner**, applied at once by the daemon ([lend to Spinner](lend-to-spinner.md#the-card)).
 - A footer that never changes height: Save, Reset, and the save state (`Up to date`,
   `Unsaved changes`, `Saving…`, or `Not saved: <the daemon's refusal>`).
 
@@ -537,4 +538,5 @@ selects a job once it shows up, for screenshots and headless inspection.
 | `presence` | `studio_worker::presence` | the user presence changed, or the idle time could not be read |
 | `tally` / `load` / `save` | `studio_worker::job_tally` | a studio job counted; the tally file recovered or could not be saved |
 | `start` / `restart` / `process_died` / `stop` / `cancel` / `output` | `studio_worker::llama_process` | a [llama process](../engines/llama.md#llama-process) started, ended, or wrote outside its protocol |
+| `lending` | `studio_worker::lending` | [lending to a Spinner](lend-to-spinner.md) went on, failed or ended |
 | `memory_ceiling` | `studio_worker::memory_ceiling` | the ceiling in effect at start, the scope's limits set, the launcher unusable |

@@ -42,6 +42,7 @@ pub mod job_progress;
 pub mod job_run;
 pub mod job_tally;
 pub mod legacy_service;
+pub mod lending;
 pub mod lifecycle;
 pub mod llama_process;
 pub mod loaders;

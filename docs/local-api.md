@@ -57,6 +57,9 @@ itself a client of this API (see [daemon control](#daemon-control)).
 | POST   | `/daemon/pause`, `/daemon/resume` | yes | —                      | `{paused}` |
 | GET / PUT | `/daemon/config` | yes | PUT: the editable config              | the editable config (`400 invalid_config`, `500 config_not_saved`) |
 | POST   | `/daemon/registration/reset` | yes | —                             | `202` / `409 not_rejected` |
+| PUT    | `/daemon/lending` | yes | `{on?, onlyWhenIdle?, code?}`             | `202` the `lending` below / `400 no_lender_code`, `404 lending_unsupported`, `409 already_joined` |
+| POST   | `/daemon/lending/wsl` | yes | —                                     | `202`: WSL may be installed / `409 not_now` |
+| DELETE | `/daemon/lending/environment` | yes | —                             | `202`: the Linux environment goes / `409 not_now` while lending is on |
 | POST   | `/daemon/shutdown` | yes | —                                        | `202`; the daemon stops gracefully |
 | POST   | `/voice-sample-tokens` | yes | `{ttlSecs?}` | `{token, expiresAt, scheme, host, port, path, certSha256, certPem}`: a grant to upload takes on the LAN listener ([recordings](#recordings-the-operators-voice)) |
 | GET    | `/voice-samples` | yes | - | `{sets: [{set, positive, nearMiss, speech, seconds, bytes, updatedAt, inTraining}]}` |
@@ -125,6 +128,13 @@ carries a credential:
     "today": { "image": 12, "llm": 3 },      // on the daemon's local day
     "total": { "image": 1204, "llm": 80 },
     "since": "2026-05-12"                    // the day counting began; null before
+  },
+  "lending": {                               // absent on a computer that cannot lend to a Spinner
+    "on": true, "onlyWhenIdle": false,
+    "main": "Desk",                          // the Spinner it joined; null before
+    "phase": "running", "jobs": 2,           // the phases: runtime/lend-to-spinner.md
+    "detail": null,                          // what went wrong, or how far a step is
+    "environment": true                      // its Linux environment takes room here
   }
 }
 ```
@@ -148,6 +158,9 @@ interval of at least 60 s, a non-empty models root), saves it, then applies it.
 A changed `modelsRoot` applies to engines built after a restart; a changed
 `memoryMaxGb` applies at once to a daemon inside `studio-worker.scope` (see
 [memory ceiling](runtime/memory-ceiling.md)).
+
+The `lending` routes answer before anything has come about: the daemon goes on by itself, and the
+status tells how far it is ([lend to Spinner](runtime/lend-to-spinner.md)).
 
 ### Streaming speech-to-text
 
