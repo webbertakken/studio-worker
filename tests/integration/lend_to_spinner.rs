@@ -219,8 +219,11 @@ fn a_computer_without_wsl_goes_all_the_way_with_one_code_one_yes_and_one_restart
     );
     assert_eq!(scene.config().lending.main, Some(main));
     assert!(!scene.windows.wsl().image_file().exists());
-    let log = std::fs::read_to_string(scene.dir.path().join("lender.log")).unwrap();
-    assert_eq!(log, "the program says hello\n");
+    // The thread that empties the program's pipe writes its log, a moment behind.
+    let log = scene.dir.path().join("lender.log");
+    scene.until("kept what the program says", |_| {
+        std::fs::read_to_string(&log).unwrap() == "the program says hello\n"
+    });
 }
 
 #[test]

@@ -1260,6 +1260,9 @@ pub fn is_permanent_failure(e: &anyhow::Error) -> bool {
             || cause.downcast_ref::<crate::sound::Refusal>().is_some()
             || cause.downcast_ref::<crate::music::Refusal>().is_some()
             || cause
+                .downcast_ref::<crate::task_limits::TooMuch>()
+                .is_some()
+            || cause
                 .downcast_ref::<crate::engine::options::OptionRefusal>()
                 .is_some()
             || cause

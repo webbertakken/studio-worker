@@ -1956,7 +1956,17 @@ mod tests {
             ..WorkerObservers::default()
         };
         let h = Harness::start_observed(seeded_catalog(), JobGate::new(), 20.0, observers);
+        let log_path = home.path().join("slots").join("log.jsonl");
+        let logged = |path: &std::path::Path, event: &str| {
+            std::fs::read_to_string(path).is_ok_and(|log| log.contains(event))
+        };
+        let in_line = log_path.clone();
         let freed = std::thread::spawn(move || {
+            // The slot frees once the request stands in line, however long it took to get there.
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+            while !logged(&in_line, "\"queued\"") && std::time::Instant::now() < deadline {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
             std::thread::sleep(std::time::Duration::from_millis(300));
             std::fs::remove_file(agent).unwrap();
         });
@@ -1974,10 +1984,8 @@ mod tests {
             "it waited for the slot"
         );
         // The handler answers, then drops its hold: wait for the ticket's `end`, not for the clock.
-        let log_path = home.path().join("slots").join("log.jsonl");
-        let ended = || std::fs::read_to_string(&log_path).is_ok_and(|log| log.contains("\"end\""));
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        while !ended() && std::time::Instant::now() < deadline {
+        while !logged(&log_path, "\"end\"") && std::time::Instant::now() < deadline {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         assert!(

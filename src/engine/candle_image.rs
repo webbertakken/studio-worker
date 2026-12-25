@@ -28,6 +28,10 @@ const HF_REPO_V1_5: &str = "stable-diffusion-v1-5/stable-diffusion-v1-5";
 const HF_TOKENIZER: &str = "openai/clip-vit-base-patch32";
 const MODEL_ID: &str = "stable-diffusion-v1-5";
 
+/// Longest side drawn here, in pixels.  The model compares every spot of the picture with every
+/// other in this program's own memory: 1 GB at 512x512, 5 GB at 768x768, 17 GB at 1024x1024.
+const MAX_SIDE: usize = 768;
+
 pub struct CandleImageEngine {
     cached: Mutex<Option<CachedModel>>,
 }
@@ -356,6 +360,12 @@ impl Engine for CandleImageEngine {
         // Dimensions must be multiples of 64 for SD's UNet.
         let width = width - (width % 64);
         let height = height - (height % 64);
+        if width.max(height) > MAX_SIDE {
+            return Err(crate::task_limits::TooMuch(format!(
+                "this model draws at most {MAX_SIDE} pixels a side, not {width}x{height}"
+            ))
+            .into());
+        }
         let pipeline = self.load_or_get(model, width, height)?;
         let n_steps = params.steps.max(1) as usize;
         let seed = params.seed.unwrap_or(0);
@@ -443,6 +453,20 @@ mod tests {
         });
         let err = engine.dispatch("not-the-model", task).unwrap_err();
         assert!(err.to_string().contains("only serves"));
+    }
+
+    #[test]
+    fn a_picture_its_memory_cannot_hold_is_refused_before_a_model_is_fetched() {
+        let engine = CandleImageEngine::new();
+        let task = Task::Image(ImageParams {
+            prompt: "x".into(),
+            width: 768,
+            height: 832,
+            ..Default::default()
+        });
+        let err = engine.dispatch(MODEL_ID, task).unwrap_err();
+        assert!(err.to_string().contains("at most 768"), "{err}");
+        assert!(crate::runtime::is_permanent_failure(&err), "{err}");
     }
 
     #[test]

@@ -24,6 +24,21 @@ use tracing::{debug, warn};
 /// filter with `RUST_LOG=studio_worker::engine::multi=debug`.
 const TRACE_TARGET: &str = "studio_worker::engine::multi";
 
+/// Refuse a task that asks for more than any task may, before an engine reserves memory for it.
+fn refuse_too_much(model: &str, task: &Task) -> Result<()> {
+    crate::task_limits::check(task).map_err(|refusal| {
+        warn!(
+            target: TRACE_TARGET,
+            op = "refuse",
+            model,
+            kind = task.kind().as_str(),
+            error = %refusal,
+            "the task asks too much"
+        );
+        refusal.into()
+    })
+}
+
 pub struct MultiEngine {
     engines: Vec<Box<dyn Engine>>,
 }
@@ -138,6 +153,7 @@ impl Engine for MultiEngine {
     }
 
     fn dispatch(&self, model: &str, task: Task) -> Result<TaskResult> {
+        refuse_too_much(model, &task)?;
         refuse_unreadable_images(model, &task, None)?;
         // Without a model source the engine is unknown, so no option can be checked: none is taken.
         refuse_unknown_options(model, &task, &ModelEngine::Synthetic)?;
@@ -159,6 +175,7 @@ impl Engine for MultiEngine {
         task: Task,
         source: &crate::types::ModelSource,
     ) -> Result<TaskResult> {
+        refuse_too_much(model, &task)?;
         refuse_unreadable_images(model, &task, Some(source))?;
         refuse_unknown_options(model, &task, &source.engine)?;
         let kind = task.kind();
@@ -506,6 +523,51 @@ mod tests {
     /// Find-the-Differences removals).  This arm had no test, so a
     /// typo'd engine string or a dropped/reordered match arm would have
     /// shipped silently and mis-routed every removal job.
+    #[test]
+    fn what_no_task_may_ask_is_refused_for_good_before_an_engine_runs() {
+        let multi = MultiEngine::new(vec![Box::new(SyntheticEngine::new())]);
+        let image = |width, height| {
+            Task::Image(ImageParams {
+                prompt: "a fox".into(),
+                width,
+                height,
+                ext: "png".into(),
+                ..Default::default()
+            })
+        };
+        let video = |seconds| {
+            Task::Video(VideoParams {
+                prompt: "a fox runs".into(),
+                seconds,
+                width: 64,
+                height: 64,
+                ext: "webp".into(),
+                ..Default::default()
+            })
+        };
+        let speech = |text: String| {
+            Task::AudioTts(AudioTtsParams {
+                text,
+                ext: "wav".into(),
+                ..Default::default()
+            })
+        };
+        for (task, why) in [
+            (image(65_000, 65_000), "8192"),
+            (image(64, u32::MAX), "8192"),
+            (video(1e9), "60 seconds"),
+            (video(f32::NAN), "60 seconds"),
+            (speech("a".repeat(10_001)), "10000 characters"),
+        ] {
+            let err = multi.dispatch("synthetic", task).unwrap_err();
+            assert!(format!("{err:#}").contains(why), "{err:#}");
+            assert!(crate::runtime::is_permanent_failure(&err), "{err}");
+        }
+        for task in [image(8_192, 64), video(60.0), speech("a".repeat(10_000))] {
+            multi.dispatch("synthetic", task).unwrap();
+        }
+    }
+
     #[test]
     fn dispatch_with_source_routes_onnx_to_the_onnx_backend() {
         let onnx: Box<dyn Engine> = Box::new(StubEngine {

@@ -69,6 +69,7 @@ pub mod sound;
 pub mod stt_stream;
 pub mod svg;
 pub mod sys;
+pub mod task_limits;
 pub mod telemetry;
 #[doc(hidden)]
 pub mod test_support;
