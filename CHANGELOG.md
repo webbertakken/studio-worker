@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.64](https://github.com/webbertakken/studio-worker/compare/studio-worker-v0.4.63...studio-worker-v0.4.64) (2026-12-25)
+
+
+### Features
+
+* a sound varied from a start sound ([#374](https://github.com/webbertakken/studio-worker/issues/374)) ([47272d2](https://github.com/webbertakken/studio-worker/commit/47272d2372f6ade651110e39e4e4c3c84b25389d))
+
 ## [0.4.63](https://github.com/webbertakken/studio-worker/compare/studio-worker-v0.4.62...studio-worker-v0.4.63) (2026-12-25)
 
 
