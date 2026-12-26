@@ -20,6 +20,7 @@ use crate::{
 use super::{
     actions::ActionRunner,
     chrome,
+    meters::{self, watch::Watch},
     notifier::{decide, NotificationPrefs, Notifier, NotifyDecision},
     page::Page,
     pages::{
@@ -107,6 +108,8 @@ pub struct AppDeps {
     pub login_entry: LoginEntry,
     pub actions: ActionRunner,
     pub config_path: PathBuf,
+    /// How busy this computer is.
+    pub meters: Watch,
 }
 
 /// Installs (`auto_start`) or removes the tray UI's login entry, under the saved memory ceiling.
@@ -314,7 +317,9 @@ impl App {
             .frame(chrome_frame.inner_margin(egui::Margin::symmetric(16, 0)))
             .show(ui, |ui| {
                 let feedback = self.deps.actions.feedback.lock().clone();
-                chrome::status_bar(ui, &link.summary(), feedback.as_ref());
+                let readings = self.deps.meters.look();
+                let meters = meters::meters(readings.as_ref());
+                chrome::status_bar(ui, &link.summary(), feedback.as_ref(), &meters);
             });
         egui::CentralPanel::default()
             .frame(
@@ -663,6 +668,7 @@ impl eframe::App for App {
 
 #[cfg(test)]
 mod tests {
+    use super::super::meters::machine::Readings;
     use super::*;
     use crate::{config::Config, daemon_link::Replica};
 
@@ -675,6 +681,7 @@ mod tests {
             start_minimised: true,
             login_entry: Arc::new(|_: &EditableConfig| {}),
             config_path,
+            meters: Watch::that_says(Readings::default()),
         }
     }
 
@@ -732,6 +739,28 @@ mod tests {
             "{commands:?}"
         );
         assert!(dir.path().join("ui.quit").exists());
+    }
+
+    #[test]
+    fn every_page_shows_how_busy_the_computer_is() {
+        let deps = AppDeps {
+            meters: Watch::that_says(Readings {
+                cpu: Some(0.42),
+                ..Readings::default()
+            }),
+            ..mock_deps()
+        };
+        connected(&deps);
+        let mut app = App::new(deps);
+        for page in Page::ALL {
+            app.set_page(page);
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| app.render(ui));
+            out.textures_delta.clear();
+            let tree = format!("{:?}", out.platform_output.accesskit_update);
+            assert!(tree.contains("CPU 42%"), "{page:?}: {tree}");
+        }
     }
 
     #[test]

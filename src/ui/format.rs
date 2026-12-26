@@ -54,6 +54,31 @@ pub fn format_count(n: u64) -> String {
     out
 }
 
+/// Bytes in the largest unit that fits, with one decimal for less than 10 GB: `512M`, `6.2G`, `41G`.
+pub fn format_bytes(bytes: u64) -> String {
+    const UNITS: [&str; 5] = ["B", "K", "M", "G", "T"];
+    let (mut n, mut unit) = (bytes as f64, 0);
+    while n >= 1024.0 && unit < UNITS.len() - 1 {
+        n /= 1024.0;
+        unit += 1;
+    }
+    let decimals = usize::from(unit >= 3 && n < 9.95);
+    format!("{n:.decimals$}{}", UNITS[unit])
+}
+
+/// Used and whole, with the unit once when both share it: `41/64G`, `512M/24G`.
+pub fn format_bytes_pair(used: u64, total: u64) -> String {
+    let (used, total) = (format_bytes(used), format_bytes(total));
+    match total
+        .chars()
+        .last()
+        .and_then(|unit| used.strip_suffix(unit))
+    {
+        Some(used) => format!("{used}/{total}"),
+        None => format!("{used}/{total}"),
+    }
+}
+
 /// The heading of a day of jobs: `Today`, `Yesterday`, `Mon 21 Sep`, or
 /// `21 Sep 2025` for another year.
 pub fn day_label(day: NaiveDate, today: NaiveDate) -> String {
@@ -150,5 +175,14 @@ mod tests {
         assert_eq!(clock(when, &Utc), "03:04:05");
         let plus_two = chrono::FixedOffset::east_opt(2 * 3600).unwrap();
         assert_eq!(clock(when, &plus_two), "05:04:05");
+    }
+
+    #[test]
+    fn bytes_read_in_the_largest_unit_that_fits() {
+        const M: u64 = 1024 * 1024;
+        let told = [0, 900, 512 * M, 6_349 * M, 41_984 * M, 1_572_864 * M].map(format_bytes);
+        assert_eq!(told, ["0B", "900B", "512M", "6.2G", "41G", "1.5T"]);
+        assert_eq!(format_bytes_pair(41_984 * M, 65_536 * M), "41/64G");
+        assert_eq!(format_bytes_pair(512 * M, 24_576 * M), "512M/24G");
     }
 }

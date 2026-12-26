@@ -249,6 +249,7 @@ src/
     ├── format.rs     Durations, ages, day labels, clock times.
     ├── actions.rs    Operator actions to the daemon off the UI thread + feedback.
     ├── page.rs       Page enum + STUDIO_WORKER_UI_PAGE env override for screenshots.
+    ├── meters/       CPU, RAM, GPU, VRAM and DISK in the status bar: read, watched, drawn.
     ├── pages/
     │   ├── home/     The worker at a glance: view model, stage, wall.
     │   ├── jobs.rs   Running slot + history by day, filters; detail pane, larger image.

@@ -432,9 +432,10 @@ their size whatever the state, so nothing moves when a job starts or ends.
     models loaded (or loading, or unloading) against the device total; `unknown` while the
     daemon does not answer;
   - **Pause / Resume**, enabled while the daemon answers.
-- **Status bar**: the daemon version and URL (or what the UI does about a missing daemon) on the
-  left, the result of the last action on the right (red when it failed). Errors are shown
-  where they happen, never as toasts.
+- **Status bar**: on the left the daemon version and URL (or what the UI does about a missing daemon)
+  and the result of the last action (red when it failed); on the right the [meters](#meters).
+  Where both do not fit on the left, the result keeps its room and the URL is cut short or left out.
+  Errors are shown where they happen, never as toasts.
 - **Appearance**: dark by default; Light and Follow system in Config. **Reduce motion** holds
   the breathing glow steady. Both, and the notification toggles, are UI preferences stored in
   `<config dir>/ui.toml` and applied at once (the daemon never reads them).
@@ -442,6 +443,35 @@ their size whatever the state, so nothing moves when a job starts or ends.
   focus ring) in both themes; tests hold the palettes to it.
 - While the link is not `connected`, every page except Worker shows a "daemon not reachable"
   card that says what the UI does about it; Worker shows it above the About card.
+
+#### Meters
+
+![The meters in the status bar](../screenshots/meters.png)
+
+CPU, RAM, GPU, VRAM and DISK of this computer, in that order, in the status bar of every page
+([`src/ui/meters/`](../../src/ui/meters/)). Every program counts, not only the worker's own.
+
+- Each is `LABEL value` over 20 dots, one for each 5%. Hovering tells the whole story, such as
+  `Memory: 41G used of 64G, 23G free`.
+- **What each reads**
+  - CPU: the busy share of all threads since the last reading.
+  - RAM: used over total, where used is all but what a program may still take.
+  - GPU and VRAM: the first NVIDIA card, from `nvidia-smi`. VRAM is what every program holds, while the
+    header's GPU memory is the catalogue estimate of the worker's own loaded models.
+  - DISK: how full the disk with the home folder is.
+- **Colour**: green, amber from 60%, red from 85%. The disk goes by the space that is left: amber under
+  100 GB, red under 50 GB, for a large disk that is 90% full may have plenty left.
+- What cannot be read, such as another brand of graphics card, shows `—` and no dots, and its hover says why.
+  The reason is logged once (`op="meters"`), and again when it is another.
+- The tray UI reads, not the daemon, and only while its window is drawn: in the tray or minimised it asks nothing.
+
+| Name | Value | Safe range |
+| --- | --- | --- |
+| `first`: from the first frame to the first reading | 250 ms | 0.2 - 1 s |
+| `between`: from one reading to the next | 2 s | 1 - 10 s |
+| `rest_after`: without a frame for this long it rests | 3 s | 1 - 30 s |
+| `stale_after`: an older reading is not shown | 10 s | 5 - 60 s |
+| `SMI_PATIENCE`: how long `nvidia-smi` may take | 3 s | 1 - 5 s |
 
 #### Home
 

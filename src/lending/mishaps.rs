@@ -10,8 +10,9 @@ use std::path::PathBuf;
 use chrono::{DateTime, NaiveDate, SecondsFormat, TimeDelta, Utc};
 use quick_xml::events::{BytesStart, Event as Xml};
 
-use super::wsl::{run, QUESTION};
+use super::wsl::QUESTION;
 use super::{Lending, TRACE_TARGET};
+use crate::process::run;
 
 /// Who writes a mishap in Windows' System log, and under which numbers.
 const MISHAPS: [(&str, &[u32]); 8] = [

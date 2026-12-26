@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use parking_lot::Mutex;
 use serde::Deserialize;
 
-use super::wsl::one_line;
+use crate::process::one_line;
 
 /// The code it ends with when a newer program lies in its place.
 pub const REPLACED: i32 = 75;

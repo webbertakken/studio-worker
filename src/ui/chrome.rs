@@ -10,6 +10,7 @@ use eframe::egui::{
 use super::actions::Feedback;
 use super::app_icon;
 use super::icons::{self, Icon};
+use super::meters::{self, Meter};
 use super::page::Page;
 use super::pulse::{Pulse, Signal};
 use super::theme::{stroke, Palette, Tone, CONTROL_RADIUS};
@@ -21,6 +22,8 @@ pub const RAIL_WIDTH: f32 = 92.0;
 pub const HEADER_HEIGHT: f32 = 64.0;
 /// Height of the status bar, in points.
 pub const STATUS_BAR_HEIGHT: f32 = 28.0;
+/// Gap between the parts of the status bar, in points.
+const STATUS_GAP: f32 = 16.0;
 /// Height of one rail item, in points.
 pub const RAIL_ITEM_HEIGHT: f32 = 60.0;
 /// Width of a header signal and of the GPU gauge, in points.
@@ -271,20 +274,59 @@ fn gpu_gauge(ui: &mut egui::Ui, pulse: &Pulse) {
     .on_hover_text("Held by the loaded models, from their catalogue estimates");
 }
 
-/// The status bar: the link on the left, the last action on the right.
-pub fn status_bar(ui: &mut egui::Ui, link_line: &str, feedback: Option<&Feedback>) {
-    let p = Palette::of_ui(ui);
-    ui.horizontal_centered(|ui| {
-        ui.add(egui::Label::new(RichText::new(link_line).small().color(p.muted)).truncate());
-        if let Some(f) = feedback {
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let (text, tone) = feedback_line(f, &chrono::Local);
-                ui.add(
-                    egui::Label::new(RichText::new(text).small().color(p.tone(tone))).truncate(),
-                );
+/// The status bar: the link and the result of the last action on the left, the meters on the right.
+pub fn status_bar(
+    ui: &mut egui::Ui,
+    link_line: &str,
+    feedback: Option<&Feedback>,
+    meters: &[Meter; 5],
+) {
+    let p = *Palette::of_ui(ui);
+    let label = |text: String, colour| {
+        egui::Label::new(RichText::new(text).small().color(colour)).truncate()
+    };
+    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        meters::strip(ui, meters);
+        ui.add_space(STATUS_GAP);
+        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            let said = feedback.map(|f| feedback_line(f, &chrono::Local));
+            let font = egui::TextStyle::Small.resolve(ui.style());
+            let width = said.as_ref().map_or(0.0, |(text, tone)| {
+                let galley = ui.painter();
+                let galley = galley.layout_no_wrap(text.clone(), font, p.tone(*tone));
+                galley.size().x.ceil()
             });
-        }
+            let room = link_room(ui.available_width(), width);
+            if room > 0.0 {
+                ui.scope(|ui| {
+                    ui.set_max_width(room);
+                    ui.add(label(link_line.into(), p.muted));
+                });
+            }
+            if let Some((text, tone)) = said {
+                if room > 0.0 {
+                    ui.add_space(STATUS_GAP);
+                }
+                ui.add(label(text, p.tone(tone)));
+            }
+        });
     });
+}
+
+/// How wide the link's line may be in `room` beside what the last action says, which goes first:
+/// an error is never cut short for an address.  Too narrow for a few words is nothing at all.
+fn link_room(room: f32, said: f32) -> f32 {
+    const FEW_WORDS: f32 = 60.0;
+    if said == 0.0 {
+        return room;
+    }
+    let left = room - said - STATUS_GAP;
+    if left < FEW_WORDS {
+        0.0
+    } else {
+        left
+    }
 }
 
 /// `12:03:04 · paused`, red when the action failed.
@@ -301,6 +343,7 @@ where
 
 #[cfg(test)]
 mod tests {
+    use super::super::meters::meters;
     use super::*;
     use crate::auto_register::RegistrationState;
     use crate::daemon_link::LinkState;
@@ -331,6 +374,14 @@ mod tests {
         );
         let failed = Feedback { ok: false, ..ok };
         assert_eq!(feedback_line(&failed, &Utc).1, Tone::Bad);
+    }
+
+    #[test]
+    fn what_the_last_action_says_goes_before_the_address() {
+        assert_eq!(link_room(300.0, 0.0), 300.0);
+        assert_eq!(link_room(300.0, 100.0), 300.0 - 100.0 - STATUS_GAP);
+        assert_eq!(link_room(300.0, 250.0), 0.0, "no room for a word");
+        assert_eq!(link_room(300.0, 900.0), 0.0);
     }
 
     #[test]
@@ -387,7 +438,7 @@ mod tests {
             egui::__run_test_ui(|ui| {
                 assert_eq!(rail(ui, page, "0.4.9"), None);
                 assert_eq!(header(ui, &pulse, 0.5), None);
-                status_bar(ui, "connecting", Some(&feedback));
+                status_bar(ui, "connecting", Some(&feedback), &meters(None));
             });
         }
     }
