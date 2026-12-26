@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.76](https://github.com/webbertakken/studio-worker/compare/studio-worker-v0.4.75...studio-worker-v0.4.76) (2026-12-26)
+
+
+### Bug Fixes
+
+* **stt:** the flush adds only the silence unheard ([#399](https://github.com/webbertakken/studio-worker/issues/399)) ([3163e62](https://github.com/webbertakken/studio-worker/commit/3163e62d2b2ec3c9841f4b26161f31a2616e1bf4))
+
 ## [0.4.75](https://github.com/webbertakken/studio-worker/compare/studio-worker-v0.4.74...studio-worker-v0.4.75) (2026-12-26)
 
 
