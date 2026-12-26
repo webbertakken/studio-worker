@@ -13,13 +13,15 @@ use parking_lot::Mutex;
 
 use super::awake::{Awake, Stand};
 use super::main_link::{self, Computer, Environment, Image, MainError};
+use super::mishaps::{self, WindowsLog};
 use super::program::{Doing, Heard, LenderProgram, Said, REPLACED};
 use super::wire::{LendingPhase, Main};
 use super::wsl::{Tools, Wsl};
 use super::{Lending, TRACE_TARGET};
 use crate::control::DaemonControl;
 use crate::presence::{holds_back, PresenceSlot};
-use crate::runtime::WorkerObservers;
+use crate::runtime::{push_log_with_observers, WorkerObservers};
+use crate::types::LogEntry;
 
 /// How long the keeper does as it pleases.
 #[derive(Debug, Clone, Copy)]
@@ -53,6 +55,9 @@ impl Default for Timing {
     }
 }
 
+/// Takes a line for the studio: its level and its text.
+pub type TellStudio = Arc<dyn Fn(&str, &str) + Send + Sync>;
+
 /// The one thread that acts on what [`Lending`] says.
 pub struct Keeper {
     pub lending: Lending,
@@ -66,6 +71,8 @@ pub struct Keeper {
     pub lent_jobs: Arc<AtomicBool>,
     pub presence: PresenceSlot,
     pub awake: Mutex<Awake>,
+    pub windows_log: WindowsLog,
+    pub tell_studio: TellStudio,
     /// The daemon ends.
     pub stop: Arc<AtomicBool>,
     pub log: PathBuf,
@@ -93,12 +100,19 @@ struct Memory {
     restart_due: bool,
     /// The program was replaced, and the new one has not settled yet.
     replaced: bool,
+    /// The studio was told what Windows wrote down.
+    told_of_mishaps: bool,
 }
 
 /// Start the keeper of `control`'s daemon and give the daemon its [`Lending`]; nothing on a
 /// computer that cannot lend.
-pub fn start(control: &mut DaemonControl, observers: &WorkerObservers) -> Option<Running> {
+pub fn start(
+    control: &mut DaemonControl,
+    observers: &WorkerObservers,
+    logs: &Arc<Mutex<Vec<LogEntry>>>,
+) -> Option<Running> {
     let tools = Tools::of_this_computer()?;
+    let windows_log = WindowsLog::new(tools.wevtutil.clone());
     let folder = super::environment_folder(&control.config_path);
     let lending = Lending::new(
         control.cfg.clone(),
@@ -107,6 +121,7 @@ pub fn start(control: &mut DaemonControl, observers: &WorkerObservers) -> Option
     );
     let log = super::lender_log_path(&control.config_path);
     crate::log_trim::spawn(log.clone());
+    let (for_studio, seen_here) = (logs.clone(), observers.clone());
     let keeper = Keeper {
         lending: lending.clone(),
         computer: Computer::this_one(),
@@ -115,6 +130,10 @@ pub fn start(control: &mut DaemonControl, observers: &WorkerObservers) -> Option
         lent_jobs: observers.lent_jobs.clone(),
         presence: observers.user_presence.clone(),
         awake: Mutex::new(Awake::of_this_computer()),
+        windows_log,
+        tell_studio: Arc::new(move |level, line| {
+            push_log_with_observers(&for_studio, Some(&seen_here), level, "mishap", line, None)
+        }),
         stop: control.stop.clone(),
         log,
         timing: Timing::default(),
@@ -220,6 +239,9 @@ impl Keeper {
 
     fn steps(&self, memory: &mut Memory) -> Result<Halt, Halt> {
         let main = self.joined()?;
+        if !std::mem::replace(&mut memory.told_of_mishaps, true) {
+            self.tell_of_mishaps();
+        }
         self.keep_awake(None);
         self.see_to_wsl(memory)?;
         self.see_to_environment(&main)?;
@@ -506,6 +528,20 @@ impl Keeper {
             }
         };
         Halt::Needs(LendingPhase::Off, detail)
+    }
+
+    // --- Mishaps -------------------------------------------------------------------------
+
+    /// Beside the lending, which waits for nothing that Windows is slow to answer.
+    fn tell_of_mishaps(&self) {
+        let lending = self.lending.clone();
+        let (log, tell) = (self.windows_log.clone(), Arc::clone(&self.tell_studio));
+        let telling = std::thread::Builder::new()
+            .name("mishaps".into())
+            .spawn(move || mishaps::tell_the_studio(&lending, &log, &*tell));
+        if let Err(e) = telling {
+            tracing::warn!(target: TRACE_TARGET, op = "lending", step = "failed", error = %e, "the studio is not told what Windows wrote down");
+        }
     }
 
     // --- Awake ---------------------------------------------------------------------------

@@ -593,7 +593,7 @@ pub async fn run(config_path: Option<&str>) -> Result<()> {
             }
         },
     );
-    let keeper = crate::lending::keeper::start(&mut control, &observers);
+    let keeper = crate::lending::keeper::start(&mut control, &observers, &logs);
     // A tray UI that vanished (crashed, killed, lost with its session bus) comes back.
     #[cfg(feature = "ui")]
     crate::tray_watchdog::spawn(control.clone());

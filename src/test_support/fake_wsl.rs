@@ -1,4 +1,4 @@
-//! Stand-ins for Windows' `wsl`, `sc` and `powershell`: one shell script in a folder of its own,
+//! Stand-ins for Windows' `wsl`, `sc`, `powershell` and `wevtutil`: one shell script in a folder of its own,
 //! whose files are what "Windows" knows.  Shown by hand too, see docs/runtime/lend-to-spinner.md.
 
 use std::os::unix::fs::PermissionsExt as _;
@@ -35,6 +35,11 @@ case "$name $1" in
   'wsl --unregister')
     grep -v "^$2\$" "$own/distributions" > "$own/kept"
     mv "$own/kept" "$own/distributions" ;;
+  'wevtutil qe')
+    [ -e "$own/log-fails" ] && { echo 'Access is denied.' >&2; exit 5; }
+    echo '<Events>'
+    case "$*" in *"'Microsoft-Windows-Kernel-Power'"*) cat "$own/system-log" ;; esac
+    echo '</Events>' ;;
   'wsl -d')
     exec "$own/lender-program" "$own" ;;
   *) exit 64 ;;
@@ -73,11 +78,12 @@ impl FakeWsl {
         let windows = Self {
             dir: tempfile::tempdir().expect("tempdir"),
         };
-        for name in ["wsl", "sc", "powershell"] {
+        for name in ["wsl", "sc", "powershell", "wevtutil"] {
             windows.program(name, STAND_IN);
         }
         windows.program("lender-program", GOOD_PROGRAM);
         std::fs::write(windows.folder().join("distributions"), "Ubuntu\n").expect("distributions");
+        windows.touch("system-log");
         windows
     }
 
@@ -105,6 +111,22 @@ impl FakeWsl {
 
     pub fn fail_the_import(&self) {
         self.touch("import-fails");
+    }
+
+    /// Windows did not shut down before it started at `at`, and says so in its log.
+    pub fn hung_before(&self, at: &str) {
+        let event = format!(
+            "<Event><System><Provider Name='Microsoft-Windows-Kernel-Power'/><EventID>41</EventID>\
+             <TimeCreated SystemTime='{at}'/></System><EventData><Data Name='BugcheckCode'>0</Data>\
+             </EventData></Event>\n"
+        );
+        let log = self.lines("system-log").join("\n") + &event;
+        std::fs::write(self.folder().join("system-log"), log).expect("system-log");
+    }
+
+    /// Nobody may read Windows' log.
+    pub fn refuse_the_log(&self) {
+        self.touch("log-fails");
     }
 
     /// Our distribution is gone, its disk is not.
@@ -150,10 +172,15 @@ impl FakeWsl {
         std::fs::write(self.folder().join(name), "").expect("touch");
     }
 
-    /// Written beside its name first: a program that runs cannot be written to.
+    /// Written beside its name first: a program that runs cannot be written to.  And written by
+    /// `cp`: a file this process had open for writing may still be open in a child that another
+    /// test starts at that moment, and then it does not run ("Text file busy").
     fn program(&self, name: &str, script: &str) {
+        let text: PathBuf = self.folder().join(format!("{name}.text"));
         let part: PathBuf = self.folder().join(format!("{name}.part"));
-        std::fs::write(&part, script).expect("script");
+        std::fs::write(&text, script).expect("script");
+        let copied = crate::process::command("cp").arg(&text).arg(&part).status();
+        assert!(copied.expect("cp").success(), "{name} was not copied");
         std::fs::set_permissions(&part, std::fs::Permissions::from_mode(0o755)).expect("mode");
         std::fs::rename(&part, self.folder().join(name)).expect("rename");
     }

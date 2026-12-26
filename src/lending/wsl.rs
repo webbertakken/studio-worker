@@ -19,7 +19,7 @@ const COMPUTE_SERVICE: &str = "vmcompute";
 const DISK: &str = "ext4.vhdx";
 
 /// How long each program may take.
-const QUESTION: Duration = Duration::from_secs(60);
+pub(super) const QUESTION: Duration = Duration::from_secs(60);
 const IMPORT: Duration = Duration::from_secs(20 * 60);
 const REMOVAL: Duration = Duration::from_secs(10 * 60);
 /// A person answers Windows' question first, then Windows downloads.
@@ -37,6 +37,7 @@ pub struct Tools {
     pub wsl: PathBuf,
     pub sc: PathBuf,
     pub powershell: PathBuf,
+    pub wevtutil: PathBuf,
 }
 
 impl Tools {
@@ -50,6 +51,7 @@ impl Tools {
             wsl: named("wsl"),
             sc: named("sc"),
             powershell: named("powershell"),
+            wevtutil: named("wevtutil"),
         })
     }
 
@@ -149,7 +151,7 @@ impl Wsl {
 
 /// Run `command` to its end and answer what it said.  An error says what it said, or how it
 /// ended when it said nothing.
-fn run(mut command: Command, patience: Duration) -> Result<String, String> {
+pub(super) fn run(mut command: Command, patience: Duration) -> Result<String, String> {
     let name = Path::new(command.get_program())
         .file_stem()
         .map(|name| name.to_string_lossy().into_owned())

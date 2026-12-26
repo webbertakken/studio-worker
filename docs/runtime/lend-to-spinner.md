@@ -5,8 +5,8 @@ here instead.
 studio-worker is what starts and stops that on Windows: one switch, one code to paste, and it keeps
 itself up to date afterwards.
 
-It has nothing to do with the studio. Lent jobs never pass through it, nor through this worker's own
-job queue, its gate or its GPU.
+Lent jobs never pass through the studio, nor through this worker's own job queue, its gate or its GPU.
+The studio hears one thing of a computer that lends: its [mishaps](#mishaps).
 
 ## Terms
 
@@ -17,6 +17,7 @@ job queue, its gate or its GPU.
 | lender code | what the main hands out to let one lender in: `spinner-lend-` and 30 minutes to use it |
 | lender program | Spinner's own program, which takes the jobs and runs them, in a Linux environment |
 | environment | the WSL distribution `Spinner-Lender`, made from an image the main serves |
+| mishap | a hang, a crash or a hardware error that Windows wrote down in its System log |
 | keeper | the thread of the daemon that brings all of this about ([`src/lending/`](../../src/lending/)) |
 
 ## On which computers
@@ -24,7 +25,7 @@ job queue, its gate or its GPU.
 Windows only. On another platform the daemon has no keeper, `GET /daemon/status` carries no `lending`,
 and the Config page has no card.
 
-`STUDIO_WORKER_WSL_TOOLS=<folder>` names a folder with stand-ins called `wsl`, `sc` and `powershell`,
+`STUDIO_WORKER_WSL_TOOLS=<folder>` names a folder with stand-ins called `wsl`, `sc`, `powershell` and `wevtutil`,
 which are used in place of Windows' own. With it the keeper runs on every platform: that is how the
 tests and the screenshots work.
 
@@ -139,6 +140,40 @@ The keeper asks this of Windows with `SetThreadExecutionState` ([`src/lending/aw
 That holds for the thread that asked and ends with it, so a daemon that breaks keeps nothing awake.
 `powercfg /requests` lists it.
 
+## Mishaps
+
+A computer that hangs under lent jobs cannot say so, and nobody may be there to see it.
+Windows writes it down at its next start, so the worker reads that and tells the studio ([`src/lending/mishaps.rs`](../../src/lending/mishaps.rs)).
+The card says that it does.
+
+- It looks once each time the daemon starts, and only on a computer that lends and has joined a main.
+- It asks `wevtutil`, which reads the System log for whoever is signed in and needs no administrator.
+- It tells each mishap once: `mishaps_told` in `config.toml` is the time of the last one. The first look goes back 7 days.
+- The same mishap over and over is one line, with how often and from when to when.
+- With nothing to tell, and when the log cannot be read, it says that.
+
+| Written by | Number | What happened |
+| --- | --- | --- |
+| `Microsoft-Windows-Kernel-Power` | 41 | Windows starts, and did not shut down before |
+| `EventLog` | 6008 | the same, with the last moment Windows was alive |
+| `Microsoft-Windows-WER-SystemErrorReporting` | 1001 | a blue screen |
+| `Microsoft-Windows-WHEA-Logger` | 1, 17, 18, 19, 20, 46, 47 | the processor, the memory or a PCIe device reported an error |
+| `Display` | 4101 | the graphics driver hung and was started again |
+| `disk`, `storahci`, `stornvme` | 7, 11, 51, 129, 153 | a disk has a bad block, reported an error, or did not answer in time |
+
+What the studio is told, and nothing else of an event:
+
+- who wrote it, its number and its time;
+- the numbers in `BugcheckCode`, `param1`, `ErrorSource`, `ErrorType`, `MCABank` and `MciStat`;
+- when the power button was held (41), and when Windows was last alive (6008).
+
+It is a line of the worker's log with the category `mishap`, which goes the way of
+[every line](../architecture/flows.md#8-log-shipping):
+
+```text
+Microsoft-Windows-Kernel-Power 41 at 2026-01-31T02:05:12Z: BugcheckCode 0, power button at 2026-01-31T02:04:50Z
+```
+
 ## Turning it off
 
 The program is told to stop and has 10 seconds for it.
@@ -170,6 +205,8 @@ A line names the main and never a token, a code or a certificate.
 | stop grace | 10 s | 5 - 60 s |
 | awake without the main | 30 min | 10 min - 2 h |
 | `CALL_TIMEOUT` | 10 s | 5 - 60 s |
+| `LOOK_BACK`: how far the first look for mishaps goes back | 7 days | 1 - 30 days |
+| `MOST`: events read of one writer, the newest first | 500 | 100 - 5000 |
 | `IMAGE_TIMEOUT` | 10 min | 5 - 30 min |
 
 `IMAGE_TIMEOUT` is for one silence, not for the whole image: the main builds its program before it answers the first time.
@@ -183,4 +220,5 @@ A line names the main and never a token, a code or a certificate.
 | what WSL says, in UTF-8 and UTF-16 | `src/lending/wsl.rs` |
 | the whole way, with a main and stand-ins for Windows' programs | `tests/integration/lend_to_spinner.rs` |
 | when the computer is kept awake, and that Windows is asked | `src/lending/awake.rs` |
+| what is read of an event and what is not, and that Windows answers | `src/lending/mishaps.rs` |
 | the state line and the card | `src/ui/pages/lending.rs` |
