@@ -8,7 +8,11 @@
 //! Rule: docs/runtime/daemon-and-tray.md, "Child processes never show a window".
 
 use std::ffi::OsStr;
-use std::process::{Child, Command, ExitStatus};
+use std::io::Read;
+use std::path::Path;
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
 
 /// `CREATE_NO_WINDOW`: a console program runs without a console window.
 pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -54,6 +58,86 @@ pub fn reap_in_background(
     on_exit: impl FnOnce(std::io::Result<ExitStatus>) + Send + 'static,
 ) {
     std::thread::spawn(move || on_exit(child.wait()));
+}
+
+/// Run `command` to its end and answer what it said.  An error says what it said, or how it
+/// ended when it said nothing.
+pub fn run(mut command: Command, patience: Duration) -> Result<String, String> {
+    let name = Path::new(command.get_program())
+        .file_stem()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("{name} cannot be started: {e}"))?;
+    let (said, heard) = mpsc::channel();
+    listen(child.stdout.take(), said.clone());
+    listen(child.stderr.take(), said);
+    let until = Instant::now() + patience;
+    let mut words = String::new();
+    // Both ends of it closed: it has ended, or is about to.
+    while let Some(left) = until.checked_duration_since(Instant::now()) {
+        match heard.recv_timeout(left) {
+            Ok(bytes) => words.push_str(&text_of(&bytes)),
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                return match child.wait() {
+                    Ok(status) if status.success() => Ok(words),
+                    Ok(status) if words.trim().is_empty() => Err(format!("{name}: {status}")),
+                    Ok(_) => Err(one_line(&words)),
+                    Err(e) => Err(format!("{name}: {e}")),
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => break,
+        }
+    }
+    give_up(&mut child);
+    Err(format!(
+        "{name} did not end within {} s",
+        patience.as_secs()
+    ))
+}
+
+fn listen(pipe: Option<impl Read + Send + 'static>, said: mpsc::Sender<Vec<u8>>) {
+    let Some(mut pipe) = pipe else { return };
+    std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let _ = pipe.read_to_end(&mut bytes);
+        let _ = said.send(bytes);
+    });
+}
+
+fn give_up(child: &mut Child) {
+    // One that has ended meanwhile cannot be killed, and needs no killing.
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+/// What a program wrote: UTF-8, or the UTF-16 of an old `wsl`.
+fn text_of(bytes: &[u8]) -> String {
+    let zeros = bytes.iter().filter(|byte| **byte == 0).count();
+    if zeros * 4 < bytes.len() || zeros == 0 {
+        return String::from_utf8_lossy(bytes).into_owned();
+    }
+    let units: Vec<u16> = bytes
+        .as_chunks()
+        .0
+        .iter()
+        .map(|pair| u16::from_le_bytes(*pair))
+        .collect();
+    String::from_utf16_lossy(&units)
+}
+
+/// `text` on one line, and no longer than a person reads.
+pub fn one_line(text: &str) -> String {
+    const MOST: usize = 300;
+    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    match line.char_indices().nth(MOST) {
+        Some((end, _)) => format!("{}\u{2026}", &line[..end]),
+        None => line,
+    }
 }
 
 #[allow(clippy::disallowed_methods)] // The one place a `Command` is made.
@@ -140,5 +224,73 @@ mod tests {
         let group = lines.next().unwrap();
         let pid = lines.next().unwrap();
         assert_eq!(group, pid);
+    }
+
+    const PATIENCE: Duration = Duration::from_secs(60);
+
+    #[test]
+    fn what_wsl_says_is_read_in_utf_8_and_in_utf_16() {
+        let utf_16: Vec<u8> = "Ubuntu\r\nSpinner-Lender\r\n"
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        assert_eq!(text_of(&utf_16), "Ubuntu\r\nSpinner-Lender\r\n");
+        assert_eq!(text_of("Geïnstalleerd".as_bytes()), "Geïnstalleerd");
+        assert_eq!(text_of(b""), "");
+    }
+
+    #[test]
+    fn a_long_story_is_told_in_one_line() {
+        assert_eq!(
+            one_line("  Not enabled.\r\n\r\nError code: X\n"),
+            "Not enabled. Error code: X"
+        );
+        let told = one_line(&"é".repeat(400));
+        assert_eq!(told.chars().count(), 301);
+        assert!(told.ends_with('\u{2026}'));
+    }
+
+    #[test]
+    fn a_program_that_is_not_there_is_named() {
+        let command = crate::process::command("no-such-program-of-windows");
+        let why = run(command, PATIENCE).unwrap_err();
+        assert!(
+            why.starts_with("no-such-program-of-windows cannot be started"),
+            "{why}"
+        );
+    }
+
+    #[cfg(unix)]
+    fn shell(script: &str) -> Command {
+        let mut command = crate::process::command("sh");
+        command.args(["-c", script]);
+        command
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_error_says_what_the_program_said_or_how_it_ended() {
+        assert_eq!(run(shell("echo fine"), PATIENCE), Ok("fine\n".into()));
+        assert_eq!(
+            run(shell("echo no; echo way >&2; exit 4"), PATIENCE).map_err(|why| {
+                let mut words: Vec<_> = why.split(' ').map(String::from).collect();
+                words.sort();
+                words
+            }),
+            Err(vec!["no".into(), "way".into()])
+        );
+        assert_eq!(
+            run(shell("exit 4"), PATIENCE),
+            Err("sh: exit status: 4".into())
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_program_that_does_not_end_is_ended() {
+        let started = Instant::now();
+        let why = run(shell("exec sleep 30"), Duration::from_millis(50)).unwrap_err();
+        assert!(why.contains("did not end"), "{why}");
+        assert!(started.elapsed() < Duration::from_secs(20));
     }
 }
