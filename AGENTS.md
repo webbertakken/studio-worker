@@ -155,7 +155,7 @@ CI.
   `mod.rs` (`ui::run`: UI lock, login entry, poller, eframe, display
   wait), `single_instance.rs` (`ui.lock` + `ui.raise`), `app.rs`,
   `chrome.rs` (rail, pulse header, status bar), `pulse.rs`, `theme.rs`,
-  `prefs.rs` (`ui.toml`), `widgets.rs`, `icons.rs`, `log_view.rs`,
+  `prefs.rs` (`ui.toml`), `meters/` (CPU, RAM, GPU, VRAM, DISK), `widgets.rs`, `icons.rs`, `log_view.rs`,
   `format.rs`, `page.rs`, `pages/home/` (view model, stage, wall),
   `pages/{jobs,models,worker,logs,config}.rs`,
   `tray.rs` + `tray_host.rs`, `notifier.rs`, `actions.rs`.  Pure view

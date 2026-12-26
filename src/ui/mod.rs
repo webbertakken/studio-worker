@@ -17,6 +17,7 @@ pub mod exit_log;
 pub mod format;
 pub mod icons;
 pub mod log_view;
+pub mod meters;
 pub mod notifier;
 pub mod page;
 pub mod pages;
@@ -32,6 +33,10 @@ use std::sync::{atomic::AtomicBool, Arc};
 use std::time::Duration;
 
 use anyhow::{anyhow, Result};
+use meters::{
+    machine::Machine,
+    watch::{Timing, Watch},
+};
 use parking_lot::Mutex;
 
 use crate::{
@@ -163,6 +168,7 @@ pub fn run(config_path: Option<&str>) -> Result<()> {
         },
         actions: actions.clone(),
         config_path: path,
+        meters: Watch::start(Machine::of_this_computer(), Timing::default()),
     };
 
     // Start-minimised is requested by the App on its first frame via
