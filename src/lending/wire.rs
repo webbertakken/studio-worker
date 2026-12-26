@@ -22,6 +22,9 @@ pub struct LendingConfig {
     /// When the last mishap was that the studio was told of.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mishaps_told: Option<chrono::DateTime<chrono::Utc>>,
+    /// Which look told it: another one starts from the beginning.
+    #[serde(default)]
+    pub mishaps_look: u32,
 }
 
 /// The main this computer lends to, and what lets it: never printed whole.
@@ -129,6 +132,7 @@ mod tests {
             main: Some(main),
             image: None,
             mishaps_told: Some("2026-12-26T02:05:12.123456700Z".parse().unwrap()),
+            mishaps_look: 2,
         };
         let text = toml::to_string(&kept).unwrap();
         assert_eq!(toml::from_str::<LendingConfig>(&text).unwrap(), kept);
