@@ -10,6 +10,7 @@ pub mod awake;
 pub mod keeper;
 pub mod lender_code;
 pub mod main_link;
+pub mod mishaps;
 pub mod program;
 pub mod wire;
 pub mod wsl;
@@ -101,6 +102,7 @@ impl Lending {
             only_when_idle,
             main,
             image: _,
+            mishaps_told: _,
         } = self.kept();
         let environment = self.0.wsl.takes_room();
         let desk = self.0.desk.lock();

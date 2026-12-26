@@ -19,6 +19,9 @@ pub struct LendingConfig {
     /// What the main called the image the Linux environment was made of.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image: Option<String>,
+    /// When the last mishap was that the studio was told of.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mishaps_told: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 /// The main this computer lends to, and what lets it: never printed whole.
@@ -125,6 +128,7 @@ mod tests {
             only_when_idle: false,
             main: Some(main),
             image: None,
+            mishaps_told: Some("2026-12-26T02:05:12.123456700Z".parse().unwrap()),
         };
         let text = toml::to_string(&kept).unwrap();
         assert_eq!(toml::from_str::<LendingConfig>(&text).unwrap(), kept);

@@ -6495,6 +6495,7 @@ dependencies = [
  "ort",
  "parakeet-rs",
  "parking_lot 0.13.0",
+ "quick-xml",
  "rcgen",
  "reqwest",
  "rfd",

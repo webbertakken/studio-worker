@@ -134,7 +134,8 @@ pub fn render(ui: &mut egui::Ui, status: &LendingStatus, card: &mut LendingCard)
                 ui,
                 "Long test runs of a Spinner on your network run on this computer's processor \
                  instead, in a Linux environment of their own that keeps up to 40 GB.  This \
-                 computer does not go to sleep by itself while it lends.  Applied at once.",
+                 computer does not go to sleep by itself while it lends, and tells the studio of \
+                 hangs and hardware errors in Windows' log.  Applied at once.",
             ))
             .wrap(),
         );

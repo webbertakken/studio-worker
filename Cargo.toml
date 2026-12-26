@@ -60,6 +60,8 @@ hex = "0.4"
 getrandom = "0.4"
 image = { version = "0.25", default-features = false, features = ["png", "webp", "jpeg"] }
 directories = "6.0"
+# Windows' own log, as `wevtutil` prints it (src/lending/mishaps.rs).
+quick-xml = "0.41"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 # rustls transport so Sentry doesn't drag OpenSSL into the build either.

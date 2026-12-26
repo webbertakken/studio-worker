@@ -6,11 +6,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use parking_lot::Mutex;
 use serde_json::json;
 use studio_worker::config::{peek, shared, Config};
 use studio_worker::lending::awake::Awake;
 use studio_worker::lending::keeper::{Keeper, Running, Timing};
 use studio_worker::lending::main_link::Computer;
+use studio_worker::lending::mishaps::WindowsLog;
 use studio_worker::lending::wire::{LendingChange, LendingPhase, LendingStatus};
 use studio_worker::lending::Lending;
 use studio_worker::presence::{PresenceSlot, UserPresence};
@@ -43,6 +45,8 @@ struct Daemon {
     presence: PresenceSlot,
     /// Whether Windows was asked to stay awake last.
     awake: Arc<AtomicBool>,
+    /// What the studio was told, each line with its level.
+    told: Arc<Mutex<Vec<(String, String)>>>,
     stop: Arc<AtomicBool>,
     running: Option<Running>,
 }
@@ -57,6 +61,8 @@ impl Daemon {
         let (paused, update_pending, lent_jobs, presence, stop) = Default::default();
         let awake = Arc::new(AtomicBool::default());
         let asked = Arc::clone(&awake);
+        let told = Arc::new(Mutex::new(Vec::new()));
+        let heard = Arc::clone(&told);
         let keeper = Keeper {
             lending: lending.clone(),
             computer: Computer {
@@ -68,10 +74,14 @@ impl Daemon {
             update_pending: Arc::clone(&update_pending),
             lent_jobs: Arc::clone(&lent_jobs),
             presence: PresenceSlot::clone(&presence),
-            awake: parking_lot::Mutex::new(Awake::asking(move |stay| {
+            awake: Mutex::new(Awake::asking(move |stay| {
                 asked.store(stay, Ordering::SeqCst);
                 Ok(())
             })),
+            windows_log: WindowsLog::new(windows.tools().wevtutil),
+            tell_studio: Arc::new(move |level, line| {
+                heard.lock().push((level.into(), line.into()));
+            }),
             stop: Arc::clone(&stop),
             log: config_path.with_file_name("lender.log"),
             timing: TIMING,
@@ -83,6 +93,7 @@ impl Daemon {
             lent_jobs,
             presence,
             awake,
+            told,
             stop,
             running: Some(keeper.spawn().unwrap()),
         }
@@ -168,6 +179,19 @@ impl Scene {
             self.windows.heard().len() >= lines
         });
         self.windows.heard()
+    }
+
+    /// What the studio was told in this life of the daemon, once it was told anything.
+    #[track_caller]
+    fn told(&self) -> Vec<(String, String)> {
+        self.until("told the studio", |_| !self.daemon.told.lock().is_empty());
+        // The mark is kept after the last line.
+        self.until("done telling", |_| {
+            let told = self.daemon.told.lock();
+            told.iter().all(|(level, _)| level == "info")
+                || self.config().lending.mishaps_told.is_some()
+        });
+        self.daemon.told.lock().clone()
     }
 
     fn times_called(&self, start: &str) -> usize {
@@ -338,6 +362,61 @@ fn it_stays_awake_while_it_lends_and_not_while_paused_or_off() {
     scene.turn(false);
     scene.until_phase(LendingPhase::Off);
     scene.until("free to sleep", |_| !awake());
+}
+
+fn hours_ago(hours: i64) -> String {
+    let at = chrono::Utc::now() - chrono::TimeDelta::hours(hours);
+    at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+}
+
+fn hang_at(at: &str) -> (String, String) {
+    let line = format!("Microsoft-Windows-Kernel-Power 41 at {at}: BugcheckCode 0");
+    ("warn".into(), line)
+}
+
+#[test]
+fn the_studio_is_told_once_of_each_time_this_computer_hung() {
+    let mut scene = Scene::on(FakeWsl::ready());
+    let (long_ago, first, second) = (hours_ago(24 * 8), hours_ago(3), hours_ago(1));
+    scene.windows.hung_before(&long_ago);
+    scene.windows.hung_before(&first);
+    scene.join();
+    assert_eq!(scene.told(), [hang_at(&first)]);
+
+    scene.restart_the_daemon();
+    let nothing = format!("Windows wrote down no hang and no hardware error since {first}");
+    scene.until("told the studio", |_| {
+        *scene.daemon.told.lock() == [("info".to_string(), nothing.clone())]
+    });
+
+    scene.windows.hung_before(&second);
+    scene.restart_the_daemon();
+    scene.until("told the studio", |_| {
+        *scene.daemon.told.lock() == [hang_at(&second)]
+    });
+}
+
+#[test]
+fn windows_log_is_nobodys_business_unless_this_computer_lends() {
+    let scene = Scene::on(FakeWsl::ready());
+    scene.windows.hung_before(&hours_ago(1));
+    scene.turn(true);
+    scene.until_phase(LendingPhase::NeedsCode);
+    assert_eq!(scene.times_called("wevtutil"), 0);
+    assert!(scene.daemon.told.lock().is_empty());
+}
+
+#[test]
+fn a_log_nobody_may_read_is_told_too_and_keeps_nothing_from_lending() {
+    let scene = Scene::on(FakeWsl::ready());
+    scene.windows.refuse_the_log();
+    scene.join();
+    scene.until_phase(LendingPhase::Ready);
+    let line = "Windows' log could not be read: Access is denied.".to_string();
+    scene.until("told the studio", |_| {
+        *scene.daemon.told.lock() == [("warn".to_string(), line.clone())]
+    });
+    assert_eq!(scene.config().lending.mishaps_told, None);
 }
 
 #[test]

@@ -1,0 +1,414 @@
+//! What Windows wrote down of a hang, a crash or a hardware error.  A computer that hangs says
+//! nothing, so at its next start its own log is the only one that knows.
+//!
+//! Only numbers, times and codes leave this computer, never the text of an event.
+//! Rule: docs/runtime/lend-to-spinner.md, "Mishaps".
+
+use std::fmt;
+use std::path::PathBuf;
+
+use chrono::{DateTime, NaiveDate, SecondsFormat, TimeDelta, Utc};
+use quick_xml::events::{BytesStart, Event as Xml};
+
+use super::wsl::{run, QUESTION};
+use super::{Lending, TRACE_TARGET};
+
+/// Who writes a mishap in Windows' System log, and under which numbers.
+const MISHAPS: [(&str, &[u32]); 8] = [
+    // Windows starts, and did not shut down before.
+    ("Microsoft-Windows-Kernel-Power", &[41]),
+    // The same, with the last moment it was alive.
+    ("EventLog", &[6008]),
+    // It ended with a blue screen.
+    ("Microsoft-Windows-WER-SystemErrorReporting", &[1001]),
+    // The processor, the memory or a PCIe device reported an error.
+    (
+        "Microsoft-Windows-WHEA-Logger",
+        &[1, 17, 18, 19, 20, 46, 47],
+    ),
+    // The graphics driver hung and was started again.
+    ("Display", &[4101]),
+    // A disk has a bad block, reported an error, or did not answer in time.
+    ("disk", &[7, 11, 51, 153]),
+    ("storahci", &[129]),
+    ("stornvme", &[11, 129]),
+];
+
+/// How far the first look goes back.  Safe range 1..=30 days.
+const LOOK_BACK: TimeDelta = TimeDelta::days(7);
+/// How many events of one writer are read, the newest first: a failing part writes thousands.
+/// Safe range 100..=5000.
+const MOST: usize = 500;
+
+/// The fields of an event that hold a code.  No other is read, but for the two times below.
+const CODES: [&str; 6] = [
+    "BugcheckCode",
+    "ErrorSource",
+    "ErrorType",
+    "MCABank",
+    "MciStat",
+    // The code of a blue screen, with its parameters behind it.
+    "param1",
+];
+
+/// Windows' System log, which whoever is signed in may read.
+#[derive(Debug, Clone)]
+pub struct WindowsLog {
+    wevtutil: PathBuf,
+}
+
+/// One kind of mishap, however often it came.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Mishap {
+    writer: String,
+    number: u32,
+    codes: Vec<String>,
+    first: DateTime<Utc>,
+    last: DateTime<Utc>,
+    times: usize,
+}
+
+impl fmt::Display for Mishap {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} {}", self.writer, self.number)?;
+        match self.times {
+            1 => write!(f, " at {}", moment(self.last))?,
+            times => write!(
+                f,
+                ", {times} times from {} to {}",
+                moment(self.first),
+                moment(self.last)
+            )?,
+        }
+        if !self.codes.is_empty() {
+            write!(f, ": {}", self.codes.join(", "))?;
+        }
+        Ok(())
+    }
+}
+
+/// Tell the studio, by `tell` with a level and a line, what Windows wrote down since it was told
+/// last.
+pub fn tell_the_studio(lending: &Lending, log: &WindowsLog, tell: &dyn Fn(&str, &str)) {
+    let earliest = Utc::now() - LOOK_BACK;
+    let after = lending
+        .kept()
+        .mishaps_told
+        .map_or(earliest, |told| told.max(earliest));
+    let found = match log.mishaps_after(after) {
+        Ok(found) => found,
+        Err(why) => return tell("warn", &format!("Windows' log could not be read: {why}")),
+    };
+    let Some(newest) = found.iter().map(|mishap| mishap.last).max() else {
+        let since = moment(after);
+        return tell(
+            "info",
+            &format!("Windows wrote down no hang and no hardware error since {since}"),
+        );
+    };
+    for mishap in &found {
+        tell("warn", &mishap.to_string());
+    }
+    if let Err(why) = lending.keep(|kept| kept.mishaps_told = Some(newest)) {
+        tracing::warn!(target: TRACE_TARGET, op = "lending", step = "failed", error = %why, "the studio will be told of the same mishaps again");
+    }
+}
+
+impl WindowsLog {
+    pub fn new(wevtutil: PathBuf) -> Self {
+        Self { wevtutil }
+    }
+
+    /// Every mishap after `after`, in the order in which they came.
+    pub fn mishaps_after(&self, after: DateTime<Utc>) -> Result<Vec<Mishap>, String> {
+        self.read(&MISHAPS, after)
+    }
+
+    fn read(&self, sought: &[(&str, &[u32])], after: DateTime<Utc>) -> Result<Vec<Mishap>, String> {
+        let mut found = Vec::new();
+        for (writer, numbers) in sought {
+            let mut command = crate::process::command(&self.wevtutil);
+            command
+                .args(["qe", "System", "/rd:true", "/f:xml", "/e:Events"])
+                .arg(format!("/c:{MOST}"))
+                .arg(format!("/q:{}", question(writer, numbers, after)));
+            found.extend(events_in(&run(command, QUESTION)?)?);
+        }
+        // The question is asked in milliseconds.
+        found.retain(|event| event.last > after);
+        Ok(kinds(found))
+    }
+}
+
+/// In the XPath that Windows' log is asked in.
+fn question(writer: &str, numbers: &[u32], after: DateTime<Utc>) -> String {
+    let numbers: Vec<_> = numbers.iter().map(|n| format!("EventID={n}")).collect();
+    format!(
+        "*[System[Provider[@Name='{writer}'] and ({}) and TimeCreated[@SystemTime>='{}']]]",
+        numbers.join(" or "),
+        after.to_rfc3339_opts(SecondsFormat::Millis, true)
+    )
+}
+
+/// Every event in what `wevtutil` printed, each as a mishap that came once.
+fn events_in(xml: &str) -> Result<Vec<Mishap>, String> {
+    let mut reader = quick_xml::Reader::from_str(xml);
+    let mut events = Vec::new();
+    let mut event = Noted::default();
+    // The element, or the name it has, whose text comes next.
+    let mut field = String::new();
+    loop {
+        match reader.read_event().map_err(|e| e.to_string())? {
+            Xml::Start(tag) | Xml::Empty(tag) => match tag.local_name().as_ref() {
+                b"Event" => event = Noted::default(),
+                b"Provider" => event.writer = attribute(&tag, "Name").unwrap_or_default(),
+                b"TimeCreated" => event.at = attribute(&tag, "SystemTime"),
+                b"Data" => field = attribute(&tag, "Name").unwrap_or_default(),
+                name => field = String::from_utf8_lossy(name).into_owned(),
+            },
+            Xml::Text(text) => event.note(&field, String::from_utf8_lossy(&text).trim()),
+            Xml::End(tag) if tag.local_name().as_ref() == b"Event" => {
+                events.push(std::mem::take(&mut event).mishap()?);
+            }
+            Xml::Eof => return Ok(events),
+            _ => {}
+        }
+    }
+}
+
+fn attribute(tag: &BytesStart<'_>, name: &str) -> Option<String> {
+    let found = tag.try_get_attribute(name).ok()??;
+    Some(String::from_utf8_lossy(&found.value).into_owned())
+}
+
+/// What is kept of an event while it is read.
+#[derive(Default)]
+struct Noted {
+    writer: String,
+    number: u32,
+    at: Option<String>,
+    codes: Vec<String>,
+}
+
+impl Noted {
+    fn note(&mut self, field: &str, text: &str) {
+        match field {
+            "EventID" => self.number = text.parse().unwrap_or_default(),
+            "PowerButtonTimestamp" => self.note_time("power button", file_time(text)),
+            "Binary" if self.writer == "EventLog" => {
+                self.note_time("last alive", last_alive(text));
+            }
+            _ if CODES.contains(&field) => {
+                let code = text.split(' ').next().filter(|code| is_number(code));
+                self.codes
+                    .extend(code.map(|code| format!("{field} {code}")));
+            }
+            _ => {}
+        }
+    }
+
+    fn note_time(&mut self, what: &str, at: Option<DateTime<Utc>>) {
+        self.codes
+            .extend(at.map(|at| format!("{what} at {}", moment(at))));
+    }
+
+    fn mishap(self) -> Result<Mishap, String> {
+        let at = self.at.unwrap_or_default();
+        let at = at
+            .parse()
+            .map_err(|e| format!("an event has no time ({at:?}): {e}"))?;
+        Ok(Mishap {
+            writer: self.writer,
+            number: self.number,
+            codes: self.codes,
+            first: at,
+            last: at,
+            times: 1,
+        })
+    }
+}
+
+/// Decimal, or hexadecimal behind `0x`, and no longer than 64 bits are.
+fn is_number(text: &str) -> bool {
+    match text.strip_prefix("0x") {
+        Some(digits) => u64::from_str_radix(digits, 16).is_ok(),
+        None => text.parse::<u64>().is_ok(),
+    }
+}
+
+/// A time as Windows counts it, in units of 100 ns since 1601.  Zero is none.
+fn file_time(text: &str) -> Option<DateTime<Utc>> {
+    const SECONDS_UNTIL_1970: i64 = 11_644_473_600;
+    let units = text.parse::<i64>().ok().filter(|units| *units > 0)?;
+    DateTime::from_timestamp(units / 10_000_000 - SECONDS_UNTIL_1970, 0)
+}
+
+/// The second of the two times in event 6008, the one in UTC: year, month, day of the week, day,
+/// hour, minute, second and millisecond, two bytes each.
+fn last_alive(hexadecimal: &str) -> Option<DateTime<Utc>> {
+    let part = |index: usize| {
+        let bytes = hexadecimal.get(32 + index * 4..36 + index * 4)?;
+        u16::from_str_radix(bytes, 16).ok().map(u16::swap_bytes)
+    };
+    let date = NaiveDate::from_ymd_opt(part(0)?.into(), part(1)?.into(), part(3)?.into())?;
+    let time = date.and_hms_opt(part(4)?.into(), part(5)?.into(), part(6)?.into())?;
+    Some(time.and_utc())
+}
+
+/// The events of one kind as one, in the order in which the first of each came.
+fn kinds(mut events: Vec<Mishap>) -> Vec<Mishap> {
+    events.sort_by_key(|event| event.first);
+    let mut kinds: Vec<Mishap> = Vec::new();
+    for event in events {
+        let same = |kind: &&mut Mishap| {
+            (&kind.writer, kind.number, &kind.codes) == (&event.writer, event.number, &event.codes)
+        };
+        match kinds.iter_mut().find(same) {
+            Some(kind) => {
+                kind.last = event.last;
+                kind.times += 1;
+            }
+            None => kinds.push(event),
+        }
+    }
+    kinds
+}
+
+fn moment(at: DateTime<Utc>) -> String {
+    at.to_rfc3339_opts(SecondsFormat::Secs, true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// As `wevtutil` prints them, one to a line.
+    const HUNG: &str = "<Event xmlns='http://schemas.microsoft.com/win/2004/08/events/event'><System><Provider Name='Microsoft-Windows-Kernel-Power' Guid='{331c3b3a-2005-44c2-ac5e-77220c37d6b4}'/><EventID>41</EventID><Version>8</Version><Level>1</Level><Task>63</Task><Opcode>0</Opcode><Keywords>0x8000400000000002</Keywords><TimeCreated SystemTime='2026-12-26T02:05:12.1234567Z'/><EventRecordID>4242</EventRecordID><Correlation/><Execution ProcessID='4' ThreadID='8'/><Channel>System</Channel><Computer>GUEST-PC</Computer><Security UserID='S-1-5-18'/></System><EventData><Data Name='BugcheckCode'>0</Data><Data Name='BugcheckParameter1'>0x7ff</Data><Data Name='SleepInProgress'>0</Data><Data Name='PowerButtonTimestamp'>131728546170882432</Data><Data Name='BootAppStatus'>0</Data></EventData></Event>";
+    const LAST_ALIVE: &str = "<Event xmlns='http://schemas.microsoft.com/win/2004/08/events/event'><System><Provider Name='EventLog'/><EventID Qualifiers='32768'>6008</EventID><Level>2</Level><TimeCreated SystemTime='2024-09-05T02:18:31.1043333Z'/><Computer>GUEST-PC</Computer><Security/></System><EventData><Data>10:16:20 PM</Data><Data>\u{200e}9/\u{200e}4/\u{200e}2024</Data><Data></Data><Data></Data><Data>712223</Data><Data></Data><Data></Data><Binary>E8070900030004001600100014007003E80709000400050002001000140070033C0000003C000000000000000000000000000000000000000100000000000000</Binary></EventData></Event>";
+    const BLUE_SCREEN: &str = "<Event xmlns='http://schemas.microsoft.com/win/2004/08/events/event'><System><Provider Name='Microsoft-Windows-WER-SystemErrorReporting' Guid='{abce23e7-de45-4366-8631-84fa6c525952}' EventSourceName='BugCheck'/><EventID Qualifiers='16384'>1001</EventID><TimeCreated SystemTime='2026-12-24T10:00:00.0000000Z'/><Computer>GUEST-PC</Computer></System><EventData><Data Name='param1'>0x00000124 (0x0000000000000000, 0xffffbb072f3c18f8, 0x0, 0x0)</Data><Data Name='param2'>C:\\Users\\Someone\\MEMORY.DMP</Data><Data Name='param3'>43576c62-3a70-4361-81b3-ce8ec3902f11</Data></EventData></Event>";
+
+    fn hardware(at: &str, status: &str) -> String {
+        format!("<Event xmlns='http://schemas.microsoft.com/win/2004/08/events/event'><System><Provider Name='Microsoft-Windows-WHEA-Logger' Guid='{{c26c4f3c-3f66-4e99-8f8a-39405cfed220}}'/><EventID>19</EventID><TimeCreated SystemTime='{at}'/><Computer>GUEST-PC</Computer></System><EventData><Data Name='ErrorSource'>1</Data><Data Name='ApicId'>6</Data><Data Name='MCABank'>0</Data><Data Name='MciStat'>{status}</Data><Data Name='ErrorType'>Someone's words</Data><Data Name='Length'>936</Data><Data Name='RawData'>435045521002</Data></EventData></Event>")
+    }
+
+    fn at(text: &str) -> DateTime<Utc> {
+        text.parse().unwrap()
+    }
+
+    fn told(events: &[&str]) -> Vec<String> {
+        let xml = format!("<Events>{}</Events>", events.join("\r\n"));
+        kinds(events_in(&xml).unwrap())
+            .iter()
+            .map(Mishap::to_string)
+            .collect()
+    }
+
+    #[test]
+    fn a_hang_that_the_power_button_ended_tells_when() {
+        assert_eq!(
+            told(&[HUNG]),
+            [
+                "Microsoft-Windows-Kernel-Power 41 at 2026-12-26T02:05:12Z: BugcheckCode 0, \
+              power button at 2018-06-07T14:16:57Z"
+            ]
+        );
+        let untouched = HUNG.replace("131728546170882432", "0");
+        assert_eq!(
+            told(&[&untouched]),
+            ["Microsoft-Windows-Kernel-Power 41 at 2026-12-26T02:05:12Z: BugcheckCode 0"]
+        );
+    }
+
+    #[test]
+    fn the_last_moment_windows_was_alive_is_told_in_utc() {
+        assert_eq!(
+            told(&[LAST_ALIVE]),
+            ["EventLog 6008 at 2024-09-05T02:18:31Z: last alive at 2024-09-05T02:16:20Z"]
+        );
+        let without = LAST_ALIVE.replace("E807", "");
+        assert_eq!(told(&[&without]), ["EventLog 6008 at 2024-09-05T02:18:31Z"]);
+    }
+
+    #[test]
+    fn no_word_of_an_event_is_told_but_its_codes() {
+        assert_eq!(
+            told(&[BLUE_SCREEN]),
+            [
+                "Microsoft-Windows-WER-SystemErrorReporting 1001 at 2026-12-24T10:00:00Z: \
+              param1 0x00000124"
+            ]
+        );
+        assert_eq!(
+            told(&[&hardware("2026-12-24T10:00:00Z", "0x90000040000f0005")]),
+            ["Microsoft-Windows-WHEA-Logger 19 at 2026-12-24T10:00:00Z: ErrorSource 1, MCABank 0, \
+              MciStat 0x90000040000f0005"]
+        );
+    }
+
+    #[test]
+    fn the_same_mishap_over_and_over_is_told_once_in_the_order_of_time() {
+        let same = |at| hardware(at, "0x9");
+        let events = [
+            same("2026-12-24T12:00:00Z"),
+            hardware("2026-12-24T11:30:00Z", "0x8"),
+            same("2026-12-24T11:00:00Z"),
+            same("2026-12-24T10:00:00Z"),
+        ];
+        assert_eq!(
+            told(&events.each_ref().map(String::as_str)),
+            [
+                "Microsoft-Windows-WHEA-Logger 19, 3 times from 2026-12-24T10:00:00Z to \
+                 2026-12-24T12:00:00Z: ErrorSource 1, MCABank 0, MciStat 0x9",
+                "Microsoft-Windows-WHEA-Logger 19 at 2026-12-24T11:30:00Z: ErrorSource 1, \
+                 MCABank 0, MciStat 0x8"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_log_that_makes_no_sense_is_an_error_and_an_empty_one_is_not() {
+        assert_eq!(events_in("<Events></Events>").unwrap().len(), 0);
+        assert_eq!(events_in("").unwrap().len(), 0);
+        for broken in [
+            "<Events><Event></Events>",
+            &HUNG.replace("SystemTime", "Elsewhen"),
+            &HUNG.replace("2026-12-26T02", "yesterday"),
+        ] {
+            assert!(events_in(broken).is_err(), "{broken}");
+        }
+    }
+
+    #[test]
+    fn each_writer_is_asked_for_its_own_numbers_after_a_time() {
+        assert_eq!(
+            question("disk", &[7, 11], at("2026-12-19T00:00:00.5Z")),
+            "*[System[Provider[@Name='disk'] and (EventID=7 or EventID=11) and \
+             TimeCreated[@SystemTime>='2026-12-19T00:00:00.500Z']]]"
+        );
+    }
+
+    /// The real log: every start of Windows writes 6005, so there is one to find.
+    #[cfg(windows)]
+    #[test]
+    fn windows_answers_the_question() {
+        let log = WindowsLog::new(super::super::wsl::Tools::find(None).unwrap().wevtutil);
+        let long_ago = at("2020-01-01T00:00:00Z");
+        let starts = log.read(&[("EventLog", &[6005])], long_ago).unwrap();
+        assert_eq!(starts.len(), 1, "{starts:?}");
+        assert!(starts[0].to_string().starts_with("EventLog 6005"));
+        let since = starts[0].last;
+        assert_eq!(log.read(&[("EventLog", &[6005])], since), Ok(Vec::new()));
+        log.mishaps_after(long_ago).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_log_that_cannot_be_read_says_why() {
+        let nowhere = WindowsLog::new("no-such-wevtutil".into());
+        let why = nowhere.mishaps_after(Utc::now()).unwrap_err();
+        assert!(
+            why.starts_with("no-such-wevtutil cannot be started"),
+            "{why}"
+        );
+    }
+}
