@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.74](https://github.com/webbertakken/studio-worker/compare/studio-worker-v0.4.73...studio-worker-v0.4.74) (2026-12-26)
+
+
+### Features
+
+* **ui:** meters for CPU, RAM, GPU, VRAM and disk ([#395](https://github.com/webbertakken/studio-worker/issues/395)) ([81e51fa](https://github.com/webbertakken/studio-worker/commit/81e51fac0d5d05195e005b33b59b1bffdd873171))
+
 ## [0.4.73](https://github.com/webbertakken/studio-worker/compare/studio-worker-v0.4.72...studio-worker-v0.4.73) (2026-12-26)
 
 
