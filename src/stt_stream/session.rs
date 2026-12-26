@@ -11,9 +11,11 @@
 
 use super::vad::{Vad, SAMPLE_RATE};
 
-/// Silence appended on finalise so the model emits its last words (a
-/// streaming model lags its input by up to a chunk plus look-ahead).
-/// Measured: 1.5 s flushed the last word in the spike.  Safe range 0.5..=3 s.
+/// Silence the model hears after the last sound before its transcript is
+/// final, so it emits its last words (a streaming model lags its input by up
+/// to a chunk plus look-ahead).  What was still already counts towards it.
+/// Measured on 107 sentences, loud and quiet at their end: the last word came
+/// within 0.77 s.  Safe range 1..=3 s.
 pub const FLUSH_SILENCE_MS: usize = 1500;
 
 /// Post-speech silence that ends a client-endpointed session anyway, so a
@@ -195,10 +197,12 @@ impl<'a> StreamSession<'a> {
         Ok(())
     }
 
-    /// Flush the tail with silence, then send the final transcript.
+    /// Flush the tail with the silence it has not heard yet, then send the
+    /// final transcript.
     fn finish(&mut self, mut out: Vec<ServerFrame>) -> (Vec<ServerFrame>, Next) {
         let chunk = self.transcriber.chunk_samples().max(1);
-        let flush = SAMPLE_RATE * FLUSH_SILENCE_MS / 1000;
+        let flush_ms = FLUSH_SILENCE_MS.saturating_sub(self.vad.still_ms());
+        let flush = SAMPLE_RATE * flush_ms / 1000;
         let target = (self.pending.len() + flush).div_ceil(chunk) * chunk;
         self.pending.resize(target, 0.0);
         match self.drain(&mut out, false) {
@@ -327,6 +331,51 @@ mod tests {
         let (out, next) = s.handle(ClientFrame::End);
         assert_eq!(next, Next::Close);
         assert_eq!(texts(&out).last().unwrap(), "final:hello there friend");
+    }
+
+    /// Chunks the model was fed once `end` followed `frames`, a chunk being 100 ms.
+    fn chunks_fed(frames: &[Vec<u8>]) -> usize {
+        let mut t = Scripted::new(&[]);
+        let mut s = StreamSession::with_endpointing(&mut t, Endpointing::Client);
+        for frame in frames {
+            s.handle(ClientFrame::Audio(frame.clone()));
+        }
+        let (_, next) = s.handle(ClientFrame::End);
+        assert_eq!(next, Next::Close);
+        t.next
+    }
+
+    #[test]
+    fn end_right_after_speech_flushes_all_of_the_silence() {
+        assert_eq!(chunks_fed(&[pcm(400, 8000)]), 4 + 15);
+    }
+
+    #[test]
+    fn end_after_a_silence_flushes_only_what_is_missing_of_it() {
+        assert_eq!(chunks_fed(&[pcm(400, 8000), pcm(800, 0)]), 4 + 15);
+        assert_eq!(chunks_fed(&[pcm(400, 8000), pcm(1000, 60)]), 4 + 15);
+    }
+
+    #[test]
+    fn end_after_enough_silence_only_fills_the_last_chunk() {
+        assert_eq!(chunks_fed(&[pcm(400, 8000), pcm(2050, 0)]), 4 + 21);
+    }
+
+    #[test]
+    fn a_last_word_too_quiet_for_the_detector_is_flushed_in_full() {
+        let quiet = (super::super::vad::VAD_THRESHOLD * 0.5 * 32768.0) as i16;
+        let spoken = [pcm(400, 20), pcm(400, 8000), pcm(600, quiet)];
+        assert_eq!(chunks_fed(&spoken), 14 + 15);
+    }
+
+    #[test]
+    fn the_servers_own_endpoint_repeats_no_silence() {
+        let mut t = Scripted::new(&[]);
+        let mut s = StreamSession::new(&mut t);
+        s.handle(ClientFrame::Audio(pcm(400, 8000)));
+        let (_, next) = s.handle(ClientFrame::Audio(pcm(1600, 0)));
+        assert_eq!(next, Next::Close);
+        assert_eq!(t.next, 4 + 16);
     }
 
     #[test]
