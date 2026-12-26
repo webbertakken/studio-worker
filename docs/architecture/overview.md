@@ -170,6 +170,8 @@ src/
 ├── job_log.rs        Per-job log capture + the worker log ring (tracing layers).
 ├── thumbnail.rs      PNG thumbnails of image jobs, bounded ring.
 ├── job_gate.rs       One-transient-job-at-a-time reservation gate.
+├── gpu_slot.rs       The machine's gpu slot: a ticket in Spinner's `gpu` pool for every job
+│                     (docs/runtime/gpu-slot.md).
 ├── lifecycle.rs      Per-model state machine: unloaded/loading/loaded/unloading/failed.
 ├── host.rs           Model host: loaded models, lanes, residency, admission, swaps.
 ├── residency.rs      Persisted resident set (residency.json).
@@ -183,6 +185,11 @@ src/
 │   ├── tokens.rs     Short-lived stream tokens (stored hashed).
 │   ├── tls.rs        The listener's self-signed certificate: made once, kept, pinned.
 │   └── server.rs     LAN WebSocket listener over TLS, and its LAN address; one session per lane.
+├── local_vision.rs   Detection and classification for local callers (docs/engines/vision.md);
+│                     multipart.rs reads their form bodies.
+├── wake_word/        Wake word training as a local job (docs/engines/wake-word.md).
+├── lending/          Lend to Spinner (Windows): the keeper, the lender code, the calls to the
+│                     main, WSL (docs/runtime/lend-to-spinner.md).
 ├── setup.rs          `setup`: the tray UI's login entry, start the tray UI, print guidance.
 ├── legacy_service.rs Removes the headless service older versions installed (tray UI start).
 ├── exe_watch.rs      Notices a replaced launch path so the tray UI restarts on the new binary.
@@ -191,6 +198,7 @@ src/
 ├── update.rs         GitHub release feed poll + installer script download + re-exec on success;
 │                     keeps the build variant (CPU or CUDA).
 ├── variant.rs        The build variant (`cpu` or `cuda`) and the release target of this binary.
+├── job_progress.rs   The stage a running job is in: an engine reports it, the session sends it on.
 ├── telemetry.rs      Sentry init (opt-in via SENTRY_DSN env var) + tracing-subscriber layer.
 ├── test_support.rs   #[doc(hidden)] tracing capture + host doubles for tests.
 │
@@ -213,12 +221,14 @@ src/
 │   ├── video.rs      (feature `video`) animated-GIF video stand-in (no ffmpeg).
 │   ├── tts.rs        (feature `tts`) pure-Rust formant-synth TTS stand-in.
 │   └── torch/        PyTorch models in a child process per job (mesh: image to 3D, svg, image);
-│                     provisions uv, CUDA, environments and weights under models_root.
+│                     provisions uv, CUDA, environments and weights under models_root;
+│                     chain.rs runs a job of several stages (shape, refine, texture).
 │
 ├── ws/               Replaces the four old polling loops with one WS session.
 │   ├── mod.rs        Re-exports.
 │   ├── types.rs      WorkerInbound / WorkerOutbound frame enums (mirror TS contract).
 │   ├── client.rs     tokio-tungstenite wrapper; connect/send/recv; WsClientError.
+│   ├── held_job.rs   The studio job this worker holds, across reconnects: stage and outcome.
 │   └── session.rs    spawn_ws_session: connect, hello, heartbeat, offer-handler,
 │                     log-flush, reconnect with exponential backoff.
 │
@@ -239,11 +249,14 @@ src/
     ├── format.rs     Durations, ages, day labels, clock times.
     ├── actions.rs    Operator actions to the daemon off the UI thread + feedback.
     ├── page.rs       Page enum + STUDIO_WORKER_UI_PAGE env override for screenshots.
+    ├── meters/       CPU, RAM, GPU, VRAM and DISK in the status bar: read, watched, drawn.
     ├── pages/
+    │   ├── home/     The worker at a glance: view model, stage, wall.
     │   ├── jobs.rs   Running slot + history by day, filters; detail pane, larger image.
     │   ├── models.rs GPU memory summary; models grouped by loader; Load / Unload / Retry.
     │   ├── worker.rs State, registration, studio, hardware, local API, about, updates.
     │   ├── logs.rs   Level filter + search + follow + copy, windowed.
+    │   ├── lending.rs  Lend this machine to a Spinner, with its state.
     │   └── config.rs Operator-editable fields (Save goes to the daemon) + window prefs.
     ├── tray.rs       3-variant icon (idle/busy/disconnected), menu factory.
     └── notifier.rs   Trait + DesktopNotifier + per-event NotificationPrefs gate.
