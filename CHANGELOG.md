@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.75](https://github.com/webbertakken/studio-worker/compare/studio-worker-v0.4.74...studio-worker-v0.4.75) (2026-12-26)
+
+
+### Features
+
+* a lender tells what came before a hang ([#397](https://github.com/webbertakken/studio-worker/issues/397)) ([5147977](https://github.com/webbertakken/studio-worker/commit/5147977e6b428b784a2ca41d5d2c9eb554237c8b))
+
 ## [0.4.74](https://github.com/webbertakken/studio-worker/compare/studio-worker-v0.4.73...studio-worker-v0.4.74) (2026-12-26)
 
 
