@@ -257,6 +257,10 @@ Who ends the utterance:
   finished.  30 s of post-speech silence still finalises, so a client that never sends
   `end` cannot hold the model.
 
+Before the final the model hears 1.5 s of silence after the last sound, so its last words come out.  What was still
+already counts towards it, so a client that sends `end` after 0.7 s waits only for the rest.  A stretch counts as still
+where it is as quiet as the quietest heard (`Vad::still_ms`): a last word too quiet for the VAD is not silence.
+
 Any other `endpoint` value is refused at the handshake (400).  One session per model at a time; a second gets
 `busy`.  Unloading the model ends a session with `model unloaded`.
 Every session is recorded in the local queue; every refusal is logged as `stream refused`
