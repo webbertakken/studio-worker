@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
 use serde_json::json;
-use studio_worker::config::{peek, shared, Config};
+use studio_worker::config::{peek, save, shared, Config};
 use studio_worker::lending::awake::Awake;
 use studio_worker::lending::keeper::{Keeper, Running, Timing};
 use studio_worker::lending::main_link::Computer;
@@ -188,10 +188,17 @@ impl Scene {
         // The mark is kept after the last line.
         self.until("done telling", |_| {
             let told = self.daemon.told.lock();
-            told.iter().all(|(level, _)| level == "info")
-                || self.config().lending.mishaps_told.is_some()
+            told.iter().all(|(level, _)| level == "info") || self.config().lending.mishaps_look > 0
         });
         self.daemon.told.lock().clone()
+    }
+
+    /// The studio was told by a worker that looked for less, up to `at`.
+    fn told_by_an_older_worker(&self, at: &str) {
+        let mut config = self.config();
+        config.lending.mishaps_told = Some(at.parse().unwrap());
+        config.lending.mishaps_look = 0;
+        save(&config, &self.dir.path().join("config.toml")).unwrap();
     }
 
     fn times_called(&self, start: &str) -> usize {
@@ -369,19 +376,22 @@ fn hours_ago(hours: i64) -> String {
     at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
 }
 
-fn hang_at(at: &str) -> (String, String) {
+fn hang_at(at: &str) -> [(String, String); 2] {
     let line = format!("Microsoft-Windows-Kernel-Power 41 at {at}: BugcheckCode 0");
-    ("warn".into(), line)
+    let words = format!(
+        "Before it started at {at}, Windows wrote last: Microsoft-Windows-Kernel-Power 42 at {at}"
+    );
+    [("warn".into(), line), ("info".into(), words)]
 }
 
 #[test]
 fn the_studio_is_told_once_of_each_time_this_computer_hung() {
     let mut scene = Scene::on(FakeWsl::ready());
-    let (long_ago, first, second) = (hours_ago(24 * 8), hours_ago(3), hours_ago(1));
+    let (long_ago, first, second) = (hours_ago(24 * 31), hours_ago(3), hours_ago(1));
     scene.windows.hung_before(&long_ago);
     scene.windows.hung_before(&first);
     scene.join();
-    assert_eq!(scene.told(), [hang_at(&first)]);
+    assert_eq!(scene.told(), hang_at(&first));
 
     scene.restart_the_daemon();
     let nothing = format!("Windows wrote down no hang and no hardware error since {first}");
@@ -392,8 +402,36 @@ fn the_studio_is_told_once_of_each_time_this_computer_hung() {
     scene.windows.hung_before(&second);
     scene.restart_the_daemon();
     scene.until("told the studio", |_| {
-        *scene.daemon.told.lock() == [hang_at(&second)]
+        *scene.daemon.told.lock() == hang_at(&second)
     });
+}
+
+#[test]
+fn a_worker_that_looks_for_more_tells_of_the_hangs_before_it_again() {
+    let mut scene = Scene::on(FakeWsl::ready());
+    let hang = hours_ago(3);
+    scene.windows.hung_before(&hang);
+    scene.join();
+    assert_eq!(scene.told(), hang_at(&hang));
+
+    scene.daemon.end();
+    scene.told_by_an_older_worker(&hang);
+    scene.restart_the_daemon();
+    assert_eq!(scene.told(), hang_at(&hang));
+}
+
+#[test]
+fn a_log_that_begins_after_the_hang_tells_of_the_hang_alone() {
+    let scene = Scene::on(FakeWsl::ready());
+    let hang = hours_ago(3);
+    scene.windows.hung_before(&hang);
+    scene.windows.touch("last-words");
+    scene.join();
+    let nothing = format!("Nothing is known of before {hang}: the log begins there");
+    assert_eq!(
+        scene.told(),
+        [hang_at(&hang)[0].clone(), ("warn".into(), nothing)]
+    );
 }
 
 #[test]

@@ -103,6 +103,7 @@ impl Lending {
             main,
             image: _,
             mishaps_told: _,
+            mishaps_look: _,
         } = self.kept();
         let environment = self.0.wsl.takes_room();
         let desk = self.0.desk.lock();

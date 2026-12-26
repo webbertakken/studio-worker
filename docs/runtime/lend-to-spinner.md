@@ -148,7 +148,8 @@ The card says that it does.
 
 - It looks once each time the daemon starts, and only on a computer that lends and has joined a main.
 - It asks `wevtutil`, which reads the System log for whoever is signed in and needs no administrator.
-- It tells each mishap once: `mishaps_told` in `config.toml` is the time of the last one. The first look goes back 7 days.
+- It tells each mishap once: `mishaps_told` in `config.toml` is the time of the last one. The first look goes back 30 days.
+- A version that looks for more, or tells more, looks back 30 days once more: `mishaps_look` is the look that was told.
 - The same mishap over and over is one line, with how often and from when to when.
 - With nothing to tell, and when the log cannot be read, it says that.
 
@@ -159,19 +160,28 @@ The card says that it does.
 | `Microsoft-Windows-WER-SystemErrorReporting` | 1001 | a blue screen |
 | `Microsoft-Windows-WHEA-Logger` | 1, 17, 18, 19, 20, 46, 47 | the processor, the memory or a PCIe device reported an error |
 | `Display` | 4101 | the graphics driver hung and was started again |
-| `disk`, `storahci`, `stornvme` | 7, 11, 51, 129, 153 | a disk has a bad block, reported an error, or did not answer in time |
+| `nvlddmkm` | 13, 14, 153 | NVIDIA's driver reported an error of the graphics card, or started it again |
+| `volmgr` | 46, 161 | Windows crashed, and could not write down why |
+| `disk` | 7, 11, 51, 153, 154, 157 | a disk has a bad block, reported an error, did not answer in time, or was gone |
+| `storahci`, `stornvme`, `iaStorA`, `iaStorAC`, `iaStorAVC`, `iaStorVD`, `secnvme` | 11, 129 | the same, told by the driver of the disk: Windows' own, Intel's and Samsung's |
+
+No line of a disk is no proof of a good one: a disk that is gone takes the log with it.
+So of each hang the studio is also told the last 8 things Windows wrote before it, whatever they are.
+They say whether the computer slept (`Microsoft-Windows-Kernel-Power` 42), and how long it could still write.
 
 What the studio is told, and nothing else of an event:
 
 - who wrote it, its number and its time;
-- the numbers in `BugcheckCode`, `param1`, `ErrorSource`, `ErrorType`, `MCABank` and `MciStat`;
+- what `BugcheckCode`, `param1`, `ErrorSource`, `ErrorType`, `MCABank`, `MciStat`, `SleepInProgress`,
+  `SystemSleepTransitionsToOn`, `LongPowerButtonPressDetected` and `WHEABootErrorCount` hold, if it is a number, or yes or no;
 - when the power button was held (41), and when Windows was last alive (6008).
 
 It is a line of the worker's log with the category `mishap`, which goes the way of
 [every line](../architecture/flows.md#8-log-shipping):
 
 ```text
-Microsoft-Windows-Kernel-Power 41 at 2026-01-31T02:05:12Z: BugcheckCode 0, power button at 2026-01-31T02:04:50Z
+Microsoft-Windows-Kernel-Power 41 at 2026-01-31T02:05:12Z: BugcheckCode 0, SleepInProgress 0, power button at 2026-01-31T02:04:50Z
+Before it started at 2026-01-31T02:05:10Z, Windows wrote last: Service Control Manager 7040 at 2026-01-31T01:12:40Z, Microsoft-Windows-Kernel-Power 42 at 2026-01-31T01:30:02Z
 ```
 
 ## Turning it off
@@ -205,8 +215,10 @@ A line names the main and never a token, a code or a certificate.
 | stop grace | 10 s | 5 - 60 s |
 | awake without the main | 30 min | 10 min - 2 h |
 | `CALL_TIMEOUT` | 10 s | 5 - 60 s |
-| `LOOK_BACK`: how far the first look for mishaps goes back | 7 days | 1 - 30 days |
+| `LOOK_BACK`: how far the first look for mishaps goes back | 30 days | 1 - 30 days |
 | `MOST`: events read of one writer, the newest first | 500 | 100 - 5000 |
+| `LAST_WORDS`: events told from before a hang | 8 | 3 - 20 |
+| `MOST_HANGS`: hangs whose last words are told, the newest first | 10 | 1 - 20 |
 | `IMAGE_TIMEOUT` | 10 min | 5 - 30 min |
 
 `IMAGE_TIMEOUT` is for one silence, not for the whole image: the main builds its program before it answers the first time.

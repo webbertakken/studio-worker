@@ -15,13 +15,15 @@ use super::{Lending, TRACE_TARGET};
 use crate::process::run;
 
 /// Who writes a mishap in Windows' System log, and under which numbers.
-const MISHAPS: [(&str, &[u32]); 8] = [
+const MISHAPS: [(&str, &[u32]); 15] = [
     // Windows starts, and did not shut down before.
     ("Microsoft-Windows-Kernel-Power", &[41]),
     // The same, with the last moment it was alive.
     ("EventLog", &[6008]),
     // It ended with a blue screen.
     ("Microsoft-Windows-WER-SystemErrorReporting", &[1001]),
+    // It crashed, and could not write down why.
+    ("volmgr", &[46, 161]),
     // The processor, the memory or a PCIe device reported an error.
     (
         "Microsoft-Windows-WHEA-Logger",
@@ -29,21 +31,42 @@ const MISHAPS: [(&str, &[u32]); 8] = [
     ),
     // The graphics driver hung and was started again.
     ("Display", &[4101]),
-    // A disk has a bad block, reported an error, or did not answer in time.
-    ("disk", &[7, 11, 51, 153]),
+    // NVIDIA's driver reported an error of the graphics card, or started it again.
+    ("nvlddmkm", &[13, 14, 153]),
+    // A disk has a bad block, reported an error, did not answer in time, or was gone.
+    ("disk", &[7, 11, 51, 153, 154, 157]),
+    // The same, told by the driver of the disk: Windows' own, Intel's and Samsung's.
     ("storahci", &[129]),
     ("stornvme", &[11, 129]),
+    ("iaStorA", &[129]),
+    ("iaStorAC", &[129]),
+    ("iaStorAVC", &[129]),
+    ("iaStorVD", &[129]),
+    ("secnvme", &[11, 129]),
 ];
 
-/// How far the first look goes back.  Safe range 1..=30 days.
-const LOOK_BACK: TimeDelta = TimeDelta::days(7);
+/// Raised with every change of what is looked for or told: the next look then goes back all of
+/// [`LOOK_BACK`] again.
+const LOOK: u32 = 2;
+/// How far such a first look goes back.  Safe range 1..=30 days.
+const LOOK_BACK: TimeDelta = TimeDelta::days(30);
 /// How many events of one writer are read, the newest first: a failing part writes thousands.
 /// Safe range 100..=5000.
 const MOST: usize = 500;
+/// How many of the events before a hang are told.  Safe range 3..=20.
+const LAST_WORDS: usize = 8;
+/// Of how many hangs the last words are told, the newest first.  Safe range 1..=20.
+const MOST_HANGS: usize = 10;
 
 /// The fields of an event that hold a code.  No other is read, but for the two times below.
-const CODES: [&str; 6] = [
+const CODES: [&str; 10] = [
     "BugcheckCode",
+    // Whether it was falling asleep or waking up, and how often it had woken since it started.
+    "SleepInProgress",
+    "SystemSleepTransitionsToOn",
+    // Whether somebody held the power button until it went off.
+    "LongPowerButtonPressDetected",
+    "WHEABootErrorCount",
     "ErrorSource",
     "ErrorType",
     "MCABank",
@@ -88,13 +111,47 @@ impl fmt::Display for Mishap {
     }
 }
 
+/// What Windows wrote just before a hang: whether it slept, and how long it could still write.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LastWords {
+    /// When Windows started after it.
+    start: DateTime<Utc>,
+    /// The newest first.
+    events: Vec<Mishap>,
+}
+
+impl fmt::Display for LastWords {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let start = moment(self.start);
+        let words: Vec<_> = self
+            .events
+            .iter()
+            .rev()
+            .map(|event| {
+                format!(
+                    "{} {} at {}",
+                    event.writer,
+                    event.number,
+                    moment(event.last)
+                )
+            })
+            .collect();
+        let words = words.join(", ");
+        write!(
+            f,
+            "Before it started at {start}, Windows wrote last: {words}"
+        )
+    }
+}
+
 /// Tell the studio, by `tell` with a level and a line, what Windows wrote down since it was told
 /// last.
 pub fn tell_the_studio(lending: &Lending, log: &WindowsLog, tell: &dyn Fn(&str, &str)) {
     let earliest = Utc::now() - LOOK_BACK;
-    let after = lending
-        .kept()
+    let kept = lending.kept();
+    let after = kept
         .mishaps_told
+        .filter(|_| kept.mishaps_look == LOOK)
         .map_or(earliest, |told| told.max(earliest));
     let found = match log.mishaps_after(after) {
         Ok(found) => found,
@@ -107,10 +164,27 @@ pub fn tell_the_studio(lending: &Lending, log: &WindowsLog, tell: &dyn Fn(&str, 
             &format!("Windows wrote down no hang and no hardware error since {since}"),
         );
     };
-    for mishap in &found {
+    let starts = starts_after_a_hang(&found);
+    for mishap in kinds(found) {
         tell("warn", &mishap.to_string());
     }
-    if let Err(why) = lending.keep(|kept| kept.mishaps_told = Some(newest)) {
+    for start in starts {
+        match log.last_words(start) {
+            Ok(words) => tell("info", &words.to_string()),
+            Err(why) => {
+                let start = moment(start);
+                tell(
+                    "warn",
+                    &format!("Nothing is known of before {start}: {why}"),
+                );
+            }
+        }
+    }
+    let told = lending.keep(|kept| {
+        kept.mishaps_told = Some(newest);
+        kept.mishaps_look = LOOK;
+    });
+    if let Err(why) = told {
         tracing::warn!(target: TRACE_TARGET, op = "lending", step = "failed", error = %why, "the studio will be told of the same mishaps again");
     }
 }
@@ -120,24 +194,50 @@ impl WindowsLog {
         Self { wevtutil }
     }
 
-    /// Every mishap after `after`, in the order in which they came.
+    /// Every mishap after `after`, each by itself.
     pub fn mishaps_after(&self, after: DateTime<Utc>) -> Result<Vec<Mishap>, String> {
         self.read(&MISHAPS, after)
+    }
+
+    /// What Windows wrote last before the start that noticed a hang at `noticed`.
+    pub fn last_words(&self, noticed: DateTime<Utc>) -> Result<LastWords, String> {
+        let first_of_a_start =
+            "Provider[@Name='Microsoft-Windows-Kernel-General'] and (EventID=12)";
+        // The question is asked in milliseconds.
+        let until = question_moment(noticed + TimeDelta::milliseconds(1));
+        let started = self.newest(
+            1,
+            &format!("{first_of_a_start} and TimeCreated[@SystemTime<='{until}']"),
+        )?;
+        let start = started.first().ok_or("its start is not in the log")?.last;
+        let events = self.newest(
+            LAST_WORDS,
+            &format!("TimeCreated[@SystemTime<'{}']", question_moment(start)),
+        )?;
+        if events.is_empty() {
+            return Err("the log begins there".into());
+        }
+        Ok(LastWords { start, events })
     }
 
     fn read(&self, sought: &[(&str, &[u32])], after: DateTime<Utc>) -> Result<Vec<Mishap>, String> {
         let mut found = Vec::new();
         for (writer, numbers) in sought {
-            let mut command = crate::process::command(&self.wevtutil);
-            command
-                .args(["qe", "System", "/rd:true", "/f:xml", "/e:Events"])
-                .arg(format!("/c:{MOST}"))
-                .arg(format!("/q:{}", question(writer, numbers, after)));
-            found.extend(events_in(&run(command, QUESTION)?)?);
+            found.extend(self.newest(MOST, &question(writer, numbers, after))?);
         }
         // The question is asked in milliseconds.
         found.retain(|event| event.last > after);
-        Ok(kinds(found))
+        Ok(found)
+    }
+
+    /// The newest `most` events that fit `question`, the newest first.
+    fn newest(&self, most: usize, question: &str) -> Result<Vec<Mishap>, String> {
+        let mut command = crate::process::command(&self.wevtutil);
+        command
+            .args(["qe", "System", "/rd:true", "/f:xml", "/e:Events"])
+            .arg(format!("/c:{most}"))
+            .arg(format!("/q:*[System[{question}]]"));
+        events_in(&run(command, QUESTION)?)
     }
 }
 
@@ -145,10 +245,26 @@ impl WindowsLog {
 fn question(writer: &str, numbers: &[u32], after: DateTime<Utc>) -> String {
     let numbers: Vec<_> = numbers.iter().map(|n| format!("EventID={n}")).collect();
     format!(
-        "*[System[Provider[@Name='{writer}'] and ({}) and TimeCreated[@SystemTime>='{}']]]",
+        "Provider[@Name='{writer}'] and ({}) and TimeCreated[@SystemTime>='{}']",
         numbers.join(" or "),
-        after.to_rfc3339_opts(SecondsFormat::Millis, true)
+        question_moment(after)
     )
+}
+
+fn question_moment(at: DateTime<Utc>) -> String {
+    at.to_rfc3339_opts(SecondsFormat::Millis, true)
+}
+
+/// When Windows noticed that it had not shut down, the newest first.
+fn starts_after_a_hang(events: &[Mishap]) -> Vec<DateTime<Utc>> {
+    let mut starts: Vec<_> = events
+        .iter()
+        .filter(|event| event.number == 41)
+        .map(|event| event.last)
+        .collect();
+    starts.sort_unstable_by(|one, other| other.cmp(one));
+    starts.truncate(MOST_HANGS);
+    starts
 }
 
 /// Every event in what `wevtutil` printed, each as a mishap that came once.
@@ -200,7 +316,7 @@ impl Noted {
                 self.note_time("last alive", last_alive(text));
             }
             _ if CODES.contains(&field) => {
-                let code = text.split(' ').next().filter(|code| is_number(code));
+                let code = text.split(' ').next().filter(|code| is_code(code));
                 self.codes
                     .extend(code.map(|code| format!("{field} {code}")));
             }
@@ -229,11 +345,11 @@ impl Noted {
     }
 }
 
-/// Decimal, or hexadecimal behind `0x`, and no longer than 64 bits are.
-fn is_number(text: &str) -> bool {
+/// Yes or no, or a number: decimal, or hexadecimal behind `0x`, and no longer than 64 bits are.
+fn is_code(text: &str) -> bool {
     match text.strip_prefix("0x") {
         Some(digits) => u64::from_str_radix(digits, 16).is_ok(),
-        None => text.parse::<u64>().is_ok(),
+        None => text.parse::<u64>().is_ok() || text.parse::<bool>().is_ok(),
     }
 }
 
@@ -288,6 +404,9 @@ mod tests {
     const LAST_ALIVE: &str = "<Event xmlns='http://schemas.microsoft.com/win/2004/08/events/event'><System><Provider Name='EventLog'/><EventID Qualifiers='32768'>6008</EventID><Level>2</Level><TimeCreated SystemTime='2024-09-05T02:18:31.1043333Z'/><Computer>GUEST-PC</Computer><Security/></System><EventData><Data>10:16:20 PM</Data><Data>\u{200e}9/\u{200e}4/\u{200e}2024</Data><Data></Data><Data></Data><Data>712223</Data><Data></Data><Data></Data><Binary>E8070900030004001600100014007003E80709000400050002001000140070033C0000003C000000000000000000000000000000000000000100000000000000</Binary></EventData></Event>";
     const BLUE_SCREEN: &str = "<Event xmlns='http://schemas.microsoft.com/win/2004/08/events/event'><System><Provider Name='Microsoft-Windows-WER-SystemErrorReporting' Guid='{abce23e7-de45-4366-8631-84fa6c525952}' EventSourceName='BugCheck'/><EventID Qualifiers='16384'>1001</EventID><TimeCreated SystemTime='2026-12-24T10:00:00.0000000Z'/><Computer>GUEST-PC</Computer></System><EventData><Data Name='param1'>0x00000124 (0x0000000000000000, 0xffffbb072f3c18f8, 0x0, 0x0)</Data><Data Name='param2'>C:\\Users\\Someone\\MEMORY.DMP</Data><Data Name='param3'>43576c62-3a70-4361-81b3-ce8ec3902f11</Data></EventData></Event>";
 
+    /// The fields of Windows 11 behind those of `HUNG`.
+    const NEWER: &str = "<Data Name='SystemSleepTransitionsToOn'>3</Data><Data Name='BugcheckInfoFromEFI'>false</Data><Data Name='LongPowerButtonPressDetected'>true</Data><Data Name='LidState'>3</Data><Data Name='WHEABootErrorCount'>2</Data>";
+
     fn hardware(at: &str, status: &str) -> String {
         format!("<Event xmlns='http://schemas.microsoft.com/win/2004/08/events/event'><System><Provider Name='Microsoft-Windows-WHEA-Logger' Guid='{{c26c4f3c-3f66-4e99-8f8a-39405cfed220}}'/><EventID>19</EventID><TimeCreated SystemTime='{at}'/><Computer>GUEST-PC</Computer></System><EventData><Data Name='ErrorSource'>1</Data><Data Name='ApicId'>6</Data><Data Name='MCABank'>0</Data><Data Name='MciStat'>{status}</Data><Data Name='ErrorType'>Someone's words</Data><Data Name='Length'>936</Data><Data Name='RawData'>435045521002</Data></EventData></Event>")
     }
@@ -310,13 +429,60 @@ mod tests {
             told(&[HUNG]),
             [
                 "Microsoft-Windows-Kernel-Power 41 at 2026-12-26T02:05:12Z: BugcheckCode 0, \
-              power button at 2018-06-07T14:16:57Z"
+              SleepInProgress 0, power button at 2018-06-07T14:16:57Z"
             ]
         );
         let untouched = HUNG.replace("131728546170882432", "0");
         assert_eq!(
             told(&[&untouched]),
-            ["Microsoft-Windows-Kernel-Power 41 at 2026-12-26T02:05:12Z: BugcheckCode 0"]
+            [
+                "Microsoft-Windows-Kernel-Power 41 at 2026-12-26T02:05:12Z: BugcheckCode 0, \
+              SleepInProgress 0"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_hang_tells_of_sleep_of_hardware_errors_and_of_a_long_press() {
+        let newer = HUNG
+            .replace("131728546170882432", "0")
+            .replace("</EventData>", &format!("{NEWER}</EventData>"));
+        assert_eq!(
+            told(&[&newer]),
+            [
+                "Microsoft-Windows-Kernel-Power 41 at 2026-12-26T02:05:12Z: BugcheckCode 0, \
+              SleepInProgress 0, SystemSleepTransitionsToOn 3, LongPowerButtonPressDetected true, \
+              WHEABootErrorCount 2"
+            ]
+        );
+    }
+
+    #[test]
+    fn every_start_after_a_hang_is_known_the_newest_first() {
+        let earlier = HUNG.replace("2026-12-26T02", "2026-12-24T02");
+        let xml = format!("<Events>{earlier}{LAST_ALIVE}{HUNG}</Events>");
+        assert_eq!(
+            starts_after_a_hang(&events_in(&xml).unwrap()),
+            [
+                at("2026-12-26T02:05:12.1234567Z"),
+                at("2026-12-24T02:05:12.1234567Z")
+            ]
+        );
+    }
+
+    #[test]
+    fn the_last_words_are_told_in_the_order_of_time_without_their_text() {
+        let slept = HUNG.replace(">41<", ">42<").replace("02:05:12", "01:02:03");
+        let xml = format!("<Events>{slept}{BLUE_SCREEN}</Events>");
+        let words = LastWords {
+            start: at("2026-12-26T02:05:10Z"),
+            events: events_in(&xml).unwrap(),
+        };
+        assert_eq!(
+            words.to_string(),
+            "Before it started at 2026-12-26T02:05:10Z, Windows wrote last: \
+             Microsoft-Windows-WER-SystemErrorReporting 1001 at 2026-12-24T10:00:00Z, \
+             Microsoft-Windows-Kernel-Power 42 at 2026-12-26T01:02:03Z"
         );
     }
 
@@ -383,8 +549,8 @@ mod tests {
     fn each_writer_is_asked_for_its_own_numbers_after_a_time() {
         assert_eq!(
             question("disk", &[7, 11], at("2026-12-19T00:00:00.5Z")),
-            "*[System[Provider[@Name='disk'] and (EventID=7 or EventID=11) and \
-             TimeCreated[@SystemTime>='2026-12-19T00:00:00.500Z']]]"
+            "Provider[@Name='disk'] and (EventID=7 or EventID=11) and \
+             TimeCreated[@SystemTime>='2026-12-19T00:00:00.500Z']"
         );
     }
 
@@ -394,12 +560,22 @@ mod tests {
     fn windows_answers_the_question() {
         let log = WindowsLog::new(super::super::wsl::Tools::find(None).unwrap().wevtutil);
         let long_ago = at("2020-01-01T00:00:00Z");
-        let starts = log.read(&[("EventLog", &[6005])], long_ago).unwrap();
+        let starts = kinds(log.read(&[("EventLog", &[6005])], long_ago).unwrap());
         assert_eq!(starts.len(), 1, "{starts:?}");
         assert!(starts[0].to_string().starts_with("EventLog 6005"));
         let since = starts[0].last;
         assert_eq!(log.read(&[("EventLog", &[6005])], since), Ok(Vec::new()));
         log.mishaps_after(long_ago).unwrap();
+        let words = log.last_words(Utc::now()).unwrap();
+        assert_eq!(words.events.len(), LAST_WORDS, "{words}");
+        assert!(
+            words.start <= since,
+            "{words}, and the log began at {since}"
+        );
+        assert!(
+            words.events.iter().all(|event| event.last < words.start),
+            "{words}"
+        );
     }
 
     #[cfg(unix)]

@@ -38,7 +38,11 @@ case "$name $1" in
   'wevtutil qe')
     [ -e "$own/log-fails" ] && { echo 'Access is denied.' >&2; exit 5; }
     echo '<Events>'
-    case "$*" in *"'Microsoft-Windows-Kernel-Power'"*) cat "$own/system-log" ;; esac
+    case "$*" in
+      *"'Microsoft-Windows-Kernel-Power'"*) cat "$own/system-log" ;;
+      *"'Microsoft-Windows-Kernel-General'"*) cat "$own/last-start" ;;
+      *'/q:*[System[TimeCreated['*) cat "$own/last-words" ;;
+    esac
     echo '</Events>' ;;
   'wsl -d')
     exec "$own/lender-program" "$own" ;;
@@ -83,7 +87,9 @@ impl FakeWsl {
         }
         windows.program("lender-program", GOOD_PROGRAM);
         std::fs::write(windows.folder().join("distributions"), "Ubuntu\n").expect("distributions");
-        windows.touch("system-log");
+        for name in ["system-log", "last-start", "last-words"] {
+            windows.touch(name);
+        }
         windows
     }
 
@@ -113,15 +119,25 @@ impl FakeWsl {
         self.touch("import-fails");
     }
 
-    /// Windows did not shut down before it started at `at`, and says so in its log.
+    /// Windows fell asleep and did not shut down before it started at `at`, and says so in its log.
     pub fn hung_before(&self, at: &str) {
-        let event = format!(
-            "<Event><System><Provider Name='Microsoft-Windows-Kernel-Power'/><EventID>41</EventID>\
-             <TimeCreated SystemTime='{at}'/></System><EventData><Data Name='BugcheckCode'>0</Data>\
-             </EventData></Event>\n"
-        );
-        let log = self.lines("system-log").join("\n") + &event;
-        std::fs::write(self.folder().join("system-log"), log).expect("system-log");
+        let event = |writer: &str, number: u32| {
+            format!(
+                "<Event><System><Provider Name='Microsoft-Windows-{writer}'/><EventID>{number}</EventID>\
+                 <TimeCreated SystemTime='{at}'/></System><EventData><Data Name='BugcheckCode'>0\
+                 </Data></EventData></Event>\n"
+            )
+        };
+        let log = self.lines("system-log").join("\n") + &event("Kernel-Power", 41);
+        let start = event("Kernel-General", 12);
+        let words = event("Kernel-Power", 42);
+        for (name, text) in [
+            ("system-log", log),
+            ("last-start", start),
+            ("last-words", words),
+        ] {
+            std::fs::write(self.folder().join(name), text).expect(name);
+        }
     }
 
     /// Nobody may read Windows' log.
