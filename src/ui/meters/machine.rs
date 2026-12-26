@@ -253,10 +253,17 @@ mod tests {
         assert_eq!(readings.gpu, None);
     }
 
+    /// Windows answers for the drive, whether the folder is there or not.
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_that_is_not_there_has_no_disk() {
+        assert!(disk_of(Path::new("/no/such/folder")).is_err());
+    }
+
     #[test]
     fn a_part_that_cannot_be_read_is_logged_once() {
         let logs = capture(|| {
-            let mut machine = Machine::with("no-such-smi".into(), Some("/no/such/folder".into()));
+            let mut machine = Machine::with("no-such-smi".into(), None);
             machine.begin();
             for _ in 0..3 {
                 let readings = machine.read();
