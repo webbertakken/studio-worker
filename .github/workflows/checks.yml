@@ -97,6 +97,9 @@ jobs:
           key: cross-${{ matrix.os }}
       - name: Run tests (headless core)
         run: cargo test --no-default-features
+      # The one part of the window that asks the operating system itself.
+      - name: Run tests (the meters)
+        run: cargo test --no-default-features --features ui --lib ui::meters
 
   python:
     name: Python tests
