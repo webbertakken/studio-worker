@@ -31,16 +31,20 @@ pub mod daemon_link;
 pub mod daemon_lock;
 pub mod engine;
 pub mod exe_watch;
+pub mod failure;
 pub mod glb;
 pub mod gpu_slot;
 pub mod host;
 pub mod http;
 pub mod job_gate;
+pub mod job_input;
 pub mod job_log;
 pub mod job_progress;
 pub mod job_run;
 pub mod job_tally;
+pub mod join_code;
 pub mod legacy_service;
+pub mod lending;
 pub mod lifecycle;
 pub mod llama_process;
 pub mod loaders;
@@ -55,6 +59,7 @@ pub mod music;
 pub mod net;
 pub mod presence;
 pub mod process;
+pub mod release_origin;
 pub mod relocation;
 pub mod residency;
 pub mod runtime;
@@ -65,6 +70,7 @@ pub mod sound;
 pub mod stt_stream;
 pub mod svg;
 pub mod sys;
+pub mod task_limits;
 pub mod telemetry;
 #[doc(hidden)]
 pub mod test_support;
@@ -75,6 +81,7 @@ pub mod types;
 pub mod ui;
 pub mod ui_log;
 pub mod update;
+pub mod updater;
 pub mod variant;
 pub mod vision;
 pub mod voice_samples;
@@ -156,7 +163,10 @@ pub async fn run_cli(args: cli::Cli) -> anyhow::Result<()> {
         cli::Command::Setup => setup::setup(args.config.as_deref()),
         cli::Command::SetThreshold { gb } => runtime::set_threshold(args.config.as_deref(), gb),
         cli::Command::Config => runtime::show_config(args.config.as_deref()),
-        cli::Command::CheckUpdate => runtime::check_update(args.config.as_deref()).await,
+        cli::Command::CheckUpdate => updater::check_update(updater::RELEASE_FEED).await,
+        cli::Command::VerifyRelease { tag, folder } => {
+            release_origin::verify_release(tag, folder).await
+        }
         cli::Command::Ui => run_ui(args.config.as_deref()).await,
         // `main` serves it before any logging starts: stdout carries protocol lines only.
         cli::Command::LlamaServe => {

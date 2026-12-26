@@ -1,5 +1,143 @@
 # Changelog
 
+## [0.4.73](https://github.com/webbertakken/studio-worker/compare/studio-worker-v0.4.72...studio-worker-v0.4.73) (2026-12-26)
+
+
+### Features
+
+* a lender tells of a hang ([#393](https://github.com/webbertakken/studio-worker/issues/393)) ([1669751](https://github.com/webbertakken/studio-worker/commit/1669751fe331562e77e4b7e999d9d1e389ac7f6f))
+
+## [0.4.72](https://github.com/webbertakken/studio-worker/compare/studio-worker-v0.4.71...studio-worker-v0.4.72) (2026-12-25)
+
+
+### Bug Fixes
+
+* a sandbox gets the worker's health alone ([#391](https://github.com/webbertakken/studio-worker/issues/391)) ([cdd279d](https://github.com/webbertakken/studio-worker/commit/cdd279d66e1659a59876bcca20c58244906363d6))
+
+## [0.4.71](https://github.com/webbertakken/studio-worker/compare/studio-worker-v0.4.70...studio-worker-v0.4.71) (2026-12-25)
+
+
+### Bug Fixes
+
+* a release survives a workflow change on main ([#389](https://github.com/webbertakken/studio-worker/issues/389)) ([06d2768](https://github.com/webbertakken/studio-worker/commit/06d2768ab1577c613883c6f0566ca5ec9d783b8b))
+
+## [0.4.70](https://github.com/webbertakken/studio-worker/compare/studio-worker-v0.4.69...studio-worker-v0.4.70) (2026-12-25)
+
+
+### Features
+
+* an update proves where it was built ([#387](https://github.com/webbertakken/studio-worker/issues/387)) ([017e479](https://github.com/webbertakken/studio-worker/commit/017e4799d8df6816abf8bdba90d97137b987393e))
+
+## [0.4.69](https://github.com/webbertakken/studio-worker/compare/studio-worker-v0.4.68...studio-worker-v0.4.69) (2026-12-25)
+
+
+### Features
+
+* a waiting worker shows the code to compare ([#385](https://github.com/webbertakken/studio-worker/issues/385)) ([ecfbf24](https://github.com/webbertakken/studio-worker/commit/ecfbf24b25a4eca630cc2b3d191b837da3f5517b))
+
+
+### Bug Fixes
+
+* a task's sizes have a most ([#384](https://github.com/webbertakken/studio-worker/issues/384)) ([c52d07f](https://github.com/webbertakken/studio-worker/commit/c52d07f8d71e75038353f12475232a6d44bd7f7d))
+
+## [0.4.68](https://github.com/webbertakken/studio-worker/compare/studio-worker-v0.4.67...studio-worker-v0.4.68) (2026-12-25)
+
+
+### Bug Fixes
+
+* a slot log line is written in one piece ([#379](https://github.com/webbertakken/studio-worker/issues/379)) ([1bbd42f](https://github.com/webbertakken/studio-worker/commit/1bbd42fd14ed3c3de30af63ecd79acd8f249b46e))
+
+## [0.4.67](https://github.com/webbertakken/studio-worker/compare/studio-worker-v0.4.66...studio-worker-v0.4.67) (2026-12-25)
+
+
+### Features
+
+* every worker keeps itself up to date ([#381](https://github.com/webbertakken/studio-worker/issues/381)) ([6847921](https://github.com/webbertakken/studio-worker/commit/6847921b26a250fcbbcfbcce98133d49a5390ea8))
+
+## [0.4.66](https://github.com/webbertakken/studio-worker/compare/studio-worker-v0.4.65...studio-worker-v0.4.66) (2026-12-25)
+
+
+### Features
+
+* stay awake while lending ([#377](https://github.com/webbertakken/studio-worker/issues/377)) ([65587fb](https://github.com/webbertakken/studio-worker/commit/65587fb14e9d4d360adffc88dc49a179d6c8d5d3))
+
+## [0.4.65](https://github.com/webbertakken/studio-worker/compare/studio-worker-v0.4.64...studio-worker-v0.4.65) (2026-12-25)
+
+
+### Bug Fixes
+
+* a varied sound is told whole seconds ([#376](https://github.com/webbertakken/studio-worker/issues/376)) ([e9affe8](https://github.com/webbertakken/studio-worker/commit/e9affe8f470d132d41e67ed09979bd994c43b06d))
+
+## [0.4.64](https://github.com/webbertakken/studio-worker/compare/studio-worker-v0.4.63...studio-worker-v0.4.64) (2026-12-25)
+
+
+### Features
+
+* a sound varied from a start sound ([#374](https://github.com/webbertakken/studio-worker/issues/374)) ([47272d2](https://github.com/webbertakken/studio-worker/commit/47272d2372f6ade651110e39e4e4c3c84b25389d))
+
+## [0.4.63](https://github.com/webbertakken/studio-worker/compare/studio-worker-v0.4.62...studio-worker-v0.4.63) (2026-12-25)
+
+
+### Bug Fixes
+
+* a song is waited for until its first event ([#372](https://github.com/webbertakken/studio-worker/issues/372)) ([acbe677](https://github.com/webbertakken/studio-worker/commit/acbe6779b0a8f00b711f811f09e125a53bf4ad01))
+
+## [0.4.62](https://github.com/webbertakken/studio-worker/compare/studio-worker-v0.4.61...studio-worker-v0.4.62) (2026-12-25)
+
+
+### Features
+
+* lending renews itself, and paste works ([#370](https://github.com/webbertakken/studio-worker/issues/370)) ([826d730](https://github.com/webbertakken/studio-worker/commit/826d73050988c8cad42fc8dcba2fc5e095fc6d6d))
+
+## [0.4.61](https://github.com/webbertakken/studio-worker/compare/studio-worker-v0.4.60...studio-worker-v0.4.61) (2026-12-25)
+
+
+### Features
+
+* **ui:** the Arms up icon ([#367](https://github.com/webbertakken/studio-worker/issues/367)) ([84e98cc](https://github.com/webbertakken/studio-worker/commit/84e98cc866e6337c64a2d9996af8e8b2907b8efd))
+
+## [0.4.60](https://github.com/webbertakken/studio-worker/compare/studio-worker-v0.4.59...studio-worker-v0.4.60) (2026-12-25)
+
+
+### Bug Fixes
+
+* a song the service lost is tried again ([#364](https://github.com/webbertakken/studio-worker/issues/364)) ([3ff3cf1](https://github.com/webbertakken/studio-worker/commit/3ff3cf16b186f87c319afbc2fb8f006b1e04de84))
+
+## [0.4.59](https://github.com/webbertakken/studio-worker/compare/studio-worker-v0.4.58...studio-worker-v0.4.59) (2026-12-25)
+
+
+### Bug Fixes
+
+* a failed job names its whole cause ([#360](https://github.com/webbertakken/studio-worker/issues/360)) ([319c740](https://github.com/webbertakken/studio-worker/commit/319c740ac46d1c39f87474df82ac1d6544c4a00b))
+
+## [0.4.58](https://github.com/webbertakken/studio-worker/compare/studio-worker-v0.4.57...studio-worker-v0.4.58) (2026-12-25)
+
+
+### Features
+
+* lend this computer to a Spinner ([#358](https://github.com/webbertakken/studio-worker/issues/358)) ([8245b52](https://github.com/webbertakken/studio-worker/commit/8245b5233532db83684c32014f69e645fd7cbdd4))
+
+## [0.4.57](https://github.com/webbertakken/studio-worker/compare/studio-worker-v0.4.56...studio-worker-v0.4.57) (2026-12-25)
+
+
+### Features
+
+* a home page for what a machine gives ([#356](https://github.com/webbertakken/studio-worker/issues/356)) ([0dfc15e](https://github.com/webbertakken/studio-worker/commit/0dfc15ea248bd4faba655103289f4bdc6d44384e))
+
+## [0.4.56](https://github.com/webbertakken/studio-worker/compare/studio-worker-v0.4.55...studio-worker-v0.4.56) (2026-12-24)
+
+
+### Features
+
+* job inputs have their own address rules ([#354](https://github.com/webbertakken/studio-worker/issues/354)) ([bcd760e](https://github.com/webbertakken/studio-worker/commit/bcd760e046082c228bc06bcd78c866cce189fe41))
+
+## [0.4.55](https://github.com/webbertakken/studio-worker/compare/studio-worker-v0.4.54...studio-worker-v0.4.55) (2026-12-22)
+
+
+### Bug Fixes
+
+* keep a running job across a reconnect ([#350](https://github.com/webbertakken/studio-worker/issues/350)) ([d6a1301](https://github.com/webbertakken/studio-worker/commit/d6a13017c4146724d0bf71f81f8aab0a85b9d1d3))
+
 ## [0.4.54](https://github.com/webbertakken/studio-worker/compare/studio-worker-v0.4.53...studio-worker-v0.4.54) (2026-12-22)
 
 

@@ -3,14 +3,13 @@
 //! A model reads images when its model source carries a vision projector: a file with the
 //! `text-encoder-vision` role (llama.cpp's `mmproj`).  Every other model refuses a chat task
 //! that carries images, so a picture is never silently dropped and answered about unseen.
-//! The pictures arrive as absolute URLs (the studio's job inputs) or inline `data:` URLs;
-//! each is fetched, bounded and decoded to RGB here, before any engine sees it.
+//! The pictures arrive inline (`crate::job_input` brought them in); each is decoded to RGB here,
+//! before any engine sees it.
 
-use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
+use image::{DynamicImage, ImageDecoder, ImageReader, Limits};
 use tracing::{info, warn};
 
 use crate::types::{ChatMessage, ModelFileRole, ModelSource, Task};
@@ -22,11 +21,13 @@ const TRACE_TARGET: &str = "studio_worker::vision";
 /// styles' state 0); each costs several hundred context tokens.  Safe range 1..=64.
 pub const MAX_IMAGES: usize = 16;
 
-/// Largest picture fetched, in bytes.  Safe range 1 MiB..=256 MiB.
+/// Largest picture a model reads whole (a chat's, a mesh's, a drawing's), in bytes.  Safe range
+/// 1 MiB..=256 MiB.
 pub const MAX_IMAGE_BYTES: u64 = 25 * 1024 * 1024;
 
-/// How long one picture's fetch may take.
-const FETCH_TIMEOUT: Duration = Duration::from_secs(60);
+/// What the pictures of one chat may unfold to together, in bytes: sixteen of 21 megapixels.  One
+/// alone has the picture library's own ceiling, half of this.  Safe range 128 MiB..=4 GiB.
+pub const MAX_UNFOLDED_BYTES: u64 = 1024 * 1024 * 1024;
 
 /// Why a chat task with images is refused before it runs.  Permanent: no retry or other worker
 /// can make the same model read them.
@@ -39,6 +40,8 @@ pub enum ImageRefusal {
     Unsupported { model: String },
     #[error("the task carries {count} images; a chat reads at most {MAX_IMAGES}")]
     TooMany { count: usize },
+    #[error("a picture is too large to unfold: it says it is {width}x{height} pixels")]
+    TooLarge { width: u32, height: u32 },
 }
 
 /// Whether a model with `source` reads images: it carries a vision projector.
@@ -91,9 +94,29 @@ pub struct RgbImage {
     pub pixels: Vec<u8>,
 }
 
+/// A decoder of a PNG, JPEG or WebP picture, once `room` holds what it unfolds to: a file of some
+/// hundred bytes may say it is 65,000 pixels wide.
+pub fn decoder_within<'a>(bytes: &'a [u8], room: &mut Limits) -> Result<impl ImageDecoder + 'a> {
+    let decoder = ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .context("reading the picture")?
+        .into_decoder()
+        .context("the picture is no PNG, JPEG or WebP")?;
+    let (width, height) = decoder.dimensions();
+    room.reserve(decoder.total_bytes())
+        .map_err(|_| ImageRefusal::TooLarge { width, height })?;
+    Ok(decoder)
+}
+
 /// Decode a PNG, JPEG or WebP picture to RGB (alpha dropped).
 pub fn decode_rgb(bytes: &[u8]) -> Result<RgbImage> {
-    let image = image::load_from_memory(bytes).context("decoding an input image")?;
+    decode_rgb_within(bytes, &mut Limits::default())
+}
+
+fn decode_rgb_within(bytes: &[u8], room: &mut Limits) -> Result<RgbImage> {
+    let image = decoder_within(bytes, room)
+        .and_then(|decoder| Ok(DynamicImage::from_decoder(decoder)?))
+        .context("decoding an input image")?;
     let rgb = image.to_rgb8();
     Ok(RgbImage {
         width: rgb.width(),
@@ -102,59 +125,27 @@ pub fn decode_rgb(bytes: &[u8]) -> Result<RgbImage> {
     })
 }
 
-/// The bytes of one picture: an inline `data:image/...;base64,` URL, or an `https` (loopback
-/// `http`) URL, with the worker token only when it is the worker's own studio's, at most
-/// [`MAX_IMAGE_BYTES`].
-pub fn fetch(url: &str) -> Result<Vec<u8>> {
-    if url.starts_with("data:") {
-        let bytes = crate::engine::download::decode_image_data_url(url)?;
-        if bytes.len() as u64 > MAX_IMAGE_BYTES {
-            bail!(
-                "the inline input image is {} bytes; at most {MAX_IMAGE_BYTES}",
-                bytes.len()
-            );
-        }
-        return Ok(bytes);
-    }
-    crate::net::validate_download_url(url, "input image")?;
-    let client = crate::net::http_client()
-        .timeout(FETCH_TIMEOUT)
-        .user_agent(concat!("studio-worker/", env!("CARGO_PKG_VERSION")))
-        .build()
-        .context("building the input image client")?;
-    let response = crate::net::with_studio_token(client.get(url), url)
-        .send()
-        .with_context(|| format!("fetching input image {url}"))?;
-    let status = response.status();
-    if !status.is_success() {
-        bail!("fetching input image {url}: HTTP {status}");
-    }
-    if let Some(len) = response.content_length() {
-        if len > MAX_IMAGE_BYTES {
-            bail!("input image {url} is {len} bytes; at most {MAX_IMAGE_BYTES}");
-        }
-    }
-    let mut bytes = Vec::new();
-    response
-        .take(MAX_IMAGE_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .with_context(|| format!("reading input image {url}"))?;
+/// The bytes of one inline picture (`data:image/...;base64,`), at most [`MAX_IMAGE_BYTES`].
+pub fn picture_bytes(url: &str) -> Result<Vec<u8>> {
+    let bytes = crate::job_input::picture(url)?;
     if bytes.len() as u64 > MAX_IMAGE_BYTES {
-        bail!("input image {url} is larger than {MAX_IMAGE_BYTES} bytes");
-    }
-    if bytes.is_empty() {
-        bail!("input image {url} is empty");
+        bail!(
+            "the inline input image is {} bytes; at most {MAX_IMAGE_BYTES}",
+            bytes.len()
+        );
     }
     Ok(bytes)
 }
 
-/// Fetch and decode every picture, in order; the first failure fails them all.
+/// Decode every inline picture, in order; the first failure fails them all.
 pub fn load_all(urls: &[String]) -> Result<Vec<RgbImage>> {
     let started = std::time::Instant::now();
     let mut images = Vec::with_capacity(urls.len());
+    let mut room = Limits::default();
+    room.max_alloc = Some(MAX_UNFOLDED_BYTES);
     for (index, url) in urls.iter().enumerate() {
-        let image = fetch(url)
-            .and_then(|bytes| decode_rgb(&bytes))
+        let image = picture_bytes(url)
+            .and_then(|bytes| decode_rgb_within(&bytes, &mut room))
             .with_context(|| format!("input image {} of {}", index + 1, urls.len()))
             .inspect_err(|e| {
                 warn!(
@@ -206,6 +197,21 @@ pub fn with_markers(
 mod tests {
     use super::*;
     use crate::types::{LlmParams, ModelCliDefaults, ModelEngine, ModelFile};
+
+    #[test]
+    fn the_pictures_of_one_chat_share_what_they_may_unfold_to() {
+        let mut png = Vec::new();
+        image::RgbImage::new(10, 10)
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        let mut room = Limits::default();
+        room.max_alloc = Some(2 * 300 + 299);
+        assert_eq!(decode_rgb_within(&png, &mut room).unwrap().width, 10);
+        decode_rgb_within(&png, &mut room).unwrap();
+        let err = decode_rgb_within(&png, &mut room).unwrap_err();
+        assert!(format!("{err:#}").contains("too large"), "{err:#}");
+        assert!(crate::runtime::is_permanent_failure(&err), "{err}");
+    }
 
     fn file(role: ModelFileRole, name: &str) -> ModelFile {
         ModelFile {
@@ -363,13 +369,20 @@ mod tests {
     #[test]
     fn an_inline_picture_is_read_without_a_request() {
         let bytes = png(1, 1);
-        assert_eq!(fetch(&data_url(&bytes)).unwrap(), bytes);
+        assert_eq!(picture_bytes(&data_url(&bytes)).unwrap(), bytes);
     }
 
     #[test]
-    fn a_plaintext_remote_url_is_refused_before_any_request() {
-        let err = fetch("http://example.invalid/a.png").unwrap_err();
-        assert!(err.to_string().contains("must use https"), "{err}");
+    fn an_address_is_never_opened() {
+        let err = picture_bytes("https://example.invalid/a.png").unwrap_err();
+        assert!(err.to_string().contains("inline"), "{err}");
+    }
+
+    #[test]
+    fn an_inline_picture_past_the_bound_is_refused() {
+        let huge = data_url(&vec![0; MAX_IMAGE_BYTES as usize + 1]);
+        let err = picture_bytes(&huge).unwrap_err();
+        assert!(err.to_string().contains("at most"), "{err}");
     }
 
     #[test]

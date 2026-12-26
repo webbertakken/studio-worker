@@ -27,10 +27,23 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: The release still patches the installer
+      - name: The release still patches the installer and signs its files
         run: |
-          # `dist generate` rewrites release.yml without the hand-written step.
-          grep -q 'scripts/release/patch-installer.sh target/distrib' .github/workflows/release.yml
+          set -euo pipefail
+          # `dist generate` rewrites release.yml without the hand-written steps.
+          release=.github/workflows/release.yml
+          grep -q 'scripts/release/patch-installer.sh target/distrib' "$release"
+          grep -q 'uses: actions/attest@' "$release"
+          grep -q 'scripts/release/prove-release.sh artifacts' "$release"
+          if grep -q 'secrets: inherit' "$release"; then
+            echo "::error::the CUDA build needs no secret: drop 'secrets: inherit'"
+            exit 1
+          fi
+          if grep -q 'gh release create.* --target' "$release"; then
+            echo "::error::a release names its tag, not a commit: see docs/operations/release.md"
+            exit 1
+          fi
+          grep -q 'gh release create.* --verify-tag' "$release"
 
       - name: Install dist
         shell: bash

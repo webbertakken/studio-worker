@@ -126,6 +126,7 @@ pub mod onnx_provision;
 pub mod options;
 #[cfg(feature = "stt-stream")]
 pub mod parakeet;
+pub mod pinned;
 pub mod sa3;
 pub mod sd_provision;
 pub mod sd_server;
@@ -758,6 +759,8 @@ mod tests {
             seed: Some(3),
             looped: true,
             ext: "wav".into(),
+            init_audio_url: None,
+            denoise: None,
         });
         let TaskResult::Sound { bytes, ext } = engine.dispatch("synthetic-sound", task).unwrap()
         else {

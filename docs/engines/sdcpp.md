@@ -67,13 +67,14 @@ Implemented in [`src/engine/sd_provision.rs`](../../src/engine/sd_provision.rs).
 On the first image job with no resolvable `sd-cli`, the engine:
 
 1. Downloads the pinned prebuilt zip for this platform (see the matrix
-   below), routed to upstream or our own release via `AssetSource`.
+   below), routed to upstream or our own release via `AssetSource`, and
+   refuses one that is not the [pinned file](../runtime/release-origin.md#pinned-programs).
 2. Extracts `sd-cli`(`.exe`) + the shared library
    (`stable-diffusion.dll` / `libstable-diffusion.so` / `.dylib`)
    flat into `<models_root>/bin/` (the path-free slot the resolver
    prefers).  Flattening to bare file names also defuses zip-slip.
-3. Writes `<models_root>/bin/.sd-cli-release` with the release URL it
-   installed.  A later job whose pinned (or overridden) release differs
+3. Writes `<models_root>/bin/.sd-cli-release` with the sha256 and the
+   URL of the zip it installed.  A later job whose pinned (or overridden) release differs
    from the marker - or finds a binary with no marker - re-provisions,
    so bumping `DEFAULT_RELEASE_TAG` reaches workers that provisioned an
    older build.  If the refresh fails (offline) the installed binary

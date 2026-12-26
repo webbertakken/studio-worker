@@ -24,15 +24,21 @@ top-level [`README.md`](../README.md).  For active plans, see
   thumbnails, model lifecycle, display wait.
 - [Model lifecycle](runtime/model-lifecycle.md) — loaded models, residency, admission, and warm image
   models (`keepWarmSeconds`): an `sd-server` kept between jobs, evicted for anything else.
+- [Release origin](runtime/release-origin.md) — which releases a worker installs, how a release is
+  signed, and the programs the engines pin by sha256.
 - [Machine id](runtime/machine-id.md) — the hashed OS machine identifier that lets the studio
   recognise a reinstall and keep its contribution together.
 - [Memory ceiling](runtime/memory-ceiling.md) — on Linux the worker runs in a capped systemd
   user scope; admission checks host memory for jobs that offload their weights.
 - [Gpu slot](runtime/gpu-slot.md) — on a machine with Spinner, every job holds a ticket in its `gpu`
   pool: a studio offer is turned away while the pool is full, a local request waits in line.
+- [Lend to Spinner](runtime/lend-to-spinner.md) — a Windows computer runs the test runs that wait in line on
+  a Spinner on its network, in a Linux environment the worker makes and keeps.
 - [Local API](local-api.md) — loopback HTTP API: generation, catalogue, lifecycle,
   daemon control.
 
+- [Job inputs](runtime/job-inputs.md) — which addresses a job's pictures and audio may come from,
+  and what the studio is told when one cannot be fetched.
 - [ModelSource](runtime/model-source.md) — studio-driven download
   spec attached to every Offer.  The contract that lets the worker
   serve any model the studio adds without a rebuild.
@@ -69,6 +75,8 @@ top-level [`README.md`](../README.md).  For active plans, see
 
 - [Releases](operations/release.md) — the release pipeline and its assets; the CUDA variant of
   the x86_64 Linux build, how the installer picks it and how auto-update keeps it.
+- [Dependencies](operations/dependencies.md) — how old a crate version must be to enter
+  `Cargo.lock`, what holds it back, and the way in for a security fix that cannot wait.
 - [Installing sd-cli](operations/sd-cli-install.md) — the worker
   auto-provisions `sd-cli`; this is the override / manual-install
   playbook (CUDA build, air-gapped mirror, unsupported targets).
@@ -81,6 +89,8 @@ top-level [`README.md`](../README.md).  For active plans, see
 
 ## Screenshots
 
+[Home](screenshots/home.png) ·
+[Home (a new worker)](screenshots/home-new.png) ·
 [Jobs](screenshots/jobs.png) ·
 [Jobs (a failed job)](screenshots/jobs-failed.png) ·
 [Models](screenshots/models.png) ·
@@ -88,4 +98,5 @@ top-level [`README.md`](../README.md).  For active plans, see
 [Worker (waiting for approval)](screenshots/worker-register.png) ·
 [Logs](screenshots/logs.png) ·
 [Config](screenshots/config.png) ·
+[Lend to Spinner](screenshots/lend-to-spinner.png) ·
 [Daemon not reachable](screenshots/daemon-unreachable.png)

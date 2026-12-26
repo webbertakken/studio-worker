@@ -6,6 +6,7 @@ use chrono::{DateTime, Utc};
 use crate::auto_register::RegistrationState;
 use crate::daemon_api::ModelEntry;
 use crate::daemon_link::LinkState;
+use crate::join_code::join_code;
 use crate::runtime::{CurrentJob, SessionState};
 
 use super::format::format_duration;
@@ -22,6 +23,8 @@ pub struct Pulse {
     /// The daemon answers, so Pause / Resume can reach it.
     pub can_pause: bool,
     pub paused: bool,
+    /// The code to compare with the studio's, while it has not let the worker in.
+    pub join_code: Option<String>,
 }
 
 /// What the worker is doing.
@@ -200,6 +203,9 @@ impl Pulse {
             gpu: connected.then(|| GpuMemory::from_models(i.models, i.vram_total_gb)),
             can_pause: connected,
             paused: connected && i.paused,
+            join_code: (connected && !i.registered)
+                .then(|| i.registration.join_code())
+                .flatten(),
         }
     }
 }
@@ -251,10 +257,13 @@ fn studio_signal(
     }
     if !registered {
         return match registration {
-            RegistrationState::Pending { .. } => Signal::new(
+            RegistrationState::Pending { request_id, .. } => Signal::new(
                 "Awaiting approval",
                 Tone::Busy,
-                "the studio operator has not approved this worker yet",
+                format!(
+                    "the studio has not let this worker in yet; its code is {}",
+                    join_code(request_id)
+                ),
             ),
             RegistrationState::Rejected { reason } => {
                 Signal::new("Registration rejected", Tone::Bad, reason.clone())
@@ -466,13 +475,14 @@ mod tests {
             ..Given::default()
         };
         let label = |g: &Given| pulse(g).studio.label;
-        assert_eq!(
-            label(&unregistered(RegistrationState::Pending {
-                request_id: "r".into(),
-                since: Utc::now()
-            })),
-            "Awaiting approval"
-        );
+        let waiting = pulse(&unregistered(RegistrationState::Pending {
+            request_id: "r".into(),
+            since: Utc::now(),
+        }));
+        assert_eq!(waiting.studio.label, "Awaiting approval");
+        assert_eq!(waiting.join_code, Some(join_code("r")));
+        assert!(waiting.studio.detail.contains(&join_code("r")));
+        assert_eq!(pulse(&Given::default()).join_code, None);
         let rejected = pulse(&unregistered(RegistrationState::Rejected {
             reason: "unknown contributor".into(),
         }))

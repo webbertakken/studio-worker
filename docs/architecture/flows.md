@@ -290,7 +290,7 @@ Worker reports, studio decides.  Studio: `repository.ts`
 
 | Trigger | Worker sends | Studio behaviour |
 |---|---|---|
-| Engine error (generic) | `Fail { retryable: true }` | `failJob`: requeue with `attempts+1`, terminal `failed` once attempts exhaust |
+| Engine error (generic): the step that failed and every cause under it (`failure::whole_cause`) | `Fail { retryable: true }` | `failJob`: requeue with `attempts+1`, terminal `failed` once attempts exhaust |
 | Engine `UnsupportedKind` / missing engine, unreadable picture, a torch run past its budget or misconfigured (`TorchError::is_permanent`) | `Fail { retryable: false }` | terminal `failed` immediately |
 | Offer while busy / paused | `Reject { reason, code: busy\|paused }` | `isTransientReject` branches on the structured `code` (regex on the free-text reason kept as fallback for old workers) → requeue **without** counting an attempt and **without** immediate re-offer (would spin); non-transient reject → `releaseClaim` + offer elsewhere |
 | WS close mid-job | (connection drop) | `handleWebSocketClose` releases the claim (requeue or fail by attempts) |
@@ -348,7 +348,7 @@ command ([`src/cli.rs`](../../src/cli.rs)).
 `runtime::run` (the daemon): `config::load` → daemon lock (a second
 daemon for the same config exits 0) → startup banner → local API + model
 host + stream listener → `serve_studio`: `ensure_registered` (flow 1) →
-`run_loops` spawns the WS session (flow 2) + auto-updater (flow 11).
+`run_loops` runs the WS session (flow 2).  The updater (flow 11) runs beside it.
 `ui::run` (the tray UI) runs no loops of its own: see flow 13.
 
 Shutdown: SIGTERM / SIGINT / `POST /daemon/shutdown` (tray Quit) sets the
@@ -360,9 +360,8 @@ exhausts its reconnect budget.
 
 ## 11. Auto-update
 
-[`src/update.rs`](../../src/update.rs) + `spawn_auto_updater` in
-`runtime.rs`.  Every `auto_update_interval_secs` (default 30 min),
-when enabled and not mid-job: poll the GitHub Releases feed →
+[`src/updater.rs`](../../src/updater.rs) + [`src/update.rs`](../../src/update.rs).  Every 30
+minutes, always, and once the running job ends: poll the GitHub Releases feed →
 compare semver vs `AGENT_VERSION` → on newer, download the
 cargo-dist installer, run it for the build variant (CUDA stays CUDA, CPU moves to CUDA when the
 NVIDIA driver is present; see [release](../operations/release.md#cuda-variant)), `execvp` into the new binary (unix) or
@@ -371,8 +370,9 @@ is **parked** (renamed to `<exe>.old`) before the installer runs —
 NTFS locks a running binary against overwrite but allows the rename
 — with rollback on failure and cleanup of the parked file on the
 next start.  Any failure leaves the old version running and retries
-next interval.  Manual check via
-`check-update` CLI or the UI Worker page.  No studio involvement —
+next interval.  Manual check via the
+`check-update` CLI; check and install from the UI Worker page.
+Details: [updates](../runtime/daemon-and-tray.md#updates).  No studio involvement —
 the feed is GitHub.
 
 ## 12. Install + autostart

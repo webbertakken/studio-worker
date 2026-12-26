@@ -133,7 +133,7 @@ async fn spawn_studio_ws() -> (SocketAddr, tokio::task::JoinHandle<Result<()>>) 
                     "vramGbEstimate": 1.0,
                     "task": {
                         "kind": "audio_stt",
-                        "inputUrl": "https://example/audio.wav",
+                        "inputUrl": "data:audio/wav;base64,UklGRg==",
                         "language": null
                     },
                     "modelSource": synthetic_source
@@ -320,7 +320,6 @@ async fn ws_session_walks_through_two_json_offers_and_then_disconnects() {
         api_base_url: format!("http://{ws_addr}"),
         worker_id: Some("w-test".into()),
         auth_token: Some("tok-test".into()),
-        auto_update_enabled: false,
         ws_reconnect_attempts: Some(1),
         ..Config::default()
     };
@@ -406,7 +405,6 @@ async fn ws_session_logs_a_breadcrumb_when_json_result_is_sent() {
         api_base_url: format!("http://{ws_addr}"),
         worker_id: Some("w-test".into()),
         auth_token: Some("tok-test".into()),
-        auto_update_enabled: false,
         ws_reconnect_attempts: Some(1),
         ..Config::default()
     };
@@ -498,7 +496,6 @@ async fn ws_session_heartbeats_pick_up_live_config_changes() {
         worker_id: Some("w-test".into()),
         auth_token: Some("tok-test".into()),
         vram_threshold_gb: 12.0,
-        auto_update_enabled: false,
         ws_reconnect_attempts: Some(1),
         ..Config::default()
     };
@@ -572,7 +569,6 @@ async fn ws_session_recovers_from_a_silent_half_open_connection() {
         api_base_url: format!("http://{ws_addr}"),
         worker_id: Some("w-test".into()),
         auth_token: Some("tok-test".into()),
-        auto_update_enabled: false,
         ws_reconnect_attempts: Some(1),
         ..Config::default()
     };
@@ -627,7 +623,6 @@ async fn ws_session_logs_advertised_capabilities_on_handshake() {
         api_base_url: format!("http://{ws_addr}"),
         worker_id: Some("w-test".into()),
         auth_token: Some("tok-test".into()),
-        auto_update_enabled: false,
         ws_reconnect_attempts: Some(1),
         ..Config::default()
     };
@@ -707,7 +702,6 @@ async fn ws_session_ships_pause_and_resume_transitions_to_operator_logs() {
         api_base_url: format!("http://{ws_addr}"),
         worker_id: Some("w-test".into()),
         auth_token: Some("tok-test".into()),
-        auto_update_enabled: false,
         ws_reconnect_attempts: Some(1),
         ..Config::default()
     };
@@ -840,7 +834,7 @@ async fn ws_session_only_when_idle_turns_offers_down_while_the_person_is_active(
         let caps = &hello["hello"]["capabilities"];
         assert_eq!(caps["onlyWhenIdle"], true);
         assert_eq!(caps["userPresence"], "active");
-        assert_eq!(caps["autoUpdate"], false);
+        assert_eq!(caps["autoUpdate"], true);
         assert_eq!(caps["startMinimised"], true);
         ws.send(Message::Text(
             json!({"type":"welcome","workerId":"w-test","serverTime":"now"})
@@ -870,7 +864,6 @@ async fn ws_session_only_when_idle_turns_offers_down_while_the_person_is_active(
         api_base_url: format!("http://{ws_addr}"),
         worker_id: Some("w-test".into()),
         auth_token: Some("tok-test".into()),
-        auto_update_enabled: false,
         only_when_idle: true,
         ws_reconnect_attempts: Some(1),
         ..Config::default()
@@ -982,7 +975,6 @@ async fn ws_session_rejects_an_offer_that_does_not_fit_next_to_the_resident_mode
         api_base_url: format!("http://{ws_addr}"),
         worker_id: Some("w-test".into()),
         auth_token: Some("tok-test".into()),
-        auto_update_enabled: false,
         ws_reconnect_attempts: Some(1),
         ..Config::default()
     };
@@ -1050,7 +1042,6 @@ async fn ws_session_turns_offers_away_while_an_update_waits() {
         api_base_url: format!("http://{ws_addr}"),
         worker_id: Some("w-test".into()),
         auth_token: Some("tok-test".into()),
-        auto_update_enabled: false,
         ws_reconnect_attempts: Some(1),
         ..Config::default()
     };
@@ -1158,7 +1149,6 @@ async fn ws_session_announces_and_runs_sound_only_once_the_operator_switches_it_
         api_base_url: format!("http://{ws_addr}"),
         worker_id: Some("w-test".into()),
         auth_token: Some("tok-test".into()),
-        auto_update_enabled: false,
         ws_reconnect_attempts: Some(1),
         ..Config::default()
     };
@@ -1237,7 +1227,6 @@ async fn ws_session_turns_offers_away_while_the_gpu_pool_is_full() {
         api_base_url: format!("http://{ws_addr}"),
         worker_id: Some("w-test".into()),
         auth_token: Some("tok-test".into()),
-        auto_update_enabled: false,
         ws_reconnect_attempts: Some(1),
         ..Config::default()
     };

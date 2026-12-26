@@ -11,7 +11,6 @@ use std::{
 
 use eframe::egui;
 use parking_lot::Mutex;
-use tokio::runtime::Handle;
 
 use crate::{
     daemon_api::EditableConfig,
@@ -24,16 +23,22 @@ use super::{
     notifier::{decide, NotificationPrefs, Notifier, NotifyDecision},
     page::Page,
     pages::{
-        config::{self as config_page, ConfigDraft},
+        config::{self as config_page, ConfigDraft, LendingInputs},
+        home::{
+            self as home_page,
+            view::{HomeInputs, HomeView},
+            HomeAction, HomeContext, HomeState,
+        },
         jobs::{self as jobs_page, JobsContext, JobsState},
+        lending::LendingCard,
         logs::{self as logs_page, LogFilter},
         models::{self as models_page, ModelAction, ModelsView},
-        worker::{self as worker_page, AboutState, UpdateFeed, WorkerAction},
+        worker::{self as worker_page, WorkerAction},
     },
     prefs::{self, UiPrefs},
     pulse::{Pulse, PulseInputs},
     theme::{self, Palette, ThemeChoice},
-    tray::{self, TrayVariant},
+    tray::{TrayFace, TrayVariant},
 };
 
 /// Tracing target for App-level lifecycle + tray events.  Stable so
@@ -49,7 +54,7 @@ pub const READING_WIDTH: f32 = 1080.0;
 
 /// Emit a structured breadcrumb when the tray health indicator flips
 /// between idle / busy / disconnected.  Pulled out of
-/// [`App::refresh_tray_variant`] so it is unit-testable without
+/// [`App::refresh_tray`] so it is unit-testable without
 /// constructing a (non-`Send`) `App` + a real OS tray.
 fn log_tray_variant_change(from: TrayVariant, to: TrayVariant) {
     tracing::info!(
@@ -61,9 +66,9 @@ fn log_tray_variant_change(from: TrayVariant, to: TrayVariant) {
     );
 }
 
-/// The tray colour: what the header's pulse says ([`tray::variant_of`]).
-pub fn tray_variant_for(link: &LinkState, replica: &Replica) -> TrayVariant {
-    tray::variant_of(&pulse_of(link, replica, chrono::Utc::now()))
+/// The tray's colour and words: what the header's pulse says ([`TrayFace::of`]).
+pub fn tray_face_for(link: &LinkState, replica: &Replica) -> TrayFace {
+    TrayFace::of(&pulse_of(link, replica, chrono::Utc::now()))
 }
 
 /// The pulse the header shows, from the replica.
@@ -102,7 +107,6 @@ pub struct AppDeps {
     pub login_entry: LoginEntry,
     pub actions: ActionRunner,
     pub config_path: PathBuf,
-    pub tokio: Handle,
 }
 
 /// Installs (`auto_start`) or removes the tray UI's login entry, under the saved memory ceiling.
@@ -115,9 +119,10 @@ pub struct App {
     deps: AppDeps,
     page: Page,
     config_draft: ConfigDraft,
+    lending_card: LendingCard,
     pending_save: PendingSave,
     log_filter: LogFilter,
-    about_state: AboutState,
+    home: HomeState,
     jobs: JobsState,
     /// `STUDIO_WORKER_UI_JOB`: a job to select once it shows up.
     initial_job: Option<String>,
@@ -133,7 +138,7 @@ pub struct App {
     prefs_path: PathBuf,
     /// The theme last handed to egui; `None` until the first frame.
     applied_theme: Option<ThemeChoice>,
-    tray_variant: TrayVariant,
+    tray_face: TrayFace,
     quit_requested: Arc<std::sync::atomic::AtomicBool>,
     /// Quit is under way: the daemon was told to stop, the window closes.
     quitting: bool,
@@ -160,9 +165,10 @@ impl App {
             deps,
             page: Page::initial(),
             config_draft,
+            lending_card: LendingCard::default(),
             pending_save: Arc::default(),
             log_filter: LogFilter::default(),
-            about_state: AboutState::default(),
+            home: HomeState::default(),
             jobs: JobsState::default(),
             initial_job: std::env::var("STUDIO_WORKER_UI_JOB").ok(),
             last_notified: None,
@@ -170,7 +176,7 @@ impl App {
             prefs,
             prefs_path,
             applied_theme: None,
-            tray_variant: TrayVariant::Disconnected,
+            tray_face: TrayFace::START,
             quit_requested: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             quitting: false,
             tray: None,
@@ -205,7 +211,7 @@ impl App {
     }
 
     pub fn tray_variant(&self) -> TrayVariant {
-        self.tray_variant
+        self.tray_face.variant
     }
 
     /// Exposed for `ui::run` which builds a notifier before App::new.
@@ -246,19 +252,21 @@ impl App {
         }
     }
 
-    /// Recompute the tray variant from live state.  Pushes the new
-    /// icon + tooltip to the OS tray when the variant changes.
-    pub fn refresh_tray_variant(&mut self) -> TrayVariant {
+    /// Recompute the tray's face from live state.  Pushes the new icon,
+    /// tooltip and code to the OS tray when any of them changes.
+    pub fn refresh_tray(&mut self) -> TrayVariant {
         let link = self.deps.replica.link.lock().clone();
-        let v = tray_variant_for(&link, &self.deps.replica);
-        if v != self.tray_variant {
-            log_tray_variant_change(self.tray_variant, v);
-            if let Some(tray) = self.tray.as_mut() {
-                tray.set_variant(v);
-            }
+        let face = tray_face_for(&link, &self.deps.replica);
+        if face.variant != self.tray_face.variant {
+            log_tray_variant_change(self.tray_face.variant, face.variant);
         }
-        self.tray_variant = v;
-        v
+        if face != self.tray_face {
+            if let Some(tray) = self.tray.as_mut() {
+                tray.set_face(face.clone());
+            }
+            self.tray_face = face;
+        }
+        self.tray_face.variant
     }
 
     /// Hand the theme to egui when it changed.
@@ -352,6 +360,7 @@ impl App {
             return;
         }
         match self.page {
+            Page::Home => reading_column(ui, "home", |ui| self.render_home(ui, glow)),
             Page::Jobs => self.render_jobs(ui),
             Page::Models => reading_column(ui, "models", |ui| self.render_models(ui)),
             Page::Worker => {
@@ -380,7 +389,7 @@ impl App {
         }
 
         self.drain_notifications();
-        self.refresh_tray_variant();
+        self.refresh_tray();
         self.take_save_result();
 
         // Hide-to-tray: intercept the OS close request and hide the window.
@@ -430,6 +439,55 @@ impl App {
 
     pub fn deps(&self) -> &AppDeps {
         &self.deps
+    }
+
+    fn render_home(&mut self, ui: &mut egui::Ui, glow: f32) {
+        let replica = &self.deps.replica;
+        let jobs = jobs_page::JobsView::build(&replica.observers);
+        let tally = replica
+            .status
+            .lock()
+            .as_ref()
+            .map(|s| s.tally.clone())
+            .unwrap_or_default();
+        let registration = worker_page::RegistrationView::build(
+            &replica.cfg.lock(),
+            replica.registered(),
+            &replica.registration.lock(),
+        );
+        let view = HomeView::build(HomeInputs {
+            tally: &tally,
+            jobs: &jobs,
+            registration: &registration,
+            paused: replica.paused.load(Ordering::SeqCst),
+            today: chrono::Local::now().date_naive(),
+        });
+        let action = home_page::render(
+            ui,
+            &view,
+            HomeContext {
+                jobs: &jobs,
+                thumbnails: &replica.observers.thumbnails,
+                textures: &mut self.jobs.textures,
+                state: &mut self.home,
+                glow,
+                reduce_motion: self.prefs.reduce_motion,
+            },
+        );
+        match action {
+            Some(HomeAction::OpenJob(id)) => self.open_job(&id),
+            Some(HomeAction::Open(page)) => self.page = page,
+            None => {}
+        }
+    }
+
+    /// Show the Jobs page with `job_id` selected and in view.
+    fn open_job(&mut self, job_id: &str) {
+        let replica = &self.deps.replica;
+        *replica.selected_log.lock() = None;
+        *replica.selected_job.lock() = Some(job_id.to_string());
+        self.jobs.reveal(job_id);
+        self.page = Page::Jobs;
     }
 
     fn render_jobs(&mut self, ui: &mut egui::Ui) {
@@ -487,7 +545,6 @@ impl App {
         let replica = &self.deps.replica;
         let status = replica.status.lock().clone();
         let facts = offline.is_none().then(|| {
-            let tally = status.as_ref().map(|s| s.tally.clone()).unwrap_or_default();
             let cfg = replica.cfg.lock();
             let registration = replica.registration.lock().clone();
             let session = replica.observers.session_state.lock().clone();
@@ -503,21 +560,9 @@ impl App {
                 vram_total_gb: status.as_ref().map_or(0.0, |s| s.vram_total_gb),
                 held_gb: pulse.gpu.map_or(0.0, |g| g.held_gb),
                 local_api_url: replica.observers.local_api_url.lock().clone(),
-                tally: &tally,
             })
         });
-        let about = worker_page::AboutView::build(
-            &self.about_state,
-            &self.deps.config_path,
-            status.map(|s| s.version),
-        );
-        let feed = {
-            let cfg = replica.cfg.lock();
-            UpdateFeed {
-                url: cfg.auto_update_feed.clone(),
-                prerelease: cfg.auto_update_prerelease,
-            }
-        };
+        let about = worker_page::AboutView::build(&self.deps.config_path, status.as_ref());
         let action = worker_page::render(
             ui,
             worker_page::WorkerContext {
@@ -526,9 +571,6 @@ impl App {
                 facts: facts.as_ref(),
                 offline,
                 about: &about,
-                about_state: &self.about_state,
-                tokio: &self.deps.tokio,
-                feed: &feed,
                 glow,
             },
         );
@@ -539,6 +581,7 @@ impl App {
             Some(WorkerAction::ResetRegistration) => {
                 self.deps.actions.run(Action::ResetRegistration)
             }
+            Some(WorkerAction::Update(request)) => self.deps.actions.run(Action::Update(request)),
             None => {}
         }
     }
@@ -546,12 +589,26 @@ impl App {
     fn render_config(&mut self, ui: &mut egui::Ui) {
         let live = self.deps.replica.cfg.lock().clone();
         self.config_draft.follow(&live);
+        let lending = self
+            .deps
+            .replica
+            .status
+            .lock()
+            .as_ref()
+            .and_then(|s| s.lending.clone());
         let outcome = config_page::render(
             ui,
             &mut self.config_draft,
             &self.deps.config_path,
             &mut self.prefs,
+            lending.as_ref().map(|status| LendingInputs {
+                status,
+                card: &mut self.lending_card,
+            }),
         );
+        if let Some(action) = outcome.lending {
+            self.deps.actions.run(action);
+        }
         if outcome.prefs_changed {
             // A failed save is logged; the preference still applies now.
             let _ = prefs::save(&self.prefs_path, &self.prefs);
@@ -589,7 +646,7 @@ fn reading_column(ui: &mut egui::Ui, id: &str, add: impl FnOnce(&mut egui::Ui)) 
         .id_salt(id)
         .auto_shrink([false, false])
         .show(ui, |ui| {
-            ui.set_max_width(READING_WIDTH);
+            ui.set_max_width(ui.available_width().min(READING_WIDTH));
             add(ui);
         });
 }
@@ -609,19 +666,6 @@ mod tests {
     use super::*;
     use crate::{config::Config, daemon_link::Replica};
 
-    fn tokio_handle() -> Handle {
-        static RT: std::sync::OnceLock<tokio::runtime::Runtime> = std::sync::OnceLock::new();
-        RT.get_or_init(|| {
-            tokio::runtime::Builder::new_multi_thread()
-                .enable_all()
-                .worker_threads(1)
-                .build()
-                .expect("tokio runtime")
-        })
-        .handle()
-        .clone()
-    }
-
     fn mock_deps() -> AppDeps {
         let replica = Replica::default();
         let config_path = PathBuf::from("/tmp/studio-worker-test/config.toml");
@@ -631,7 +675,6 @@ mod tests {
             start_minimised: true,
             login_entry: Arc::new(|_: &EditableConfig| {}),
             config_path,
-            tokio: tokio_handle(),
         }
     }
 
@@ -721,14 +764,14 @@ mod tests {
         let replica = Replica::default();
         replica.busy.store(true, Ordering::SeqCst);
         assert_eq!(
-            tray_variant_for(&LinkState::Connecting, &replica),
+            tray_face_for(&LinkState::Connecting, &replica).variant,
             TrayVariant::Disconnected
         );
         let link = LinkState::Connected {
             url: "u".into(),
             version: "v".into(),
         };
-        assert_eq!(tray_variant_for(&link, &replica), TrayVariant::Busy);
+        assert_eq!(tray_face_for(&link, &replica).variant, TrayVariant::Busy);
     }
 
     #[test]
@@ -750,13 +793,47 @@ mod tests {
             url: "u".into(),
             version: "v".into(),
         };
-        assert_eq!(tray_variant_for(&link, &replica), TrayVariant::Busy);
+        assert_eq!(tray_face_for(&link, &replica).variant, TrayVariant::Busy);
     }
 
     #[test]
-    fn the_window_opens_on_jobs() {
+    fn the_window_opens_on_home() {
         let app = App::new(mock_deps());
+        assert_eq!(app.current_page(), Page::Home);
+    }
+
+    #[test]
+    fn a_reading_column_never_outgrows_its_window() {
+        for (window, column) in [(828.0, 828.0), (1600.0, READING_WIDTH)] {
+            let ctx = egui::Context::default();
+            let mut width = 0.0;
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(window, 600.0),
+                )),
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                let room = ui.available_width();
+                reading_column(ui, "t", |ui| width = ui.available_width());
+                assert!(width <= room, "{width} in {room}");
+            });
+            out.textures_delta.clear();
+            assert!(width <= column, "{width}");
+        }
+    }
+
+    #[test]
+    fn opening_a_job_selects_it_on_the_jobs_page() {
+        let deps = mock_deps();
+        connected(&deps);
+        seed(&deps.replica);
+        let mut app = App::new(deps);
+        app.open_job("run");
         assert_eq!(app.current_page(), Page::Jobs);
+        assert_eq!(app.deps.replica.selected_job.lock().as_deref(), Some("run"));
+        egui::__run_test_ui(|ui| app.render(ui));
     }
 
     #[test]

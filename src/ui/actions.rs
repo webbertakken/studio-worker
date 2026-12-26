@@ -10,6 +10,7 @@ use eframe::egui;
 use parking_lot::Mutex;
 
 use crate::daemon_link::{perform, Action, Replica};
+use crate::updater::UpdateStatus;
 
 /// The result of the last action.
 #[derive(Debug, Clone, PartialEq)]
@@ -66,6 +67,12 @@ impl ActionRunner {
             // Show the new state at once; the next poll confirms it.
             self.replica.paused.store(*paused, Ordering::SeqCst);
         }
+        if let (Ok(_), Action::Update(_)) = (&outcome, action) {
+            // Likewise: the button answers the press at once.
+            if let Some(status) = self.replica.status.lock().as_mut() {
+                status.update = UpdateStatus::Checking;
+            }
+        }
         let ok = outcome.is_ok();
         *self.feedback.lock() = Some(Feedback {
             text: outcome.unwrap_or_else(|e| e),
@@ -94,6 +101,19 @@ mod tests {
         let feedback = runner.feedback.lock().clone().unwrap();
         assert!(feedback.ok);
         assert_eq!(feedback.text, "paused");
+    }
+
+    #[test]
+    fn a_press_on_the_update_button_reaches_the_daemon_and_shows_at_once() {
+        use crate::updater::UpdateRequest;
+        let daemon = DaemonHarness::start();
+        let replica = Replica::default();
+        replica.apply_status(daemon.client().status().unwrap());
+        let runner = ActionRunner::new(daemon.config_path.clone(), replica.clone());
+        assert!(runner.run_blocking(&Action::Update(UpdateRequest::Install)));
+        assert_eq!(daemon.control.updates.status(), UpdateStatus::Checking);
+        let shown = replica.status.lock().as_ref().unwrap().update.clone();
+        assert_eq!(shown, UpdateStatus::Checking);
     }
 
     #[test]

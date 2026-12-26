@@ -102,4 +102,9 @@ jobs:
               --notes "Self-hosted stable-diffusion.cpp prebuilts for platforms upstream does not ship (sd.cpp @ ${{ steps.ref.outputs.sha }}). Consumed by studio-worker's sd-cli auto-provisioner." \
               --prerelease
           fi
-          gh release upload "$TAG" '${{ steps.ref.outputs.zip }}' --clobber
+          # Never over a file that is there: workers hold it to its sha256.  Add the line printed here
+          # to src/engine/pinned-programs.sha256 with the bump of DEFAULT_RELEASE_TAG.
+          gh release upload "$TAG" '${{ steps.ref.outputs.zip }}'
+          sha256="$(sha256sum '${{ steps.ref.outputs.zip }}' | cut -d' ' -f1)"
+          echo "$sha256  https://github.com/$GH_REPO/releases/download/$TAG/${{ steps.ref.outputs.zip }}" |
+            tee -a "$GITHUB_STEP_SUMMARY"

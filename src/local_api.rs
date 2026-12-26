@@ -19,15 +19,17 @@
 //!
 //! Defence, checked in order on every route except `GET /healthz`:
 //!
-//! 1. **Host allow-list** — must be loopback (DNS-rebinding guard).
-//! 2. **Origin allow-list** — when present, must be a loopback origin
+//! 1. **No sandbox** — a connection out of a sandbox on this machine is
+//!    refused, whatever token it carries: this API acts outside it.
+//! 2. **Host allow-list** — must be loopback (DNS-rebinding guard).
+//! 3. **Origin allow-list** — when present, must be a loopback origin
 //!    (CSRF guard; absent means a non-browser client and is allowed).
-//! 3. **Bearer token** — `Authorization: Bearer <token>`, compared in
+//! 4. **Bearer token** — `Authorization: Bearer <token>`, compared in
 //!    constant time.  The token is generated per install, persisted in
 //!    `config.toml`, and published to local clients via the owner-only
 //!    `local-api.json` discovery file in the worker's config dir.
 
-use std::net::SocketAddr;
+use std::net::{Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -69,9 +71,16 @@ pub const MAX_BODY_BYTES: usize = 1024 * 1024;
 /// mask as base64): a 4K PNG base is about 25 MiB, a third larger in base64.
 pub const MAX_IMAGE_BODY_BYTES: usize = 64 * 1024 * 1024;
 
+/// The loopback address a connection out of a sandbox comes from.
+/// Spinner's sandboxes give every one to this API this address, and the
+/// programs inside cannot pick another.
+const SANDBOX_PEER: Ipv4Addr = Ipv4Addr::new(127, 0, 83, 1);
+
 /// Why a request was denied before reaching its handler.
 #[derive(Debug, PartialEq, Eq)]
 enum Denial {
+    /// The connection comes out of a sandbox.
+    Sandbox,
     /// `Host` header present but not loopback — DNS rebinding.
     Host(String),
     /// `Origin` header present but not a loopback origin — CSRF.
@@ -117,6 +126,13 @@ fn token_matches(presented: &str, expected: &str) -> bool {
         return false;
     }
     a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
+/// The gate for the connection itself.  No sandbox is shown the token,
+/// so one that comes from there was found where it should not stand.
+fn deny_sandbox(peer: Option<&SocketAddr>) -> Option<Denial> {
+    peer.filter(|peer| peer.ip() == SANDBOX_PEER)
+        .map(|_| Denial::Sandbox)
 }
 
 /// The request gate, pure over extracted header values so every
@@ -511,7 +527,7 @@ impl LocalApi {
         let path = url.split('?').next().unwrap_or("/");
 
         // `GET /healthz` stays open: liveness only, no secrets.  Every
-        // other route passes the Host / Origin / token gate first.
+        // other route passes the sandbox / Host / Origin / token gate first.
         if !(method == Method::Get && path == "/healthz") {
             let header = |name: &'static str| {
                 request
@@ -520,14 +536,21 @@ impl LocalApi {
                     .find(|h| h.field.equiv(name))
                     .map(|h| h.value.as_str().to_string())
             };
-            let denial = deny_reason(
-                header("host").as_deref(),
-                header("origin").as_deref(),
-                header("authorization").as_deref(),
-                &self.token,
-            );
+            let denial = deny_sandbox(request.remote_addr()).or_else(|| {
+                deny_reason(
+                    header("host").as_deref(),
+                    header("origin").as_deref(),
+                    header("authorization").as_deref(),
+                    &self.token,
+                )
+            });
             if let Some(denial) = denial {
                 let (status, body) = match &denial {
+                    Denial::Sandbox => (
+                        403,
+                        "forbidden: a connection out of a sandbox may ask for GET /healthz alone"
+                            .to_string(),
+                    ),
                     Denial::Host(host) => {
                         (403, format!("forbidden: non-loopback Host header {host:?}"))
                     }
@@ -1394,9 +1417,38 @@ impl LocalApi {
                     Err(err) => respond_error(request, 409, "not_rejected", &err.to_string()),
                 }
             }
+            (Method::Post, "/daemon/update/check") => {
+                let status = control.updates.ask(crate::updater::UpdateRequest::Check);
+                respond_serialised(request, 202, &status)
+            }
+            (Method::Post, "/daemon/update/install") => {
+                let status = control.updates.ask(crate::updater::UpdateRequest::Install);
+                respond_serialised(request, 202, &status)
+            }
             (Method::Post, "/daemon/shutdown") => {
                 control.shutdown();
                 respond_json(request, 202, &serde_json::json!({ "ok": true }))
+            }
+            (Method::Put, "/daemon/lending") => {
+                let body = match read_body(&mut request)? {
+                    BodyOutcome::Ok(body) => body,
+                    BodyOutcome::TooLarge => return respond_too_large(request),
+                };
+                match serde_json::from_str(&body) {
+                    Ok(change) => {
+                        respond_lending(request, control, |lending| lending.change(&change))
+                    }
+                    // The parser's own words may quote the code.
+                    Err(_) => respond_error(request, 400, "bad_request", "no change of lending"),
+                }
+            }
+            (Method::Post, "/daemon/lending/wsl") => respond_lending(request, control, |lending| {
+                lending.install_wsl().map(|()| lending.status())
+            }),
+            (Method::Delete, "/daemon/lending/environment") => {
+                respond_lending(request, control, |lending| {
+                    lending.remove_environment().map(|()| lending.status())
+                })
             }
             _ => respond_error(request, 404, "not_found", "no such daemon route"),
         }
@@ -1621,6 +1673,37 @@ fn status_json(status: &ModelStatus) -> serde_json::Value {
         body["error"] = reason.clone().into();
     }
     body
+}
+
+/// Answer what `wish` brought about, or why it was not taken.  The keeper acts on it after this.
+fn respond_lending(
+    request: Request,
+    control: &crate::control::DaemonControl,
+    wish: impl FnOnce(
+        &crate::lending::Lending,
+    )
+        -> Result<crate::lending::wire::LendingStatus, crate::lending::LendingRefusal>,
+) -> std::io::Result<()> {
+    use crate::lending::LendingRefusal;
+    let Some(lending) = &control.lending else {
+        return respond_error(
+            request,
+            404,
+            "lending_unsupported",
+            "this computer cannot lend to a Spinner",
+        );
+    };
+    let refusal = match wish(lending) {
+        Ok(status) => return respond_serialised(request, 202, &status),
+        Err(refusal) => refusal,
+    };
+    let (status, code) = match &refusal {
+        LendingRefusal::NoCode(_) => (400, "no_lender_code"),
+        LendingRefusal::Joined(_) => (409, "already_joined"),
+        LendingRefusal::NotNow(_) => (409, "not_now"),
+        LendingRefusal::NotSaved(_) => (500, "config_not_saved"),
+    };
+    respond_error(request, status, code, &refusal.to_string())
 }
 
 fn respond_serialised<T: serde::Serialize>(
@@ -1896,7 +1979,17 @@ mod tests {
             ..WorkerObservers::default()
         };
         let h = Harness::start_observed(seeded_catalog(), JobGate::new(), 20.0, observers);
+        let log_path = home.path().join("slots").join("log.jsonl");
+        let logged = |path: &std::path::Path, event: &str| {
+            std::fs::read_to_string(path).is_ok_and(|log| log.contains(event))
+        };
+        let in_line = log_path.clone();
         let freed = std::thread::spawn(move || {
+            // The slot frees once the request stands in line, however long it took to get there.
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+            while !logged(&in_line, "\"queued\"") && std::time::Instant::now() < deadline {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
             std::thread::sleep(std::time::Duration::from_millis(300));
             std::fs::remove_file(agent).unwrap();
         });
@@ -1914,10 +2007,8 @@ mod tests {
             "it waited for the slot"
         );
         // The handler answers, then drops its hold: wait for the ticket's `end`, not for the clock.
-        let log_path = home.path().join("slots").join("log.jsonl");
-        let ended = || std::fs::read_to_string(&log_path).is_ok_and(|log| log.contains("\"end\""));
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        while !ended() && std::time::Instant::now() < deadline {
+        while !logged(&log_path, "\"end\"") && std::time::Instant::now() < deadline {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         assert!(
@@ -2940,6 +3031,14 @@ mod tests {
                 "not sound",
             ),
             (
+                serde_json::json!({ "prompt": "a horn", "denoise": 0.3 }),
+                "none is given",
+            ),
+            (
+                serde_json::json!({ "prompt": "a horn", "initAudioUrl": "https://studio.invalid/a.wav" }),
+                "not a WAV",
+            ),
+            (
                 serde_json::json!({ "prompt": "a horn", "model": "nope" }),
                 "unknown model",
             ),
@@ -3227,6 +3326,84 @@ mod tests {
         assert!(daemon.control.tray_last_seen().is_some());
     }
 
+    /// A daemon on a computer that can lend, whose keeper is this test.
+    fn lending_daemon() -> crate::test_support::DaemonHarness {
+        crate::test_support::DaemonHarness::start_with(|control| {
+            let folder = crate::stt_stream::tls::dir_for(&control.config_path);
+            let tools = crate::lending::wsl::Tools::find(Some(folder.clone())).unwrap();
+            control.lending = Some(crate::lending::Lending::new(
+                control.cfg.clone(),
+                control.config_path.clone(),
+                crate::lending::wsl::Wsl::new(tools, folder.join("environment")),
+            ));
+        })
+    }
+
+    #[test]
+    fn lending_is_changed_over_the_api_and_told_in_the_status() {
+        use crate::lending::wire::LendingChange;
+        let daemon = lending_daemon();
+        let client = daemon.client();
+        assert!(!client.status().unwrap().lending.unwrap().on);
+
+        let on = LendingChange {
+            on: Some(true),
+            ..LendingChange::default()
+        };
+        client.change_lending(&on).unwrap();
+        assert!(client.status().unwrap().lending.unwrap().on);
+
+        let refusals = [
+            client.change_lending(&LendingChange {
+                code: Some("spinner-lend-nonsense".into()),
+                ..LendingChange::default()
+            }),
+            client.install_wsl(),
+            client.remove_lending_environment(),
+        ];
+        let codes = refusals.map(|refused| match refused.unwrap_err() {
+            crate::daemon_client::ClientError::Refused { status, code, .. } => (status, code),
+            other => panic!("{other:?}"),
+        });
+        assert_eq!(
+            codes.map(|(status, code)| format!("{status} {code}")),
+            ["400 no_lender_code", "409 not_now", "409 not_now"]
+        );
+
+        client
+            .change_lending(&LendingChange {
+                on: Some(false),
+                ..LendingChange::default()
+            })
+            .unwrap();
+        client.remove_lending_environment().unwrap();
+    }
+
+    #[test]
+    fn a_broken_change_of_lending_is_not_quoted() {
+        let daemon = lending_daemon();
+        let answer = reqwest::blocking::Client::new()
+            .put(format!("{}/daemon/lending", daemon.url))
+            .bearer_auth(crate::test_support::HARNESS_TOKEN)
+            .body(r#"{"code": spinner-lend-secret}"#)
+            .send()
+            .unwrap();
+        assert_eq!(answer.status(), 400);
+        assert!(!answer.text().unwrap().contains("secret"));
+    }
+
+    #[test]
+    fn a_computer_that_cannot_lend_says_so() {
+        let daemon = crate::test_support::DaemonHarness::start();
+        let client = daemon.client();
+        assert_eq!(client.status().unwrap().lending, None);
+        let refused = client.install_wsl().unwrap_err();
+        assert!(
+            refused.to_string().contains("lending_unsupported"),
+            "{refused}"
+        );
+    }
+
     #[test]
     fn an_unknown_daemon_route_is_not_found() {
         let daemon = crate::test_support::DaemonHarness::start();
@@ -3267,6 +3444,42 @@ mod tests {
         assert_eq!(query_param("/daemon/logs?x=1&after=3", "after"), Some("3"));
         assert_eq!(query_param("/daemon/logs?afterx=3", "after"), None);
         assert_eq!(query_param("/daemon/logs", "after"), None);
+    }
+
+    /// Any loopback address can be bound on Linux; elsewhere the pure
+    /// `deny_sandbox` test covers the rule.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_sandbox_gets_the_health_alone_whatever_token_it_carries() {
+        let h = Harness::start(seeded_catalog());
+        let sandbox = reqwest::blocking::Client::builder()
+            .local_address(std::net::IpAddr::from(SANDBOX_PEER))
+            .build()
+            .unwrap();
+        let ask = |method: reqwest::Method, path: &str| {
+            sandbox
+                .request(method, format!("{}{path}", h.url))
+                .bearer_auth(TEST_TOKEN)
+                .json(&synthetic_model("evil"))
+                .send()
+                .unwrap()
+        };
+
+        for (method, path) in [
+            (reqwest::Method::GET, "/models"),
+            (reqwest::Method::POST, "/models"),
+            (reqwest::Method::POST, "/image"),
+            (reqwest::Method::PUT, "/daemon/config"),
+            (reqwest::Method::POST, "/healthz"),
+        ] {
+            let res = ask(method, path);
+            assert_eq!(res.status(), 403, "{path}");
+            assert!(res.text().unwrap().contains("sandbox"), "{path}");
+        }
+
+        assert_eq!(ask(reqwest::Method::GET, "/healthz").status(), 200);
+        let models = h.get("/models").send().unwrap().text().unwrap();
+        assert!(!models.contains("evil"));
     }
 
     #[test]
@@ -3538,6 +3751,16 @@ mod tests {
         ] {
             assert!(!origin_is_loopback(bad), "{bad} should be rejected");
         }
+    }
+
+    #[test]
+    fn deny_sandbox_goes_by_the_address_alone() {
+        let from = |address: &str| deny_sandbox(Some(&address.parse().unwrap()));
+        assert_eq!(from("127.0.83.1:4000"), Some(Denial::Sandbox));
+        assert_eq!(from("127.0.0.1:4000"), None);
+        assert_eq!(from("127.0.83.10:4000"), None);
+        assert_eq!(from("[::1]:4000"), None);
+        assert_eq!(deny_sandbox(None), None);
     }
 
     #[test]

@@ -107,21 +107,21 @@ pub struct ImageParams {
     /// `--negative-prompt`.  Wire-format key: `negativePrompt`.
     #[serde(default)]
     pub negative_prompt: Option<String>,
-    /// HTTPS URL to a base image for image-to-image generation.
-    /// When set, the worker downloads the bytes to a local tempfile
-    /// and invokes `sd-cli --init-img <path>`.  Required for any
+    /// Address of a base image for image-to-image generation
+    /// (`docs/runtime/job-inputs.md`).  When set, the worker writes the
+    /// picture to a local tempfile and invokes `sd-cli --init-img <path>`.  Required for any
     /// task profile that declares the `initImage` capability.
     #[serde(default)]
     pub init_image_url: Option<String>,
-    /// HTTPS URL to a black/white inpaint mask (white = the region the
+    /// Address of a black/white inpaint mask (white = the region the
     /// model may repaint). When set alongside `init_image_url`, the
-    /// worker downloads it and invokes `sd-cli --mask <path>` so only
+    /// worker writes it out and invokes `sd-cli --mask <path>` so only
     /// the masked region changes. Wire-format key: `maskUrl`.
     #[serde(default)]
     pub mask_url: Option<String>,
-    /// HTTPS URL to a reference image for instruction-edit models
+    /// Address of a reference image for instruction-edit models
     /// (e.g. Qwen-Image-Edit / Flux Kontext).  When set, the worker
-    /// downloads it and invokes `sd-cli -r <path>` (reference mode)
+    /// writes it out and invokes `sd-cli -r <path>` (reference mode)
     /// instead of the `--init-img`/`--strength`/`--mask` img2img path:
     /// the model regenerates the whole image from the reference per the
     /// instruction prompt; per-region clipping happens in the studio
@@ -218,7 +218,7 @@ fn default_temperature() -> f32 {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AudioSttParams {
-    /// HTTPS URL to fetch the audio bytes from (e.g. R2 signed URL).
+    /// Address of the audio (`docs/runtime/job-inputs.md`).
     pub input_url: String,
     #[serde(default)]
     pub language: Option<String>,
@@ -265,7 +265,7 @@ pub struct VideoParams {
     pub prompt: String,
     #[serde(default)]
     pub negative_prompt: Option<String>,
-    /// HTTPS URL to a base frame for image-to-video models.
+    /// Address of a base frame for image-to-video models.
     #[serde(default)]
     pub init_image_url: Option<String>,
     #[serde(default = "default_video_seconds")]
@@ -345,10 +345,21 @@ pub struct SoundParams {
     pub looped: bool,
     #[serde(default = "default_audio_ext")]
     pub ext: String,
+    /// A sound to vary instead of starting from noise: a WAV.  The worker fetches it, so an engine
+    /// only ever reads it inline.  Wire-format key: `initAudioUrl`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub init_audio_url: Option<String>,
+    /// How far from `init_audio_url`: above 0 (nearly the same) to 1 (nothing of it is left);
+    /// [`DEFAULT_SOUND_DENOISE`] when absent.  Only with `init_audio_url`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub denoise: Option<f32>,
 }
 
 /// The length of a sound whose task names none.
 pub const DEFAULT_SOUND_SECONDS: f32 = 5.0;
+
+/// How far a varied sound goes from its start when the task does not say: halfway.
+pub const DEFAULT_SOUND_DENOISE: f32 = 0.5;
 
 fn default_sound_seconds() -> f32 {
     DEFAULT_SOUND_SECONDS
@@ -633,6 +644,24 @@ pub struct WorkerCapabilities {
     /// This computer, the same across reinstalls (`crate::machine_id`); absent when unknown.
     #[serde(rename = "machineId", default, skip_serializing_if = "Option::is_none")]
     pub machine_id: Option<String>,
+    /// The optional inputs of each kind this worker reads, by their wire names.  An older worker
+    /// ignores such an input without a word, so the studio offers a job that has one only to a
+    /// worker that names it here.
+    #[serde(
+        rename = "taskInputs",
+        default,
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    pub task_inputs: BTreeMap<TaskKind, Vec<String>>,
+}
+
+/// The optional inputs named in `taskInputs`, for the kinds a worker serves.
+pub fn task_inputs(kinds: &[TaskKind]) -> BTreeMap<TaskKind, Vec<String>> {
+    kinds
+        .iter()
+        .filter(|kind| **kind == TaskKind::Sound)
+        .map(|kind| (*kind, vec!["initAudioUrl".to_string()]))
+        .collect()
 }
 
 // ---------------------------------------------------------------------------
@@ -999,6 +1028,9 @@ pub struct GithubRelease {
 pub struct GithubReleaseAsset {
     pub name: String,
     pub browser_download_url: String,
+    /// `sha256:<hex>` of the file GitHub holds under this name.
+    #[serde(default)]
+    pub digest: Option<String>,
 }
 
 #[cfg(test)]

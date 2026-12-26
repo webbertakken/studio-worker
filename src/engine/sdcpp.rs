@@ -35,6 +35,7 @@ use crate::engine::download::{self, TempFileGuard};
 use crate::engine::options::{ModelOptions, OptionRefusal};
 use crate::engine::{sd_provision, sd_server};
 use crate::engine::{Engine, EngineCapabilities};
+use crate::job_input;
 use crate::types::{ImageParams, ModelFileRole, ModelSource, Task, TaskKind, TaskResult};
 use anyhow::{anyhow, bail, Context, Result};
 use parking_lot::Mutex;
@@ -318,69 +319,24 @@ impl SdCppEngine {
         let mut temp_files = TempFileGuard::new();
         temp_files.push(out_path.clone());
 
-        // If the task carries an init image URL, stream it to a
-        // tempfile so we can hand the path to `sd-cli --init-img`.
-        // This is mandatory — the worker refuses i2i jobs whose
-        // init image fails to download (no silent fallback to t2i).
-        // The local extension first mirrors the URL's, then is corrected
-        // to the file's real content format — studio asset URLs lie
-        // (`latest.webp` is often JPEG bytes) and sd-cli picks its image
-        // decoder purely from the extension.
-        let init_img_path = match params.init_image_url.as_deref() {
-            Some(url) if !url.is_empty() => {
-                let ext = init_image_extension(url);
-                let init_path = out_dir.join(format!("{stem}-init.{ext}"));
-                download::download_file(url, &init_path).with_context(|| {
-                    format!("downloading init image {} -> {}", url, init_path.display())
-                })?;
-                temp_files.push(init_path.clone());
-                let usable = download::ensure_correct_image_extension(&init_path)?;
-                if usable != init_path {
-                    temp_files.push(usable.clone());
-                }
-                Some(usable)
-            }
-            _ => None,
+        let mut write_input = |url: Option<&str>, role: &str| -> Result<Option<PathBuf>> {
+            let Some(url) = url.filter(|url| !url.is_empty()) else {
+                return Ok(None);
+            };
+            let path = job_input::write_picture(url, &out_dir, &format!("{stem}-{role}"))
+                .with_context(|| format!("the {role} image cannot be used"))?;
+            temp_files.push(path.clone());
+            Ok(Some(path))
         };
-
-        // A mask constrains the edit region — valid alongside either an init image (img2img
-        // inpaint) or a reference image (instruction edit). Download it whenever a base image is
-        // present and a mask URL was supplied; white pixels mark the region the model may change.
-        let has_base = init_img_path.is_some() || params.ref_image_url.as_deref().is_some();
-        let mask_path = match (has_base, params.mask_url.as_deref()) {
-            (true, Some(url)) if !url.is_empty() => {
-                let ext = init_image_extension(url);
-                let path = out_dir.join(format!("{stem}-mask.{ext}"));
-                download::download_file(url, &path)
-                    .with_context(|| format!("downloading mask {} -> {}", url, path.display()))?;
-                temp_files.push(path.clone());
-                let usable = download::ensure_correct_image_extension(&path)?;
-                if usable != path {
-                    temp_files.push(usable.clone());
-                }
-                Some(usable)
-            }
-            _ => None,
-        };
-
-        // Reference image for instruction-edit models (`sd-cli -r`). Downloaded like the init image;
-        // when present the arg builder uses reference mode instead of the img2img/mask path.
-        let ref_img_path = match params.ref_image_url.as_deref() {
-            Some(url) if !url.is_empty() => {
-                let ext = init_image_extension(url);
-                let path = out_dir.join(format!("{stem}-ref.{ext}"));
-                download::download_file(url, &path).with_context(|| {
-                    format!("downloading reference image {} -> {}", url, path.display())
-                })?;
-                temp_files.push(path.clone());
-                let usable = download::ensure_correct_image_extension(&path)?;
-                if usable != path {
-                    temp_files.push(usable.clone());
-                }
-                Some(usable)
-            }
-            _ => None,
-        };
+        let init_img_path = write_input(params.init_image_url.as_deref(), "init")?;
+        // The reference image of an instruction-edit model (`sd-cli -r`): when present the arg
+        // builder uses reference mode instead of the img2img/mask path.
+        let ref_img_path = write_input(params.ref_image_url.as_deref(), "ref")?;
+        // A mask constrains the edit region of either base; white pixels mark what the model may
+        // change.
+        let has_base = init_img_path.is_some() || ref_img_path.is_some();
+        let mask_url = params.mask_url.as_deref().filter(|_| has_base);
+        let mask_path = write_input(mask_url, "mask")?;
 
         let args = build_sdcli_args(
             &params,
@@ -1056,28 +1012,6 @@ fn which(bin: &str) -> Option<PathBuf> {
         }
     }
     None
-}
-
-/// Pick an extension to use for the init-image tempfile that sd-cli's
-/// image loader can sniff.  Reads the trailing `.<ext>` from the URL's
-/// path (ignoring query + fragment).  Defaults to `webp` when no
-/// recognisable extension is present.
-fn init_image_extension(url: &str) -> &'static str {
-    let path = url.split(['?', '#']).next().unwrap_or(url);
-    let lower_tail = path
-        .rsplit('.')
-        .next()
-        .map(|t| t.to_ascii_lowercase())
-        .unwrap_or_default();
-    match lower_tail.as_str() {
-        "png" => "png",
-        "jpg" | "jpeg" => "jpg",
-        "webp" => "webp",
-        "bmp" => "bmp",
-        "gif" => "gif",
-        "tif" | "tiff" => "tif",
-        _ => "webp",
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -2086,26 +2020,6 @@ mod tests {
             .supported_models_per_kind
             .contains_key(&TaskKind::Image));
         assert_eq!(caps.supported_models_per_kind.len(), 1);
-    }
-
-    #[test]
-    fn init_image_extension_reads_url_tail() {
-        assert_eq!(init_image_extension("https://x/y/latest.webp"), "webp");
-        assert_eq!(init_image_extension("https://x/y/latest.PNG"), "png");
-        assert_eq!(init_image_extension("https://x/y/latest.jpg"), "jpg");
-        assert_eq!(init_image_extension("https://x/y/latest.jpeg"), "jpg");
-        // Query strings + fragments don't trick the parser.
-        assert_eq!(
-            init_image_extension("https://x/y/latest.webp?v=42&t=now"),
-            "webp"
-        );
-        assert_eq!(init_image_extension("https://x/y/latest.webp#frag"), "webp");
-        // Unknown extension falls back to webp.
-        assert_eq!(
-            init_image_extension("https://x/y/latest.unknownext"),
-            "webp"
-        );
-        assert_eq!(init_image_extension("https://x/y/no-ext"), "webp");
     }
 
     #[test]

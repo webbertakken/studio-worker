@@ -95,15 +95,18 @@ sentry use rustls).
 
 The window is a navigation rail, a header that always shows the worker's
 pulse (what runs, the daemon, the studio, GPU memory held, Pause / Resume)
-and a status bar with the result of your last action.  It opens on Jobs.
+and a status bar with the result of your last action.  It opens on Home.
 
 | Page    | What it shows                                                     |
 | ------- | ----------------------------------------------------------------- |
+| Home    | What this machine gives the studio: the jobs it has done and the next round number, the running job with its picture, the last 10 jobs (point at one to see it, click it to open it on Jobs), and a year of days that lights up by job kind, time worked, best day or days in a row. |
 | Jobs    | What runs now (studio offers, local API jobs, chats on a loaded model, streaming speech sessions) and every finished job, grouped by day and filterable by studio / local.  Selecting a job shows its image (click it to view larger), its facts, its failure reason and its log (coloured, wrapping, copyable). |
 | Models  | GPU memory held by loaded models, then each catalogue model's state, residency and memory estimate, with Load / Unload / Retry. |
-| Worker  | State and Pause / Resume, registration (request id while waiting for approval; Reset after a rejection), studio connection and heartbeat, GPU runtime and VRAM, local API URL, versions, config path, "Check for updates". |
+| Worker  | State and Pause / Resume, registration (the code to compare while waiting for approval; Reset after a rejection), studio connection and heartbeat, GPU runtime and VRAM, local API URL, versions, config path, "Check for updates". |
 | Logs    | Everything the daemon logs: level filter, search, follow, copy. |
-| Config  | The operator-editable settings (Save sends them to the daemon, which validates, saves and applies them), and this window's theme (dark, light or follow system), reduce motion and notifications. |
+| Config  | The operator-editable settings (Save sends them to the daemon, which validates, saves and applies them), and this window's theme (dark, light or follow system), reduce motion and notifications.  On Windows also [Lend to Spinner](docs/runtime/lend-to-spinner.md). |
+
+![Home page](docs/screenshots/home.png)
 
 ![Jobs page](docs/screenshots/jobs.png)
 
@@ -112,7 +115,7 @@ card rather than stale data.  One tray UI runs per config: launching it
 again brings the running window forward instead of adding a second tray
 icon.
 
-The tray icon reflects state (idle = green, busy = amber,
+The dot of the tray icon reflects state (idle = green, busy = lit white,
 disconnected = red) and exposes:
 
 - **Open Window** — re-show the window after hide-to-tray.
@@ -150,10 +153,29 @@ curl --proto '=https' --tlsv1.2 -LsSf \
 irm https://github.com/webbertakken/studio-worker/releases/latest/download/studio-worker-installer.ps1 | iex
 ```
 
+### Check a download
+
+Every file of a release is signed by the workflow that built it. The installer holds the archive it
+downloads to the sha256 it carries, so to check a first install, download the installer, check that
+with the [GitHub CLI](https://cli.github.com) (2.49 or newer), and run it:
+
+```bash
+curl --proto '=https' --tlsv1.2 -LsSfO \
+  https://github.com/webbertakken/studio-worker/releases/latest/download/studio-worker-installer.sh
+gh attestation verify studio-worker-installer.sh --repo webbertakken/studio-worker \
+  --signer-workflow webbertakken/studio-worker/.github/workflows/release.yml &&
+  sh studio-worker-installer.sh
+```
+
+The same command checks `studio-worker-installer.ps1` and every archive. After that the worker checks
+its own [updates](#auto-update).
+
+### After the install
+
 The installer finishes by running `studio-worker setup`: it starts the
 tray UI (look for its icon) and installs its login entry, so the worker
 runs now and at every login (turn that off with **Start with my machine**), then prints the machine name the studio
-admin approves, the studio URL, and where the local API's URL + token
+admin approves, where to find its code, the studio URL, and where the local API's URL + token
 are written.  `setup` is idempotent; run it yourself after a
 `cargo install`.  A headless service from an older version is removed
 when the tray UI starts. After an admin approves the worker it
@@ -208,16 +230,21 @@ Windows and macOS have no CUDA build.  Details:
 ## First run
 
 No shared secret to copy around.  The worker auto-registers against
-`https://studio.minis.gg` on first launch; the studio operator sees a
-row in the dashboard's Pending Workers panel and clicks Approve, and
-the worker's next 30s poll picks up its `worker_id` + `auth_token`
-and starts heartbeating.  The tray UI's Worker page shows `Waiting for
-approval` until then.  To open it by hand: `studio-worker ui`.
+`https://studio.takken.io` on first launch and shows a code while it
+waits.  The studio's owner sees this computer on the Machines page,
+under Asking to join, with a code beside it, and lets it join when the
+two codes are the same.  The worker's next 30s poll then picks up its
+`worker_id` + `auth_token` and starts heartbeating.
+
+The code stands on the tray UI's Home and Worker pages, in the tray's
+tooltip and menu, in `studio-worker status` and in the log
+(`op="waiting"`), which is where a headless worker shows it.  To open
+the window by hand: `studio-worker ui`.
 
 Optional pre-launch tweaks (none of these talk to the network):
 
 ```bash
-# Point at a self-hosted studio instead of studio.minis.gg.
+# Point at a self-hosted studio instead of studio.takken.io.
 studio-worker register --api-base-url https://my-studio.example.com
 ```
 
@@ -249,7 +276,7 @@ Config lives at:
 - Windows — `%APPDATA%\minis\minis-studio-worker\config\config.toml`
 
 ```toml
-api_base_url        = "https://studio.minis.gg"
+api_base_url        = "https://studio.takken.io"
 worker_id           = "<filled on operator approval>"
 auth_token          = "<filled on operator approval>"
 vram_threshold_gb   = 12.0                       # max GB per claim
@@ -258,13 +285,6 @@ start_minimised     = true                       # tray UI window starts minimis
 
 # Where on-demand model files are cached (defaults to ~/models).
 models_root         = "~/models"
-
-# Auto-update — checks the release feed on the cadence below, applies
-# updates only when no job is running, then re-execs the new binary.
-auto_update_enabled       = true
-auto_update_interval_secs = 1800
-auto_update_feed          = "https://api.github.com/repos/webbertakken/studio-worker/releases"
-auto_update_prerelease    = false
 
 # WebSocket reconnect cap.  When the session drops the worker tries
 # to reconnect with exponential backoff up to this many times before
@@ -287,9 +307,10 @@ The worker doesn't ship a shared secret.  On first launch:
    leaves the box.
 2. POSTs `/workers/register-request` to `api_base_url` with hostname,
    username, VRAM, supported models, optional label.
-3. The studio creates a Pending Workers row.  The operator sees it in
-   the studio dashboard, clicks Approve (or Reject), and the worker's
-   next 30s poll picks up the decision.
+3. The studio lists it on Machines, under Asking to join.  The owner
+   compares the code there with the one this worker shows, lets it join
+   (or turns it away), and the worker's next 30s poll picks up the
+   decision.
 4. On Approve: `worker_id` + `auth_token` written to `config.toml`,
    normal heartbeat / claim loops take over.
 5. On Reject: worker stops trying.  `studio-worker register --reset`
@@ -403,18 +424,23 @@ appears or the operator cancels.
 
 ## Auto-update
 
-A dedicated background task polls the GitHub Releases feed every
-`auto_update_interval_secs` (default 30 min).  When a higher semver is
-available the worker:
+The worker keeps itself on the newest release; there is no setting for it. Every 30 minutes the
+daemon polls the GitHub Releases feed, whether or not the studio knows the worker. When a newer
+version is there, it:
 
-1. Confirms no job is currently in flight (per a shared `busy` flag).
-2. Downloads the cargo-dist installer for the current platform.
-3. Runs it (it overwrites the binary in place).
-4. Re-execs itself so the new code takes over; the tray UI notices its
+1. Has it prove where it was built: by this repository's release workflow, from a commit on `main`, for
+   that very version.
+2. Waits for the running job to end, turning new ones away meanwhile.
+3. Downloads the release for the current platform and holds it to what was signed.
+4. Puts it in place of the running binary.
+5. Re-execs itself so the new code takes over; the tray UI notices its
    binary was replaced and restarts itself on it too.
 
-Set `auto_update_enabled = false` to opt out.  Set
-`auto_update_prerelease = true` to track pre-releases.
+A release that does not prove it is not installed: the worker goes on as it is, says so on the
+**Worker** page and once in its log, and looks again at the next check. See
+[release origin](./docs/runtime/release-origin.md).
+
+To have it at once: **Worker** page, **Check for updates**, then **Install**.
 
 ## Observability
 
@@ -493,9 +519,10 @@ Integration tests are modules of one test binary, `tests/integration/main.rs`; a
   multipart `complete` plus the tracing-emission contract.
 - `tests/integration/multi_modal.rs` — every TaskKind round-trips through the
   synthetic engine + decoders.
-- `tests/integration/auto_update.rs` — release feed parsing + apply_with full flow.
+- `tests/integration/auto_update.rs` — release feed parsing + the installer download.
+- `tests/integration/release_origin.rs` — which releases count as ours, against a real signature.
 - `tests/integration/runtime_helpers.rs` — one-shot CLI helpers via wiremock.
-- `tests/integration/runtime_ticks.rs` — auto-update ticks + `run_returns_when_aborted`
+- `tests/integration/runtime_ticks.rs` — the updater + `run_returns_when_aborted`
   smoke test that exercises the AuthFailed exit path.
 
 ## Release process
@@ -506,7 +533,7 @@ Integration tests are modules of one test binary, `tests/integration/main.rs`; a
    the changelog.
 3. Merging the release PR creates a git tag.
 4. The tag triggers the `release.yml` workflow (cargo-dist), which builds
-   binaries for all supported targets and uploads them to the GitHub
+   binaries for all supported targets, signs them and uploads them to the GitHub
    release alongside `installer.sh` + `installer.ps1` one-liners.
 
 ## Licence

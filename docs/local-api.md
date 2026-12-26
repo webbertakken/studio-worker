@@ -16,6 +16,9 @@ itself a client of this API (see [daemon control](#daemon-control)).
   non-loopback `Host` or `Origin` header are rejected with `403`
   (DNS-rebinding / CSRF guards — loopback alone is not enough against
   a hostile web page).
+- Sandboxes: a connection from `127.0.83.1` gets `403` on every route
+  except `GET /healthz`, whatever token it carries. Spinner's sandboxes
+  connect from there, and this API runs its work outside them.
 - Port: `4787` by default. Override with `STUDIO_WORKER_LOCAL_API_PORT`
   (or `local_api_port` in `config.toml`; the env var wins); if the
   preferred port is taken the worker falls back to an ephemeral port and logs
@@ -37,7 +40,7 @@ itself a client of this API (see [daemon control](#daemon-control)).
 | POST   | `/video`        | yes  | `{prompt, model?, negativePrompt?, seconds?, width?, height?, ext?}` | video bytes (`video/mp4` etc.) |
 | POST   | `/tokenize`     | yes  | `{content, model?, add_special?}` (llama-server shape) | `{tokens: [...]}` from a loaded chat model |
 | POST   | `/mesh`         | yes  | a picture (raw, multipart or JSON) + `model?`, `seed?` | a 3D model, `model/gltf-binary` ([mesh](#mesh)) |
-| POST   | `/sound`        | yes  | `{prompt, seconds?, seed?, loop?, model?, format?}` | a sound, `audio/wav` ([sound](#sound)) |
+| POST   | `/sound`        | yes  | `{prompt, seconds?, seed?, loop?, initAudioUrl?, denoise?, model?, format?}` | a sound, `audio/wav` ([sound](#sound)) |
 | POST   | `/music`        | yes  | `{caption, lyrics?, duration?, seed?, abc?, score?, bpm?, keyscale?, timesignature?, sampling?, sampler?, steps?, cfgScale?, loop?, model?, format?}` | a song, `audio/mpeg` etc., its plan in `X-Song-Meta` ([music](#music)) |
 | POST   | `/vision/detect` | yes | a picture (raw, multipart or JSON) + `model?`, `minConfidence?`, `iou?` | animals, people, vehicles: boxes and `animalPresent` ([vision](#vision)) |
 | POST   | `/vision/classify` | yes | a picture + `model?`, `minConfidence?`, `topK?` | ranked classes with confidence and taxonomy |
@@ -57,6 +60,10 @@ itself a client of this API (see [daemon control](#daemon-control)).
 | POST   | `/daemon/pause`, `/daemon/resume` | yes | —                      | `{paused}` |
 | GET / PUT | `/daemon/config` | yes | PUT: the editable config              | the editable config (`400 invalid_config`, `500 config_not_saved`) |
 | POST   | `/daemon/registration/reset` | yes | —                             | `202` / `409 not_rejected` |
+| PUT    | `/daemon/lending` | yes | `{on?, onlyWhenIdle?, code?}`             | `202` the `lending` below / `400 no_lender_code`, `404 lending_unsupported`, `409 already_joined` |
+| POST   | `/daemon/lending/wsl` | yes | —                                     | `202`: WSL may be installed / `409 not_now` |
+| DELETE | `/daemon/lending/environment` | yes | —                             | `202`: the Linux environment goes / `409 not_now` while lending is on |
+| POST   | `/daemon/update/check`, `/daemon/update/install` | yes | —          | `202` the `update` below: look for a newer version; install it ([updates](runtime/daemon-and-tray.md#updates)) |
 | POST   | `/daemon/shutdown` | yes | —                                        | `202`; the daemon stops gracefully |
 | POST   | `/voice-sample-tokens` | yes | `{ttlSecs?}` | `{token, expiresAt, scheme, host, port, path, certSha256, certPem}`: a grant to upload takes on the LAN listener ([recordings](#recordings-the-operators-voice)) |
 | GET    | `/voice-samples` | yes | - | `{sets: [{set, positive, nearMiss, speech, seconds, bytes, updatedAt, inTraining}]}` |
@@ -109,8 +116,7 @@ carries a credential:
   "registered": true, "workerId": "w-…",
   "registration": { "state": "approved" },   // pristine | pending{requestId,since} | approved | rejected{reason}
   "config": { "apiBaseUrl": "…", "vramThresholdGb": 12.0, "memoryMaxGb": 32, "autoStart": true, "startMinimised": true, "onlyWhenIdle": false,
-              "autoUpdateEnabled": true, "autoUpdateIntervalSecs": 1800,
-              "autoUpdateFeed": "…", "autoUpdatePrerelease": false, "modelsRoot": "…" },
+              "modelsRoot": "…" },
   "session": { "state": "connected" },       // waiting_for_approval | connecting | connected | reconnecting{attempt} | auth_failed{reason} | fatal{reason} | stopped
   "heartbeat": { "outcome": "ok", "lastAttemptAt": "…" },
   "gpuRuntime": { "ok": true, "detail": "GPU runtime available" },
@@ -124,7 +130,19 @@ carries a credential:
   "tally": {                                 // completed studio jobs, per kind
     "today": { "image": 12, "llm": 3 },      // on the daemon's local day
     "total": { "image": 1204, "llm": 80 },
-    "since": "2026-05-12"                    // the day counting began; null before
+    "since": "2026-05-12",                   // the day counting began; null before
+    "days": [                                // days with jobs among the last 371, oldest first
+      { "day": "2026-05-12", "jobs": { "image": 4 }, "workedMs": 61200 }
+    ]
+  },
+  "update": { "phase": "idle" },             // idle | checking | upToDate{checkedAt} | unproven{version,reason} | available{version} | waitingForJob{version}
+                                             // | installing{version} | restarting{version} | checkFailed{reason} | installFailed{version,reason}
+  "lending": {                               // absent on a computer that cannot lend to a Spinner
+    "on": true, "onlyWhenIdle": false,
+    "main": "Desk",                          // the Spinner it joined; null before
+    "phase": "running", "jobs": 2,           // the phases: runtime/lend-to-spinner.md
+    "detail": null,                          // what went wrong, or how far a step is
+    "environment": true                      // its Linux environment takes room here
   }
 }
 ```
@@ -148,6 +166,9 @@ interval of at least 60 s, a non-empty models root), saves it, then applies it.
 A changed `modelsRoot` applies to engines built after a restart; a changed
 `memoryMaxGb` applies at once to a daemon inside `studio-worker.scope` (see
 [memory ceiling](runtime/memory-ceiling.md)).
+
+The `lending` routes answer before anything has come about: the daemon goes on by itself, and the
+status tells how far it is ([lend to Spinner](runtime/lend-to-spinner.md)).
 
 ### Streaming speech-to-text
 
@@ -591,6 +612,8 @@ Small SFX) or, for `synthetic-sound`, a tone keyed by the words. A JSON body:
 | `seconds` | the length, above 0 and within the model's `maxSeconds`; 5 when absent |
 | `seed` | a whole number that makes the sound repeatable; picked (and logged) when absent |
 | `loop` | `true` for a sound whose end runs into its start ([loop](engines/sa3.md#loop)); `false` when absent |
+| `initAudioUrl` | a sound to vary, inline: `data:audio/wav;base64,` ([a varied sound](engines/sa3.md#a-varied-sound)); any other address is refused |
+| `denoise` | how far from that sound: above 0 (nearly the same) to 1; 0.5 when absent; refused without `initAudioUrl` |
 | `model` | a catalogue model of kind `sound`; the first switched-on one when absent |
 | `format` | `wav`, the only one; `wav` when absent |
 

@@ -292,7 +292,6 @@ impl Worker {
             api_base_url: studio.url.clone(),
             worker_id: Some("w-1".into()),
             auth_token: Some("tok".into()),
-            auto_update_enabled: false,
             ..Config::default()
         });
         tokio::spawn(spawn_ws_session(

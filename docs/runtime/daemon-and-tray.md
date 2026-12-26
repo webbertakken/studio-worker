@@ -85,6 +85,7 @@ bearer token). Details and shapes: [local API](../local-api.md#daemon-control).
 | `POST` | `/daemon/pause`, `/daemon/resume` | the runtime pause toggle |
 | `GET`, `PUT` | `/daemon/config` | the operator-editable config; `PUT` validates, saves, applies |
 | `POST` | `/daemon/registration/reset` | clear a rejected registration and ask again |
+| `POST` | `/daemon/update/check`, `/daemon/update/install` | look for a [newer version](#updates); install it |
 | `POST` | `/daemon/shutdown` | stop the daemon gracefully |
 | `GET` | `/jobs/:id/log` | the job's log lines |
 | `GET` | `/jobs/:id/thumbnail` | the job's thumbnail (`image/png`) |
@@ -142,19 +143,28 @@ The daemon counts what the worker gives the studio, so whoever hosts it can see 
   delivered (`JobRun::finish` with `Completed`).
 - **Today** is the daemon's local calendar day; it starts over at local midnight. **Total**
   counts from the day counting began (`since`), across restarts and updates.
+- **Days** is the past year, one entry per day with jobs: the jobs per kind and the time spent on
+  them (`workedMs`, the sum of the jobs' own durations). It keeps the last 371 days
+  (`HISTORY_DAYS`, 53 weeks), today included.
 - **The studio's figure is the base of the total.** Its `welcome` carries what it counted for
   this machine across reinstalls ([machine id](machine-id.md)); the daemon adopts it (`op="tally"`
   "studio contribution adopted"), and the total is that figure plus the jobs completed since, and
   `since` the studio's first day. A kind the worker does not know is left out, with a warning. A
   studio that sends none (an older one, or a failed read) leaves the local count standing, logged.
   Today stays the daemon's own count.
-- The tally persists in `<config dir>/job-tally.json`, written atomically on every count.
+- The studio's figure also lists its days (UTC) for the same 371 days, so a reinstalled worker keeps
+  its year. A past day shows the larger of the two counts; today is the daemon's own; a studio day
+  ahead of this machine's clock is left out. The studio knows no durations, so a day only it counted
+  has no time. A studio that sends no days leaves the daemon's own.
+- The tally persists in `<config dir>/job-tally.json`, written atomically on every count. A file
+  of version 1 (from before the days) is read as is: its totals stay and its last day becomes the
+  first of the days.
   A corrupt file (or an unknown version) is quarantined beside it as
   `job-tally.json.corrupt-<ts>` and counting starts from zero; an unreadable one is left alone
   and the daemon counts in memory only. A failed save is a warning; the count is kept in memory.
 - Each count logs `op="tally"` "studio job counted" with the kind and the running sums, inside
   the job's span, so it also lands in the job log.
-- `GET /daemon/status` carries it as `tally` (`today`, `total`, `since`).
+- `GET /daemon/status` carries it as `tally` (`today`, `total`, `since`, `days`).
 
 ## Install
 
@@ -170,26 +180,53 @@ Every install method ends with the tray UI running:
 - **The auto-updater on Windows installs in its own process** (`self_install.rs`), never through
   PowerShell or cmd. A managed machine's Attack Surface Reduction rules ("Use advanced protection
   against ransomware") block a script host from changing an executable, and stranded a worker on
-  the old version. It downloads the release's `studio-worker-<target>.zip` and refuses one whose
-  `.sha256` sidecar is missing or does not match. It takes `studio-worker.exe` out of the archive,
+  the old version. It downloads the release's `studio-worker-<target>.zip` and refuses one that is not
+  the [signed one](release-origin.md). It takes `studio-worker.exe` out of the archive,
   parks the running binary as `studio-worker.exe.old` (removed at the next start) and copies the new
   one into place, putting the old one back on any failure. Each step logs `op="self_install"` with
   `step` `download`, `verify`, `extract` or `swap`. A failure the operating system caused (access
   denied, the file in use, flagged by the antivirus, blocked by policy) reaches the worker's log,
   and so the studio, as "update blocked by the OS: <reason>"; any other reads "update failed: …".
-- **When the auto-updater checks.** Every `auto_update_interval_secs` (30 min), whether or not a job
-  runs; each check logs under `auto-update`: "up to date at <v>", "update available <a> -> <b>;
-  applying", "check failed: …", or the waiting lines below. It used to skip the whole check while a
-  job ran, and a worker busy all day (PCWebber) never updated.
+- **When it checks and what it reports**: [updates](#updates).
+- **From source** (`cargo install studio-worker`): run `studio-worker setup` once.
+
+### Updates
+
+The daemon keeps the worker on the newest release (`updater.rs`). Nobody can turn that off or set
+it otherwise: a worker with a wrong interval or feed stays on an old version with nobody there to
+see it. What an older version stored about updates in `config.toml` is ignored, and gone at the
+next save.
+
+- **On its own**: every 30 minutes (`CHECK_INTERVAL`), whether or not a job runs, it checks the
+  release feed and installs what it finds. It runs beside the studio session, not inside it, so a
+  worker that waits for approval, was rejected or cannot reach the studio updates all the same.
+  Pre-releases and drafts do not count. A debug build checks only when asked, so a release never
+  replaces the build a developer is running.
+- **Only what proves where it was built**: this repository's release workflow, from a commit on `main`,
+  for that very version ([release origin](release-origin.md)). That is settled before any job is made to
+  wait. A release that does not prove it is left alone, and the worker goes on as it is.
+- **When asked**: the Worker page's update button. `POST /daemon/update/check` looks for a newer
+  version and leaves it; `POST /daemon/update/install` looks and installs. Both answer at once with
+  the status; asked while the updater is at work, they change nothing.
+- **Where it is** (`update` in the snapshot, by `phase`): `idle`, `checking`, `upToDate`,
+  `unproven`, `available`, `waitingForJob`, `installing`, `restarting`, `checkFailed`,
+  `installFailed`.
+- Each check logs under `auto-update`, on the Logs page and to the studio: "up to date at <v>",
+  "update available <a> -> <b>", "update <a> -> <b> was not installed: <reason>", "check failed: …", or
+  the waiting lines below. The same trouble is told once, until the worker is up to date again.
+- **Jobs come first**:
   - A newer version found while a job runs waits for it ("update <a> -> <b> waits for the running
     job to end"). Meanwhile the WS session turns new offers away as `busy` ("worker is installing
     an update"), which the studio requeues with no attempt counted, so the running job is the last
     (`UpdateDrain`, `observers.update_pending`).
+  - It waits for [lent jobs](lend-to-spinner.md#running) in the same way (`observers.lent_jobs`): no new one is
+    taken, and those that run are finished first. An install ends them, and their main starts them all over.
   - The job slot is tried every 5 s (`UPDATE_DRAIN_POLL`); once free, the updater holds it and
     installs.
   - A job still running after 30 min (`UPDATE_DRAIN_LIMIT`) is left alone: "gave up waiting"
-    (warn), offers flow again, and the next check tries again.
-- **From source** (`cargo install studio-worker`): run `studio-worker setup` once.
+    (warn), offers and lent jobs flow again, and the next check tries again.
+
+### Setup
 
 `studio-worker setup`:
 
@@ -201,7 +238,7 @@ Every install method ends with the tray UI running:
    console, stdin closed, stdout discarded, stderr appended to `<config dir>/ui.log` (the UI writes
    its log there itself, see [log files](#log-files)). When a tray UI already runs
    for this config, the new one hands over and the running window comes forward;
-3. prints what to do next (the machine name the studio admin approves, the studio URL, where
+3. prints what to do next (the machine name the studio admin approves, where its code is, the studio URL, where
    the local API's URL and token are written) and logs `op="setup"`.
 
 `setup` returns once the UI is started; it never waits for it. In a build without the tray UI it
@@ -381,10 +418,10 @@ The window is a calm instrument panel: a navigation rail on the left, a pulse he
 status bar at the bottom, and the page in between. The header, the status bar and the rail keep
 their size whatever the state, so nothing moves when a job starts or ends.
 
-- **Rail**: Jobs, Models, Worker, Logs, Config, each an icon with its name, in that order;
-  `Ctrl+1` to `Ctrl+5` pick them, and each is reachable with `Tab` and activated with `Enter`
+- **Rail**: Home, Jobs, Models, Worker, Logs, Config, each an icon with its name, in that order;
+  `Ctrl+1` to `Ctrl+6` pick them, and each is reachable with `Tab` and activated with `Enter`
   or `Space`. The tray UI version sits at the foot of the rail.
-- **Jobs is the page on open.**
+- **Home is the page on open.**
 - **Pulse header**, always present:
   - activity: `Idle`, `Paused`, or `Running <kind> · <model> · <elapsed>` (with `+N more`
     when several jobs run); the running dot breathes softly;
@@ -405,6 +442,40 @@ their size whatever the state, so nothing moves when a job starts or ends.
   focus ring) in both themes; tests hold the palettes to it.
 - While the link is not `connected`, every page except Worker shows a "daemon not reachable"
   card that says what the UI does about it; Worker shows it above the About card.
+
+#### Home
+
+Home shows whoever lends the machine what it gives the studio. Everything on it answers to the
+pointer and to the keyboard (`Tab`, `Enter`), and keeps its place whatever it shows.
+
+- **Headline**: `This machine has done <total> jobs for the studio`. The total counts up when a job is
+  counted. The line under it says what stands in the way (registration, paused), else the best true
+  thing about today: a round number passed, its best day yet, days in a row, or the count.
+- **Next round number** beside it (10, 25, 50, 100, 250, …): how many jobs are left, a bar, and on
+  hover how long that takes at the past week's pace. Before the first job it is left out. While the worker is not registered,
+  **See registration** stands there and opens Worker.
+- **Stage**: the running job (the longest running of several), or the last finished one. Its picture
+  or kind's glyph, its prompt, kind, model and time, and how long the model usually takes: the
+  median of the listed finished jobs of the same kind and model, from three jobs up. A running job
+  fills a bar towards that time, and until it has a picture its squares light up one by one with it
+  (without a usual time, or past it, they breathe together). The picture's colour (its average, the colourful pixels counting most) tints the stage, at a lightness that keeps all
+  text at WCAG AA. Clicking the stage opens the job on Jobs.
+- **Last 10 jobs**: studio and local together, newest first: outcome, picture, prompt, duration, age.
+  Pointing at one (or focusing it) puts it on the stage; clicking it opens Jobs with that job
+  selected and scrolled into view. **All jobs** opens Jobs.
+- **The past year**: the wall, a square per day, a column per week, a row per weekday, 53 weeks.
+  - Brightness is the quarter a day falls in among the days with jobs, so one huge day never dims
+    the rest.
+  - Pointing at a square shows the day's jobs per kind and the time they took. Clicking it opens the
+    day's newest studio job that is still listed. With the wall focused, the arrow keys walk it.
+  - A button per kind, with its total: images, 3D models, SVG drawings, sound effects and songs from
+    the first job on, muted while there are none, and any other kind once done. Pointing at one lights the wall by that kind only,
+    clicking keeps it.
+  - Six figures: jobs today, work given (lights the wall by time), best day, days in a row, days
+    worked, and how many of the recent studio jobs finished. Pointing at one lights its days and
+    explains it beside the wall's title, clicking keeps it. The last one opens the newest failed job.
+  - Today's square rings when a job is counted.
+- **Reduce motion** stops the counting up, the fades and the ring.
 
 #### Jobs
 
@@ -443,19 +514,16 @@ their size whatever the state, so nothing moves when a job starts or ends.
 The worker's identity and health on one page (formerly Status and About):
 
 - a hero card with the state (`Idle`, `Running`, `Paused`) and **Pause / Resume**;
-- **Contribution to the studio** ([contribution](#contribution)): jobs today (in brass) and in
-  total as large figures, then one row per kind done (`Images`, `Text`, `Transcriptions`,
-  `Speech`, `Videos`, `3D models`, `Model conversions`) with its glyph, today and total, in a
-  fixed order; counts with thousands separators; `Counting since <date>` and a thank-you.
-  Before the first job it says that every studio job will count there;
-- registration: `Initialising`, `Waiting for approval` (with the request id and a copy
-  button), `Registration rejected` (with the reason and **Reset registration**), or
+- registration: `Initialising`, `Waiting for approval` (with the
+  [code to compare](../architecture/overview.md#the-code-to-compare) and a copy button), `Registration rejected` (with the reason and **Reset registration**), or
   registered (the worker id, copyable);
 - Studio: connection, last heartbeat, API base URL;
 - Hardware: GPU runtime, VRAM total, VRAM threshold per claim, memory held by loaded models;
 - Local API: its URL;
 - About: tray UI and daemon versions (they differ after the daemon updated itself until the
-  UI restarts), Sentry release, config path (copyable), **Check for updates**.
+  UI restarts), Sentry release, config path (copyable), and one button for [updates](#updates): **Check
+  for updates** until a newer version is there, then **Install <version>**. The line beside it says
+  where the update is; neither moves the other.
 
 #### Logs
 
@@ -466,11 +534,12 @@ The worker's identity and health on one page (formerly Status and About):
 
 #### Config
 
-- One card per section: Connection, Worker (VRAM threshold, **Memory ceiling (GB)**), Auto-update, Models, Start-up (**Start with my
+- One card per section: Connection, Worker (VRAM threshold, **Memory ceiling (GB)**), Models, Start-up (**Start with my
   machine**, **Start the window minimised**, both on by default; **Only utilise when I'm not using
   this computer**, experimental and off by default, see [user presence](user-presence.md)), sent to the daemon
   with **Save** (it validates, saves and applies them); and This window (appearance, reduce motion,
   notifications), applied and stored at once.
+- On Windows also **Lend to Spinner**, applied at once by the daemon ([lend to Spinner](lend-to-spinner.md#the-card)).
 - A footer that never changes height: Save, Reset, and the save state (`Up to date`,
   `Unsaved changes`, `Saving…`, or `Not saved: <the daemon's refusal>`).
 
@@ -481,17 +550,23 @@ selects a job once it shows up, for screenshots and headless inspection.
 
 ### Tray
 
-- The icon says whether the worker is running, from the same pulse as the window's header, so
+- The icon is the app's mark: a brass W that is also a person cheering, on a dark tile. Only its
+  dot, the head, changes colour; the W never does. The window, the rail and the Windows
+  program carry the same mark, with a plain dot. One drawing makes them all (`ui/app_icon.rs`);
+  [`studio-worker.ico`](../../assets/icon/studio-worker.ico) is written from it by
+  `UPDATE_ICON=1 cargo test the_ico_file`, and a test holds the two equal.
+- The dot says whether the worker is running, from the same pulse as the window's header, so
   the two never disagree:
   - **red** (`disconnected`) while the daemon does not answer, or the studio refuses the worker
     (auth failed, registration rejected, a fatal session error);
-  - **busy** while a job runs;
+  - **lit**, a warm white (`busy`), while a job runs;
   - **green** (`idle`) otherwise, waiting on the studio included (approval, connecting,
     reconnecting): the worker runs and serves its local API, and the window says what it waits
     for.
 - The Studio card's last heartbeat is the last one the studio acked, or the last send that
   failed (`record_heartbeat`).
-- Menu: Open window, Pause/Resume (sent to the daemon), Quit.
+- Menu: Open window, Pause/Resume (sent to the daemon), Quit. While the worker waits to join, the
+  first line and the tooltip say its code.
 - Quit leaves the quit marker ([exit and relaunch](#exit-and-relaunch)), stops the daemon
   (`POST /daemon/shutdown`) and closes the UI. Closing the window only hides it, shown or
   hidden, minimised or not.
@@ -537,4 +612,5 @@ selects a job once it shows up, for screenshots and headless inspection.
 | `presence` | `studio_worker::presence` | the user presence changed, or the idle time could not be read |
 | `tally` / `load` / `save` | `studio_worker::job_tally` | a studio job counted; the tally file recovered or could not be saved |
 | `start` / `restart` / `process_died` / `stop` / `cancel` / `output` | `studio_worker::llama_process` | a [llama process](../engines/llama.md#llama-process) started, ended, or wrote outside its protocol |
+| `lending` | `studio_worker::lending` | [lending to a Spinner](lend-to-spinner.md) went on, failed or ended |
 | `memory_ceiling` | `studio_worker::memory_ceiling` | the ceiling in effect at start, the scope's limits set, the launcher unusable |

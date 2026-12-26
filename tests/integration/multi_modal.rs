@@ -209,6 +209,20 @@ fn sound_params_read_the_wire_shape_with_defaults() {
     assert_eq!(wire["seconds"], 2.5);
     assert_eq!(wire["seed"], 42);
     assert_eq!(wire["loop"], true);
+    assert!(wire.get("initAudioUrl").is_none() && wire.get("denoise").is_none());
+
+    let varied: Task = serde_json::from_value(serde_json::json!({
+        "kind": "sound", "prompt": "a horn", "initAudioUrl": "https://studio.example/a.wav", "denoise": 0.25,
+    }))
+    .unwrap();
+    let Task::Sound(p) = &varied else {
+        panic!("expected sound")
+    };
+    assert_eq!(
+        p.init_audio_url.as_deref(),
+        Some("https://studio.example/a.wav")
+    );
+    assert_eq!(p.denoise, Some(0.25));
 }
 
 #[test]

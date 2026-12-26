@@ -22,9 +22,10 @@ use crate::engine::{download, Engine, EngineCapabilities, UnsupportedTask};
 use crate::sound::{self, Sound};
 use crate::types::{
     ModelEngine, ModelFileRole, ModelSource, SoundParams, Task, TaskKind, TaskResult,
+    DEFAULT_SOUND_DENOISE,
 };
 
-use self::args::{Components, Generation};
+use self::args::{Components, Generation, Start};
 
 const TRACE_TARGET: &str = "studio_worker::engine::sa3";
 
@@ -154,6 +155,7 @@ impl Sa3Engine {
 
     fn make(&self, model: &str, params: SoundParams, source: &ModelSource) -> Result<TaskResult> {
         sound::check(&params, source.cli_defaults.max_seconds)?;
+        let start = sound::start_of(&params)?;
         let components = Components::from_files(&self.files(model, source)?)?;
         let tool = self.tool()?;
         let seed = params.seed.unwrap_or_else(args::random_seed);
@@ -162,11 +164,20 @@ impl Sa3Engine {
             .tempdir()
             .context("creating the job's scratch folder")?;
         let out = scratch.path().join("sound.wav");
+        let to_make = sound::seconds_to_make(&params);
+        let denoise = params.denoise.unwrap_or(DEFAULT_SOUND_DENOISE);
+        let start = start
+            .map(|sound| {
+                let seconds = args::start_seconds(to_make);
+                write_start(sound, seconds, scratch.path().join("start.wav"))
+            })
+            .transpose()?;
         let generation = Generation {
             prompt: &params.prompt,
-            seconds: args::whole_seconds(sound::seconds_to_make(&params)),
+            seconds: args::whole_seconds(to_make),
             seed,
             out: &out,
+            start: start.as_deref().map(|wav| Start { wav, denoise }),
         };
         info!(
             target: TRACE_TARGET,
@@ -175,6 +186,8 @@ impl Sa3Engine {
             seed,
             seconds = params.seconds,
             r#loop = params.looped,
+            varied = start.is_some(),
+            denoise = start.is_some().then_some(denoise),
             "making a sound"
         );
         let started = Instant::now();
@@ -210,6 +223,18 @@ impl Sa3Engine {
             ext: "wav".into(),
         })
     }
+}
+
+/// `start` written to `to` at exactly `seconds`: silence after it, as a training clip was padded to
+/// its length, or a cut.
+fn write_start(start: Sound, seconds: f32, to: PathBuf) -> Result<PathBuf> {
+    let frames = start.frames_in(seconds);
+    let file = std::fs::File::create(&to).context("creating the start sound")?;
+    start
+        .pcm16()
+        .write_lasting(frames, std::io::BufWriter::new(file))
+        .context("writing the start sound")?;
+    Ok(to)
 }
 
 impl Engine for Sa3Engine {
@@ -276,13 +301,16 @@ mod tests {
         WritesShort,
         Fails,
         /// Like Stable Audio 3 (`docs/engines/sa3.md#whole-seconds`): a knock and then silence for a
-        /// whole `--duration`, steady noise for a fractional one.
+        /// whole `--duration`, steady noise for a fractional one. Of a start it is told the length and
+        /// half a second more, as the tool does.
         LikeTheModel,
     }
 
     struct FakeRunner {
         behaviour: Behaviour,
         calls: Arc<Mutex<Vec<Vec<String>>>>,
+        /// The start sound the last run was given.
+        start: Arc<Mutex<Option<Sound>>>,
     }
 
     fn value_of<'a>(args: &'a [String], flag: &str) -> &'a str {
@@ -298,10 +326,22 @@ mod tests {
                 .map(|a| a.to_string_lossy().into_owned())
                 .collect();
             self.calls.lock().push(args.clone());
-            let seconds: f32 = value_of(&args, "--duration").parse().unwrap();
+            let is_varied = args.iter().any(|a| a == "--init");
+            let seconds: f32 = if is_varied {
+                assert!(
+                    !args.iter().any(|a| a == "--duration"),
+                    "the tool refuses both"
+                );
+                let start = std::fs::read(value_of(&args, "--init")).unwrap();
+                *self.start.lock() = Some(Sound::read(&start).unwrap());
+                Sound::read(&start).unwrap().seconds()
+            } else {
+                value_of(&args, "--duration").parse().unwrap()
+            };
             if let Behaviour::LikeTheModel = self.behaviour {
                 let frames = (seconds * 44_100.0).round() as usize;
-                let whole = seconds.fract() == 0.0;
+                let told = seconds + if is_varied { 0.5 } else { 0.0 };
+                let whole = told.fract() == 0.0;
                 let samples = (0..frames * 2)
                     .map(|i| {
                         let n = i / 2;
@@ -359,6 +399,7 @@ mod tests {
         engine: Sa3Engine,
         tool_asked: Arc<AtomicUsize>,
         calls: Arc<Mutex<Vec<Vec<String>>>>,
+        start: Arc<Mutex<Option<Sound>>>,
     }
 
     fn rig(behaviour: Behaviour) -> Rig {
@@ -372,6 +413,7 @@ mod tests {
         std::fs::write(&tool, b"").unwrap();
         let tool_asked = Arc::new(AtomicUsize::new(0));
         let calls = Arc::new(Mutex::new(Vec::new()));
+        let start = Arc::new(Mutex::new(None));
         let engine = Sa3Engine::with_parts(
             root.path(),
             Box::new(FakeTool {
@@ -381,6 +423,7 @@ mod tests {
             Box::new(FakeRunner {
                 behaviour,
                 calls: calls.clone(),
+                start: start.clone(),
             }),
         );
         Rig {
@@ -388,6 +431,7 @@ mod tests {
             engine,
             tool_asked,
             calls,
+            start,
         }
     }
 
@@ -428,6 +472,36 @@ mod tests {
             seed,
             looped,
             ext: "wav".into(),
+            init_audio_url: None,
+            denoise: None,
+        })
+    }
+
+    /// A start sound of `frames` frames at half scale, inline.
+    fn start_of(frames: usize) -> String {
+        use base64::Engine as _;
+        let sound = Sound {
+            spec: hound::WavSpec {
+                channels: 2,
+                sample_rate: 44_100,
+                bits_per_sample: 16,
+                sample_format: hound::SampleFormat::Int,
+            },
+            samples: vec![0.5; frames * 2],
+        };
+        let bytes = base64::engine::general_purpose::STANDARD.encode(sound.to_wav().unwrap());
+        format!("data:audio/unknown;base64,{bytes}")
+    }
+
+    fn varied(seconds: f32, url: String, denoise: Option<f32>, looped: bool) -> Task {
+        Task::Sound(SoundParams {
+            prompt: "a knock".into(),
+            seconds,
+            seed: Some(7),
+            looped,
+            ext: "wav".into(),
+            init_audio_url: Some(url),
+            denoise,
         })
     }
 
@@ -494,6 +568,57 @@ mod tests {
         assert_eq!(sound_of(made).frames(), 88_200);
         // 2 s plus a 0.5 s overlap, asked as whole seconds.
         assert_eq!(value_of(&rig.calls.lock()[0], "--duration"), "3");
+    }
+
+    #[test]
+    fn a_varied_sound_starts_from_the_given_one_with_silence_up_to_a_whole_second() {
+        let rig = rig(Behaviour::Writes);
+        let task = varied(0.35, start_of(13_230), Some(0.1), false);
+        let made = rig
+            .engine
+            .dispatch_with_source(MODEL, task, &source(None))
+            .unwrap();
+        assert_eq!(sound_of(made).frames(), 15_435);
+
+        let calls = rig.calls.lock();
+        assert_eq!(value_of(&calls[0], "--init-noise-level"), "0.1");
+        assert_eq!(value_of(&calls[0], "--prompt"), "a knock");
+        assert_eq!(value_of(&calls[0], "--seed"), "7");
+        let start = rig.start.lock().take().unwrap();
+        assert_eq!(start.frames(), 22_050);
+        assert!((start.samples[13_229 * 2] - 0.5).abs() < 0.001);
+        assert_eq!(start.samples[13_230 * 2], 0.0);
+    }
+
+    #[test]
+    fn a_varied_sound_goes_halfway_when_nobody_says_how_far_and_a_longer_start_is_cut() {
+        let rig = rig(Behaviour::Writes);
+        let task = varied(1.0, start_of(88_200), None, true);
+        let made = rig
+            .engine
+            .dispatch_with_source(MODEL, task, &source(None))
+            .unwrap();
+        assert_eq!(sound_of(made).frames(), 44_100);
+        assert_eq!(value_of(&rig.calls.lock()[0], "--init-noise-level"), "0.5");
+        // 1 s plus a 0.25 s overlap, and on to the next half second.
+        assert_eq!(rig.start.lock().take().unwrap().frames(), 66_150);
+    }
+
+    #[test]
+    fn a_start_that_is_no_wav_is_refused_for_good_before_anything_runs() {
+        let rig = rig(Behaviour::Writes);
+        for url in [
+            "data:audio/mpeg;base64,SUQzBAAAAAAA",
+            "https://studio.invalid/a.wav",
+        ] {
+            let err = rig
+                .engine
+                .dispatch_with_source(MODEL, varied(1.0, url.into(), None, false), &source(None))
+                .unwrap_err();
+            assert!(err.to_string().contains("not a WAV"), "{err}");
+            assert!(crate::runtime::is_permanent_failure(&err), "{err}");
+        }
+        assert!(rig.calls.lock().is_empty());
     }
 
     #[test]
@@ -578,6 +703,35 @@ mod tests {
         }
     }
 
+    /// The tool tells the model the length of a start and half a second more, so a start is laid out
+    /// to what makes that whole.
+    #[test]
+    fn a_varied_sound_never_makes_noise() {
+        for (seconds, looped, laid_out) in [
+            (1.0, false, 1.5),
+            (0.35, false, 0.5),
+            (1.5, false, 1.5),
+            (1.6, false, 2.5),
+            (4.0, true, 5.5),
+        ] {
+            let rig = rig(Behaviour::LikeTheModel);
+            let task = varied(seconds, start_of(13_230), Some(0.1), looped);
+            let made = rig
+                .engine
+                .dispatch_with_source(MODEL, task, &source(None))
+                .unwrap();
+            let sound = sound_of(made);
+            assert_eq!(sound.frames(), sound.frames_in(seconds), "{seconds} s");
+            let quietest = sound.quietest_dbfs(0.1);
+            assert!(
+                quietest < -60.0,
+                "{seconds} s (loop {looped}): quietest tenth {quietest} dBFS is noise"
+            );
+            let start = rig.start.lock().take().unwrap();
+            assert_eq!(start.frames(), start.frames_in(laid_out), "{seconds} s");
+        }
+    }
+
     /// A request the engine can never make fails `retryable: false`, so the studio does not queue it
     /// again; a failed run may succeed on another try or another worker.
     #[test]
@@ -604,6 +758,8 @@ mod tests {
             seed: None,
             looped: false,
             ext: "wav".into(),
+            init_audio_url: None,
+            denoise: None,
         });
         let blank = writes
             .engine

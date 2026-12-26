@@ -10,7 +10,7 @@ use crate::types::*;
 use anyhow::{anyhow, bail, Context, Result};
 use candle_core::{DType, Device, IndexOp, Module, Tensor};
 use candle_transformers::models::stable_diffusion;
-use hf_hub::{split_id, HFClientSync, HFResult};
+use hf_hub::{split_id, HFClient, HFClientSync, HFResult};
 use parking_lot::Mutex;
 use std::collections::BTreeMap;
 use std::io::Cursor;
@@ -27,6 +27,10 @@ const TRACE_TARGET: &str = "studio_worker::engine::candle_image";
 const HF_REPO_V1_5: &str = "stable-diffusion-v1-5/stable-diffusion-v1-5";
 const HF_TOKENIZER: &str = "openai/clip-vit-base-patch32";
 const MODEL_ID: &str = "stable-diffusion-v1-5";
+
+/// Longest side drawn here, in pixels.  The model compares every spot of the picture with every
+/// other in this program's own memory: 1 GB at 512x512, 5 GB at 768x768, 17 GB at 1024x1024.
+const MAX_SIDE: usize = 768;
 
 pub struct CandleImageEngine {
     cached: Mutex<Option<CachedModel>>,
@@ -66,7 +70,7 @@ impl CandleImageEngine {
             "building SD pipeline (may download weights)"
         );
         let build_started = Instant::now();
-        let api = HFClientSync::new().context("creating hf-hub client")?;
+        let api = hub_client()?;
 
         let tokenizer_path = download_with_trace(&api, HF_TOKENIZER, "tokenizer.json")
             .context("downloading clip tokenizer")?;
@@ -156,6 +160,19 @@ impl CandleImageEngine {
         });
         Ok(pipeline)
     }
+}
+
+/// The Hugging Face client, holding its redirects to the rule every download follows.
+fn hub_client() -> Result<HFClientSync> {
+    let http = reqwest::Client::builder()
+        .redirect(crate::net::redirect_policy())
+        .user_agent(concat!("studio-worker/", env!("CARGO_PKG_VERSION")))
+        .build()
+        .context("building the hf-hub http client")?;
+    HFClient::builder()
+        .client(http)
+        .build_sync()
+        .context("creating hf-hub client")
 }
 
 fn download_with_trace(api: &HFClientSync, repo: &str, file: &str) -> HFResult<PathBuf> {
@@ -343,6 +360,12 @@ impl Engine for CandleImageEngine {
         // Dimensions must be multiples of 64 for SD's UNet.
         let width = width - (width % 64);
         let height = height - (height % 64);
+        if width.max(height) > MAX_SIDE {
+            return Err(crate::task_limits::TooMuch(format!(
+                "this model draws at most {MAX_SIDE} pixels a side, not {width}x{height}"
+            ))
+            .into());
+        }
         let pipeline = self.load_or_get(model, width, height)?;
         let n_steps = params.steps.max(1) as usize;
         let seed = params.seed.unwrap_or(0);
@@ -390,7 +413,7 @@ impl Engine for CandleImageEngine {
 /// Where hf-hub will cache downloaded model weights.  Reported for
 /// diagnostics only — the engine doesn't manage this directory itself.
 pub fn hf_cache_path() -> Option<PathBuf> {
-    let api = HFClientSync::new().ok()?;
+    let api = hub_client().ok()?;
     let (owner, name) = split_id(HF_REPO_V1_5);
     let path = api
         .model(owner, name)
@@ -430,6 +453,20 @@ mod tests {
         });
         let err = engine.dispatch("not-the-model", task).unwrap_err();
         assert!(err.to_string().contains("only serves"));
+    }
+
+    #[test]
+    fn a_picture_its_memory_cannot_hold_is_refused_before_a_model_is_fetched() {
+        let engine = CandleImageEngine::new();
+        let task = Task::Image(ImageParams {
+            prompt: "x".into(),
+            width: 768,
+            height: 832,
+            ..Default::default()
+        });
+        let err = engine.dispatch(MODEL_ID, task).unwrap_err();
+        assert!(err.to_string().contains("at most 768"), "{err}");
+        assert!(crate::runtime::is_permanent_failure(&err), "{err}");
     }
 
     #[test]

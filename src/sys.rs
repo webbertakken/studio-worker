@@ -24,6 +24,44 @@ pub fn machine_name() -> String {
     name
 }
 
+/// How much memory this computer has, in bytes; `None` where that cannot be read.
+#[cfg_attr(coverage_nightly, coverage(off))]
+pub fn total_memory_bytes() -> Option<u64> {
+    #[cfg(target_os = "linux")]
+    {
+        parse_mem_total(&std::fs::read_to_string("/proc/meminfo").ok()?)
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+        let mut status = MEMORYSTATUSEX {
+            dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32,
+            ..Default::default()
+        };
+        // SAFETY: `status` is a live MEMORYSTATUSEX whose length says so, as the call asks.
+        let read = unsafe { GlobalMemoryStatusEx(&mut status) };
+        (read != 0).then_some(status.ullTotalPhys)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    {
+        let output = crate::process::command("sysctl")
+            .args(["-n", "hw.memsize"])
+            .output()
+            .ok()?;
+        String::from_utf8_lossy(&output.stdout).trim().parse().ok()
+    }
+}
+
+/// `MemTotal` of `/proc/meminfo`, in bytes.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn parse_mem_total(meminfo: &str) -> Option<u64> {
+    let line = meminfo
+        .lines()
+        .find_map(|line| line.strip_prefix("MemTotal:"))?;
+    let kib: u64 = line.trim().strip_suffix(" kB")?.parse().ok()?;
+    Some(kib * 1024)
+}
+
 pub fn username() -> String {
     username_from_probe(whoami::username())
 }
@@ -538,6 +576,17 @@ mod tests {
     #[test]
     fn machine_name_returns_non_empty() {
         assert!(!machine_name().is_empty());
+    }
+
+    #[test]
+    fn this_computer_knows_its_memory() {
+        assert!(total_memory_bytes().is_some_and(|bytes| bytes > 1 << 28));
+        assert_eq!(
+            parse_mem_total("MemTotal:       65598464 kB\nMemFree:  1 kB\n"),
+            Some(65_598_464 * 1024)
+        );
+        assert_eq!(parse_mem_total("MemFree:  1 kB\n"), None);
+        assert_eq!(parse_mem_total("MemTotal: lots\n"), None);
     }
 
     #[test]

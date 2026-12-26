@@ -20,6 +20,7 @@ use anyhow::{bail, Context, Result};
 use tracing::info;
 
 use super::download;
+use super::pinned::ProgramArchive;
 use crate::types::LlmParams;
 
 // The engine struct + dispatch are only *registered* on Windows, but we
@@ -33,12 +34,12 @@ use tracing::warn;
 
 const TRACE_TARGET: &str = "studio_worker::engine::llama_subprocess";
 
-/// Pinned llama.cpp release build.  Bumping this must keep the asset
-/// naming (`llama-<build>-bin-win-vulkan-x64.zip`) in step; the
-/// `pinned-assets-drift` CI job HEADs it.
+/// Pinned llama.cpp release build.  Bump it with its archive's line in `pinned-programs.sha256`.
 const DEFAULT_BUILD: &str = "b6414";
 const BUILD_ENV: &str = "STUDIO_WORKER_LLAMA_BUILD";
 const URL_ENV: &str = "STUDIO_WORKER_LLAMA_URL";
+/// Names the archive an install came from.
+const RELEASE_MARKER: &str = ".llama-cli-release";
 
 /// The `llama-cli` executable name for this platform.
 fn binary_name() -> &'static str {
@@ -63,17 +64,22 @@ pub fn asset_name(build: &str) -> String {
     format!("llama-{build}-bin-win-vulkan-x64.zip")
 }
 
-/// The full download URL: a `STUDIO_WORKER_LLAMA_URL` override wins
-/// (air-gapped mirror / tests), else the pinned GitHub release asset.
-pub fn resolve_url(build_env: Option<&str>, url_env: Option<&str>) -> String {
+/// The archive to install: the operator's `STUDIO_WORKER_LLAMA_URL` (air-gapped mirror / tests) or
+/// `STUDIO_WORKER_LLAMA_BUILD`, else the pinned release.
+pub fn resolve_archive(build_env: Option<&str>, url_env: Option<&str>) -> Result<ProgramArchive> {
     if let Some(url) = url_env.map(str::trim).filter(|s| !s.is_empty()) {
-        return url.to_string();
+        return Ok(ProgramArchive::named_by_operator(url.into()));
     }
     let build = select_build(build_env);
-    format!(
+    let url = format!(
         "https://github.com/ggml-org/llama.cpp/releases/download/{build}/{}",
         asset_name(&build)
-    )
+    );
+    if build == DEFAULT_BUILD {
+        ProgramArchive::pinned(url)
+    } else {
+        Ok(ProgramArchive::named_by_operator(url))
+    }
 }
 
 /// Build the `llama-cli` argument vector for a chat completion.  Pure so
@@ -163,8 +169,8 @@ fn extract_zip(zip_path: &Path, dest_dir: &Path) -> Result<usize> {
     Ok(written)
 }
 
-/// Ensure `llama-cli` is present under `<models_root>/bin/`,
-/// downloading + extracting the pinned release on first use.  Excluded
+/// Ensure `llama-cli` of the wanted release is present under `<models_root>/bin/`,
+/// downloading + extracting it when it is not.  Excluded
 /// from coverage: the happy path needs a real multi-hundred-MB download;
 /// the URL/asset/argv/response logic is unit-tested and the extractor is
 /// fixture-tested.
@@ -172,25 +178,29 @@ fn extract_zip(zip_path: &Path, dest_dir: &Path) -> Result<usize> {
 pub fn provision(models_root: &Path) -> Result<PathBuf> {
     let bin_dir = models_root.join("bin");
     let binary = bin_dir.join(binary_name());
-    if binary.is_file() {
-        return Ok(binary);
-    }
-    let url = resolve_url(
+    let marker = bin_dir.join(RELEASE_MARKER);
+    let archive = resolve_archive(
         std::env::var(BUILD_ENV).ok().as_deref(),
         std::env::var(URL_ENV).ok().as_deref(),
-    );
+    )?;
+    let installed = binary.is_file();
+    if installed && archive.is_marked_at(&marker) {
+        return Ok(binary);
+    }
+    let url = archive.url();
     info!(
         target: TRACE_TARGET,
         op = "provision",
         url = %url,
         dest = %bin_dir.display(),
-        "llama-cli not found; provisioning llama.cpp"
+        installed,
+        "provisioning llama.cpp"
     );
     std::fs::create_dir_all(models_root)
         .with_context(|| format!("creating {}", models_root.display()))?;
     let zip_path = models_root.join(format!(".llama-cli-{}.zip", std::process::id()));
     let result = (|| -> Result<PathBuf> {
-        download::download_file(&url, &zip_path)?;
+        archive.download(&zip_path)?;
         extract_zip(&zip_path, &bin_dir)?;
         if !binary.is_file() {
             bail!(
@@ -198,10 +208,20 @@ pub fn provision(models_root: &Path) -> Result<PathBuf> {
                 binary_name()
             );
         }
+        std::fs::write(&marker, archive.marker())
+            .with_context(|| format!("writing {}", marker.display()))?;
         Ok(binary.clone())
     })();
     download::remove_temp_file(&zip_path);
-    result
+    match result {
+        // One that worked until now goes on working while the release cannot be reached.
+        Err(e) if installed => {
+            tracing::warn!(target: TRACE_TARGET, op = "provision", error = %format!("{e:#}"),
+                "could not renew llama-cli; keeping the one installed");
+            Ok(binary)
+        }
+        result => result,
+    }
 }
 
 /// Subprocess-`llama-cli` LLM engine (Windows).
@@ -373,16 +393,17 @@ mod tests {
     #[test]
     fn asset_and_url_follow_the_pinned_naming() {
         assert_eq!(asset_name("b6414"), "llama-b6414-bin-win-vulkan-x64.zip");
-        let url = resolve_url(None, None);
-        assert!(url.contains("ggml-org/llama.cpp/releases/download/"));
-        assert!(url.ends_with("llama-b6414-bin-win-vulkan-x64.zip"));
+        let pinned = resolve_archive(None, None).expect("the default is pinned");
+        assert!(pinned
+            .url()
+            .contains("ggml-org/llama.cpp/releases/download/"));
+        assert!(pinned.url().ends_with("llama-b6414-bin-win-vulkan-x64.zip"));
         // Env URL override wins verbatim.
-        assert_eq!(
-            resolve_url(None, Some("http://127.0.0.1/x.zip")),
-            "http://127.0.0.1/x.zip"
-        );
+        let mirror = resolve_archive(None, Some("http://127.0.0.1/x.zip")).unwrap();
+        assert_eq!(mirror.url(), "http://127.0.0.1/x.zip");
         // Build override flows into the URL.
-        assert!(resolve_url(Some("b7000"), None).ends_with("llama-b7000-bin-win-vulkan-x64.zip"));
+        let other = resolve_archive(Some("b7000"), None).unwrap();
+        assert!(other.url().ends_with("llama-b7000-bin-win-vulkan-x64.zip"));
     }
 
     #[test]

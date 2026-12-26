@@ -15,7 +15,7 @@
 //! What lives here vs. what's stripped from the user-editable surface:
 //!
 //! * **Operator-facing**: `api_base_url`, `vram_threshold_gb`,
-//!   `memory_max_gb`, `auto_start`, `start_minimised`, `only_when_idle`, `auto_update_*`,
+//!   `memory_max_gb`, `auto_start`, `start_minimised`, `only_when_idle`,
 //!   `models_root`.
 //!   These are exposed in the tray UI's Config page (through the daemon's
 //!   `PUT /daemon/config`).
@@ -23,6 +23,8 @@
 //!   `auth_token`, `install_id`, `registration_request_id`,
 //!   `registration_secret`.  The auto-register flow owns them; the UI
 //!   hides them entirely.
+//! * **Lending** (`[lending]`): the switches of the **Lend to Spinner** card and the credential
+//!   of the main it joined, which `lending` alone writes (see `docs/runtime/lend-to-spinner.md`).
 //! * **Engine selection**: removed.  The runtime always builds a
 //!   `MultiEngine` containing every backend compiled into this binary
 //!   and routes each job to the right one.
@@ -39,7 +41,7 @@ const TRACE_TARGET: &str = "studio_worker::config";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Config {
-    /// Base URL of the studio API (e.g. `https://studio.minis.gg/`).
+    /// Base URL of the studio API (e.g. `https://studio.takken.io/`).
     pub api_base_url: String,
     /// Worker id, written on operator approval.  Cleared by
     /// `studio-worker register --reset`.  Internal — not surfaced as
@@ -74,19 +76,6 @@ pub struct Config {
     /// this computer (see `presence.rs`).  Default `false`.
     #[serde(default)]
     pub only_when_idle: bool,
-    /// Periodically check the release feed and auto-install newer
-    /// versions when no job is running.
-    #[serde(default = "default_auto_update_enabled")]
-    pub auto_update_enabled: bool,
-    /// How often (seconds) to check the release feed.
-    #[serde(default = "default_auto_update_interval")]
-    pub auto_update_interval_secs: u64,
-    /// GitHub Releases feed for this binary.
-    #[serde(default = "default_auto_update_feed")]
-    pub auto_update_feed: String,
-    /// Whether to upgrade to pre-release versions.
-    #[serde(default)]
-    pub auto_update_prerelease: bool,
     /// Root directory for downloaded model files (per-engine
     /// subdirectories: `llm/`, `stt/`, `tts/`, `image/`, `video/`).
     /// Defaults to `~/models` (resolved at load time).
@@ -126,11 +115,15 @@ pub struct Config {
     /// Cleared on approval / rejection.  Internal.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub registration_secret: Option<String>,
+    /// Lend to Spinner: its switches and the main this computer joined.  Last, for it is a table.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub lending: crate::lending::wire::LendingConfig,
 }
 
-fn default_auto_update_enabled() -> bool {
-    true
+fn is_default<T: Default + PartialEq>(value: &T) -> bool {
+    *value == T::default()
 }
+
 fn default_memory_max_gb() -> u32 {
     crate::memory_ceiling::DEFAULT_MEMORY_MAX_GB
 }
@@ -139,12 +132,6 @@ fn default_auto_start() -> bool {
 }
 fn default_start_minimised() -> bool {
     true
-}
-fn default_auto_update_interval() -> u64 {
-    1800
-}
-fn default_auto_update_feed() -> String {
-    "https://api.github.com/repos/webbertakken/studio-worker/releases".into()
 }
 
 /// Resolve `~/models` for the user running the worker.  Falls back to
@@ -202,7 +189,7 @@ fn expand_home_with(path: PathBuf, home: Option<PathBuf>) -> PathBuf {
 impl Default for Config {
     fn default() -> Self {
         Self {
-            api_base_url: "https://studio.minis.gg/".into(),
+            api_base_url: "https://studio.takken.io/".into(),
             worker_id: None,
             auth_token: None,
             relocated_from: None,
@@ -211,10 +198,6 @@ impl Default for Config {
             auto_start: default_auto_start(),
             start_minimised: default_start_minimised(),
             only_when_idle: false,
-            auto_update_enabled: default_auto_update_enabled(),
-            auto_update_interval_secs: default_auto_update_interval(),
-            auto_update_feed: default_auto_update_feed(),
-            auto_update_prerelease: false,
             models_root: default_models_root(),
             ws_reconnect_attempts: None,
             local_api_port: None,
@@ -223,6 +206,7 @@ impl Default for Config {
             install_id: None,
             registration_request_id: None,
             registration_secret: None,
+            lending: Default::default(),
         }
     }
 }
@@ -473,18 +457,6 @@ pub fn changed_fields(a: &Config, b: &Config) -> Vec<&'static str> {
     if a.only_when_idle != b.only_when_idle {
         fields.push("only_when_idle");
     }
-    if a.auto_update_enabled != b.auto_update_enabled {
-        fields.push("auto_update_enabled");
-    }
-    if a.auto_update_interval_secs != b.auto_update_interval_secs {
-        fields.push("auto_update_interval_secs");
-    }
-    if a.auto_update_feed != b.auto_update_feed {
-        fields.push("auto_update_feed");
-    }
-    if a.auto_update_prerelease != b.auto_update_prerelease {
-        fields.push("auto_update_prerelease");
-    }
     if a.models_root != b.models_root {
         fields.push("models_root");
     }
@@ -517,7 +489,6 @@ mod tests {
         assert!(cfg.start_minimised);
         assert!(cfg.auto_start);
         assert!(!cfg.only_when_idle);
-        assert!(cfg.auto_update_enabled);
         assert_eq!(cfg.memory_max_gb, 32);
     }
 
@@ -553,7 +524,6 @@ mod tests {
         let cfg = Config::default();
         assert!(cfg.start_minimised);
         assert!(cfg.auto_start);
-        assert!(cfg.auto_update_enabled);
         assert!(!cfg.only_when_idle, "experimental, off by default");
     }
 
@@ -616,15 +586,11 @@ mod tests {
     #[test]
     fn default_values_are_sensible() {
         let cfg = Config::default();
-        assert_eq!(cfg.api_base_url, "https://studio.minis.gg/");
+        assert_eq!(cfg.api_base_url, "https://studio.takken.io/");
         assert!(
             cfg.start_minimised,
             "the UI must start minimised by default"
         );
-        assert!(cfg.auto_update_enabled);
-        assert_eq!(cfg.auto_update_interval_secs, 1800);
-        assert!(!cfg.auto_update_prerelease);
-        assert!(cfg.auto_update_feed.contains("webbertakken/studio-worker"));
         assert_eq!(cfg.vram_threshold_gb, 12.0);
         assert!(cfg.worker_id.is_none());
         assert!(cfg.auth_token.is_none());
@@ -670,7 +636,7 @@ mod tests {
         let path_str = path.to_string_lossy().to_string();
         let (cfg, returned_path) = load(Some(&path_str)).unwrap();
         assert_eq!(returned_path, path);
-        assert_eq!(cfg.api_base_url, "https://studio.minis.gg/");
+        assert_eq!(cfg.api_base_url, "https://studio.takken.io/");
         // File should have been written.
         assert!(path.exists());
     }
@@ -683,7 +649,6 @@ mod tests {
             worker_id: Some("w-123".into()),
             auth_token: Some("tok-xyz".into()),
             vram_threshold_gb: 24.0,
-            auto_update_prerelease: true,
             models_root: PathBuf::from("/tmp/test-models"),
             ..Config::default()
         };
@@ -695,7 +660,6 @@ mod tests {
         assert_eq!(loaded.worker_id, cfg.worker_id);
         assert_eq!(loaded.auth_token, cfg.auth_token);
         assert_eq!(loaded.vram_threshold_gb, cfg.vram_threshold_gb);
-        assert_eq!(loaded.auto_update_prerelease, cfg.auto_update_prerelease);
         assert_eq!(loaded.models_root, cfg.models_root);
     }
 
@@ -813,6 +777,30 @@ mod tests {
         assert_eq!(cfg.vram_threshold_gb, 8.0);
     }
 
+    /// Updates are no setting: what an older version stored about them, however wrong, neither
+    /// stops the load nor outlives the next save.
+    #[test]
+    fn stored_update_settings_are_ignored_and_dropped() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(
+            &path,
+            r#"
+            api_base_url = "https://x.invalid"
+            vram_threshold_gb = 4.0
+            auto_update_enabled = false
+            auto_update_interval_secs = 999999999
+            auto_update_feed = "https://gone.invalid"
+            auto_update_prerelease = "not even a boolean"
+        "#,
+        )
+        .unwrap();
+        let (cfg, _) = load(Some(&path.to_string_lossy())).unwrap();
+        save(&cfg, &path).unwrap();
+        let stored = std::fs::read_to_string(&path).unwrap();
+        assert!(!stored.contains("auto_update"), "{stored}");
+    }
+
     #[test]
     fn load_expands_leading_tilde_in_models_root() {
         // Users who hand-edit `config.toml` often write `~/models`;
@@ -822,10 +810,6 @@ mod tests {
         let raw = r#"
             api_base_url = "https://x.invalid"
             vram_threshold_gb = 4.0
-            auto_update_enabled = false
-            auto_update_interval_secs = 1
-            auto_update_feed = "https://x.invalid"
-            auto_update_prerelease = false
             models_root = "~/models-test"
         "#;
         std::fs::write(&path, raw).unwrap();

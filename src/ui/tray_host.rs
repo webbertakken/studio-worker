@@ -10,7 +10,7 @@
 //!   tray APIs and needs no extra system libraries.
 //!
 //! Both backends expose the same [`TrayHandle`] surface: build it once
-//! when the window opens, then call [`TrayHandle::set_variant`] whenever
+//! when the window opens, then call [`TrayHandle::set_face`] whenever
 //! the worker's health (idle / busy / disconnected) changes.
 
 use std::sync::{
@@ -20,7 +20,7 @@ use std::sync::{
 
 use eframe::egui;
 
-use super::tray::{self, TrayVariant};
+use super::tray::{self, TrayFace};
 
 /// Asks the daemon to pause (`true`) or resume.  The tray reads the
 /// replica's `paused` flag for its label and calls this on a click.
@@ -32,7 +32,7 @@ const TRACE_TARGET: &str = "studio_worker::ui::tray";
 
 /// Emit a structured breadcrumb when the native tray icon image fails to
 /// build from its RGBA buffer.  Shared by both build sites — `install`
-/// (startup) and `set_variant` (per health change) — so a failure is
+/// (startup) and `set_face` (per health change) — so a failure is
 /// never swallowed and the breadcrumb is unit-testable on the Linux CI
 /// box even though the call sites are `#[cfg(not(target_os = "linux"))]`.
 /// `op` names the lifecycle phase that hit the failure.
@@ -47,17 +47,17 @@ fn log_icon_build_failure(op: &'static str, err: &str) {
 }
 
 /// Handle the [`App`](crate::ui::app::App) keeps for the lifetime of the
-/// window; dropping it tears the tray down.  `set_variant` pushes a new
-/// health colour + tooltip when the worker's state changes.
+/// window; dropping it tears the tray down.  `set_face` pushes a new
+/// health colour, tooltip and code when the worker's state changes.
 pub struct TrayHandle {
     inner: Inner,
 }
 
 impl TrayHandle {
-    /// Push a new health variant to the OS tray.  Best-effort: any
-    /// failure is logged once, never panics.
-    pub fn set_variant(&mut self, variant: TrayVariant) {
-        self.inner.set_variant(variant);
+    /// Push a new face to the OS tray.  Best-effort: any failure is
+    /// logged once, never panics.
+    pub fn set_face(&mut self, face: TrayFace) {
+        self.inner.set_face(face);
     }
 }
 
@@ -67,22 +67,22 @@ impl TrayHandle {
 
 #[cfg(target_os = "linux")]
 struct Inner {
-    tx: tokio::sync::mpsc::UnboundedSender<TrayVariant>,
+    tx: tokio::sync::mpsc::UnboundedSender<TrayFace>,
     warned: bool,
 }
 
 #[cfg(target_os = "linux")]
 impl Inner {
-    fn set_variant(&mut self, variant: TrayVariant) {
+    fn set_face(&mut self, face: TrayFace) {
         // The ksni service runs on the tokio runtime; forward the new
-        // variant to it.  A send error means the service never started
+        // face to it.  A send error means the service never started
         // (or already shut down) — warn once so the operator knows the
         // status icon is stale rather than silently swallowing it.
-        if self.tx.send(variant).is_err() && !self.warned {
+        if self.tx.send(face).is_err() && !self.warned {
             self.warned = true;
             tracing::warn!(
                 target: TRACE_TARGET,
-                op = "set_variant",
+                op = "set_face",
                 "linux tray service is not running; status icon will not update"
             );
         }
@@ -94,7 +94,7 @@ impl Inner {
 /// controls do.
 #[cfg(target_os = "linux")]
 struct KsniTray {
-    variant: TrayVariant,
+    face: TrayFace,
     paused: Arc<AtomicBool>,
     set_paused: SetPaused,
     quit: Arc<AtomicBool>,
@@ -143,16 +143,19 @@ impl ksni::Tray for KsniTray {
     }
 
     fn icon_pixmap(&self) -> Vec<ksni::Icon> {
-        vec![ksni::Icon {
-            width: 16,
-            height: 16,
-            data: tray::rgba_to_argb32(&self.variant.rgba_16()),
-        }]
+        tray::LINUX_SIDES
+            .iter()
+            .map(|&side| ksni::Icon {
+                width: side as i32,
+                height: side as i32,
+                data: tray::rgba_to_argb32(&self.face.variant.rgba(side)),
+            })
+            .collect()
     }
 
     fn tool_tip(&self) -> ksni::ToolTip {
         ksni::ToolTip {
-            title: self.variant.tooltip().to_string(),
+            title: self.face.tooltip(),
             ..Default::default()
         }
     }
@@ -165,7 +168,15 @@ impl ksni::Tray for KsniTray {
         use ksni::menu::StandardItem;
         // `menu_labels` flips Pause/Resume on `auto_enabled` (= not paused).
         let labels = tray::menu_labels(!self.paused.load(Ordering::SeqCst));
-        vec![
+        let join_line = self.face.join_line().map(|label| {
+            StandardItem {
+                label,
+                enabled: false,
+                ..Default::default()
+            }
+            .into()
+        });
+        let actions = [
             StandardItem {
                 label: labels.open_window.to_string(),
                 activate: Box::new(|t: &mut Self| t.show_window()),
@@ -185,7 +196,8 @@ impl ksni::Tray for KsniTray {
                 ..Default::default()
             }
             .into(),
-        ]
+        ];
+        join_line.into_iter().chain(actions).collect()
     }
 }
 
@@ -222,14 +234,14 @@ pub fn install(
     _initial_paused: bool,
 ) -> Option<TrayHandle> {
     use ksni::TrayMethods;
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<TrayVariant>();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<TrayFace>();
     tokio.spawn(async move {
-        let mut variant = TrayVariant::Disconnected;
+        let mut face = TrayFace::START;
         // Ends of the tray service in a row; 0 until the first start.
         let mut losses: u32 = 0;
         loop {
             let tray = KsniTray {
-                variant,
+                face: face.clone(),
                 paused: paused.clone(),
                 set_paused: set_paused.clone(),
                 quit: quit.clone(),
@@ -269,8 +281,8 @@ pub fn install(
                 tokio::select! {
                     next = rx.recv() => match next {
                         Some(next) => {
-                            variant = next;
-                            handle.update(move |t: &mut KsniTray| t.variant = next).await;
+                            face = next.clone();
+                            handle.update(move |t: &mut KsniTray| t.face = next).await;
                         }
                         None => {
                             // All senders dropped (window closed): tear the tray down.
@@ -310,33 +322,68 @@ pub fn install(
 #[cfg(not(target_os = "linux"))]
 struct Inner {
     icon: Option<tray_icon::TrayIcon>,
+    menu: tray_icon::menu::Menu,
+    /// The code to join, first in the menu while the worker waits.
+    join_line: Option<tray_icon::menu::MenuItem>,
 }
 
 #[cfg(not(target_os = "linux"))]
 impl Inner {
-    fn set_variant(&mut self, variant: TrayVariant) {
+    fn set_face(&mut self, face: TrayFace) {
+        self.show_join_line(face.join_line());
         let Some(icon) = self.icon.as_ref() else {
             return;
         };
-        match tray_icon::Icon::from_rgba(variant.rgba_16(), 16, 16) {
+        match tray_icon::Icon::from_rgba(
+            face.variant.rgba(tray::NATIVE_SIDE),
+            tray::NATIVE_SIDE,
+            tray::NATIVE_SIDE,
+        ) {
             Ok(new_icon) => {
                 if let Err(e) = icon.set_icon(Some(new_icon)) {
                     tracing::warn!(
                         target: TRACE_TARGET,
-                        op = "set_variant",
+                        op = "set_face",
                         error = %e,
                         "failed to update tray icon"
                     );
                 }
             }
-            Err(e) => log_icon_build_failure("set_variant", &e.to_string()),
+            Err(e) => log_icon_build_failure("set_face", &e.to_string()),
         }
-        if let Err(e) = icon.set_tooltip(Some(variant.tooltip())) {
+        if let Err(e) = icon.set_tooltip(Some(face.tooltip())) {
             tracing::warn!(
                 target: TRACE_TARGET,
-                op = "set_variant",
+                op = "set_face",
                 error = %e,
                 "failed to update tray tooltip"
+            );
+        }
+    }
+
+    /// Put `label` first in the menu in place of the line before it, or take that line away.
+    fn show_join_line(&mut self, label: Option<String>) {
+        use tray_icon::menu::MenuItem;
+        let shown = self.join_line.as_ref().map(MenuItem::text);
+        if shown == label {
+            return;
+        }
+        let removed = match self.join_line.take() {
+            Some(line) => self.menu.remove(&line),
+            None => Ok(()),
+        };
+        let added = label.map_or(Ok(()), |text| {
+            let line = MenuItem::new(text, false, None);
+            let added = self.menu.insert(&line, 0);
+            self.join_line = Some(line);
+            added
+        });
+        if let Err(e) = removed.and(added) {
+            tracing::warn!(
+                target: TRACE_TARGET,
+                op = "set_face",
+                error = %e,
+                "failed to update the code in the tray menu"
             );
         }
     }
@@ -379,8 +426,12 @@ pub fn install(
     ));
     let _ = menu.append(&MenuItem::with_id(quit_id.clone(), labels.quit, true, None));
 
-    let variant = TrayVariant::Disconnected;
-    let icon = match Icon::from_rgba(variant.rgba_16(), 16, 16) {
+    let face = TrayFace::START;
+    let icon = match Icon::from_rgba(
+        face.variant.rgba(tray::NATIVE_SIDE),
+        tray::NATIVE_SIDE,
+        tray::NATIVE_SIDE,
+    ) {
         Ok(i) => Some(i),
         Err(e) => {
             log_icon_build_failure("install", &e.to_string());
@@ -388,8 +439,8 @@ pub fn install(
         }
     };
     let mut builder = TrayIconBuilder::new()
-        .with_tooltip(variant.tooltip())
-        .with_menu(Box::new(menu));
+        .with_tooltip(face.tooltip())
+        .with_menu(Box::new(menu.clone()));
     if let Some(i) = icon {
         builder = builder.with_icon(i);
     }
@@ -433,13 +484,44 @@ pub fn install(
     });
 
     Some(TrayHandle {
-        inner: Inner { icon: tray_icon },
+        inner: Inner {
+            icon: tray_icon,
+            menu,
+            join_line: None,
+        },
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_menu_opens_with_the_code_while_the_worker_waits_to_join() {
+        use ksni::{MenuItem, Tray};
+        let first_line = |join_code: Option<&str>| {
+            let tray = KsniTray {
+                face: TrayFace {
+                    join_code: join_code.map(str::to_string),
+                    ..TrayFace::START
+                },
+                paused: Arc::default(),
+                set_paused: Arc::new(|_| {}),
+                quit: Arc::default(),
+                ctx: egui::Context::default(),
+            };
+            match tray.menu().into_iter().next() {
+                Some(MenuItem::Standard(item)) => (item.label, item.enabled),
+                _ => panic!("the menu starts with a plain line"),
+            }
+        };
+        assert_eq!(
+            first_line(Some("BCDF-GHJK")),
+            ("Code to join: BCDF-GHJK".to_string(), false)
+        );
+        assert_eq!(first_line(None), ("Open Window".to_string(), true));
+    }
 
     #[cfg(target_os = "linux")]
     #[test]
@@ -453,7 +535,7 @@ mod tests {
     }
 
     // The mac/win tray builds an icon image from a static RGBA buffer in
-    // two places (`install` at startup, `set_variant` on every health
+    // two places (`install` at startup, `set_face` on every health
     // change).  Both must surface a build failure rather than swallow it,
     // so the breadcrumb is exercised here on the Linux CI box even though
     // the call sites themselves are `#[cfg(not(target_os = "linux"))]`.
@@ -481,11 +563,11 @@ mod tests {
     #[test]
     fn icon_build_failure_op_field_tracks_the_call_site() {
         let logs = crate::test_support::capture(|| {
-            log_icon_build_failure("set_variant", "oops");
+            log_icon_build_failure("set_face", "oops");
         });
         assert!(
-            logs.contains("op=\"set_variant\""),
-            "expected set_variant op field: {logs}"
+            logs.contains("op=\"set_face\""),
+            "expected set_face op field: {logs}"
         );
     }
 }

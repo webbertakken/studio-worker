@@ -91,6 +91,9 @@ impl HistoryFilter {
     }
 }
 
+/// Fewest finished jobs that say what is usual.
+pub const USUAL_FROM_JOBS: usize = 3;
+
 impl JobsView {
     pub fn build(observers: &WorkerObservers) -> Self {
         let thumbnails = &observers.thumbnails;
@@ -142,6 +145,21 @@ impl JobsView {
             .iter()
             .chain(&self.history)
             .map(|c| c.job_id.as_str())
+    }
+
+    /// What a job of `card`'s kind on its model usually takes: the median of
+    /// the other finished ones listed; `None` for fewer than
+    /// [`USUAL_FROM_JOBS`].
+    pub fn usual_duration(&self, card: &JobCard) -> Option<chrono::Duration> {
+        let mut took: Vec<_> = self
+            .history
+            .iter()
+            .filter(|c| c.state == JobCardState::Completed && c.job_id != card.job_id)
+            .filter(|c| c.kind == card.kind && c.model == card.model)
+            .filter_map(|c| Some(c.finished_at?.signed_duration_since(c.started_at)))
+            .collect();
+        took.sort_unstable();
+        (took.len() >= USUAL_FROM_JOBS).then(|| took[took.len() / 2])
     }
 
     /// Ids in list order under `filter`: running, then the history.
@@ -352,7 +370,31 @@ pub fn fit(size: egui::Vec2, max: egui::Vec2, max_scale: f32) -> egui::Vec2 {
 /// dropped when their job leaves the view.
 #[derive(Default)]
 pub struct ThumbnailTextures {
-    textures: HashMap<String, egui::TextureHandle>,
+    textures: HashMap<String, Picture>,
+}
+
+struct Picture {
+    texture: egui::TextureHandle,
+    cast: egui::Color32,
+}
+
+/// The colour `image` throws around it: its average, the colourful pixels
+/// counting most, so a small lamp in a grey harbour still glows.
+/// Transparent pixels are left out.
+pub fn cast_colour(image: &egui::ColorImage) -> egui::Color32 {
+    let mut sums = [0u64; 3];
+    let mut weights = 0u64;
+    for pixel in image.pixels().iter().filter(|p| p.a() > 0) {
+        let [r, g, b, a] = pixel.to_srgba_unmultiplied();
+        let chroma = u64::from(r.max(g).max(b) - r.min(g).min(b));
+        let weight = (chroma + 4) * u64::from(a);
+        for (sum, channel) in sums.iter_mut().zip([r, g, b]) {
+            *sum += u64::from(channel) * weight;
+        }
+        weights += weight;
+    }
+    let [r, g, b] = sums.map(|sum| (sum / weights.max(1)) as u8);
+    egui::Color32::from_rgb(r, g, b)
 }
 
 impl ThumbnailTextures {
@@ -362,20 +404,42 @@ impl ThumbnailTextures {
         thumbnails: &Thumbnails,
         job_id: &str,
     ) -> Option<egui::TextureHandle> {
-        if let Some(texture) = self.textures.get(job_id) {
-            return Some(texture.clone());
+        if let Some(picture) = self.textures.get(job_id) {
+            return Some(picture.texture.clone());
         }
         let image = decode_thumbnail(&thumbnails.get(job_id)?)?;
+        let cast = cast_colour(&image);
         let texture = ctx.load_texture(
             format!("thumbnail-{job_id}"),
             image,
             egui::TextureOptions::LINEAR,
         );
-        self.textures.insert(job_id.to_string(), texture.clone());
+        let picture = Picture {
+            texture: texture.clone(),
+            cast,
+        };
+        self.textures.insert(job_id.to_string(), picture);
         Some(texture)
     }
 
-    fn retain<'a>(&mut self, visible: impl Iterator<Item = &'a str>) {
+    /// The picture of `card`'s job, when it has one.
+    pub fn of(
+        &mut self,
+        ctx: &egui::Context,
+        thumbnails: &Thumbnails,
+        card: &JobCard,
+    ) -> Option<egui::TextureHandle> {
+        card.has_thumbnail
+            .then(|| self.get(ctx, thumbnails, &card.job_id))
+            .flatten()
+    }
+
+    /// The colour a picture already on screen throws around it.
+    pub fn cast(&self, job_id: &str) -> Option<egui::Color32> {
+        self.textures.get(job_id).map(|picture| picture.cast)
+    }
+
+    pub fn retain<'a>(&mut self, visible: impl Iterator<Item = &'a str>) {
         let visible: Vec<&str> = visible.collect();
         self.textures.retain(|id, _| visible.contains(&id.as_str()));
     }
@@ -396,6 +460,27 @@ pub struct JobsState {
     /// The job whose image is shown larger.
     pub lightbox: Option<String>,
     pub textures: ThumbnailTextures,
+    /// A job to scroll into view on the next frame.
+    reveal: Option<String>,
+}
+
+impl JobsState {
+    /// Bring `job_id` into view, whatever the history was filtered by.
+    pub fn reveal(&mut self, job_id: &str) {
+        self.filter = HistoryFilter::All;
+        self.lightbox = None;
+        self.reveal = Some(job_id.to_string());
+    }
+
+    /// Scroll to the card about to be drawn when it is `job_id`'s turn.
+    fn scroll_to_revealed(&mut self, ui: &egui::Ui, job_id: &str) {
+        if self.reveal.as_deref() == Some(job_id) {
+            let size = vec2(ui.available_width(), CARD_HEIGHT);
+            let card = egui::Rect::from_min_size(ui.cursor().min, size);
+            ui.scroll_to_rect(card, Some(Align::Center));
+            self.reveal = None;
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -530,7 +615,8 @@ fn render_list(
         idle_card(ui, paused);
     }
     for card in &view.running {
-        let texture = texture_for(ui, state, thumbnails, card);
+        state.scroll_to_revealed(ui, &card.job_id);
+        let texture = state.textures.of(ui.ctx(), thumbnails, card);
         if job_card(ui, card, texture, selected, glow, now) {
             clicked = Some(card.job_id.clone());
         }
@@ -589,7 +675,8 @@ fn render_list(
         ui.label(RichText::new(day).strong().color(p.muted));
         ui.add_space(2.0);
         for card in cards {
-            let texture = texture_for(ui, state, thumbnails, card);
+            state.scroll_to_revealed(ui, &card.job_id);
+            let texture = state.textures.of(ui.ctx(), thumbnails, card);
             if job_card(ui, card, texture, selected, 0.0, now) {
                 clicked = Some(card.job_id.clone());
             }
@@ -597,17 +684,6 @@ fn render_list(
         }
     }
     clicked
-}
-
-fn texture_for(
-    ui: &egui::Ui,
-    state: &mut JobsState,
-    thumbnails: &Thumbnails,
-    card: &JobCard,
-) -> Option<egui::TextureHandle> {
-    card.has_thumbnail
-        .then(|| state.textures.get(ui.ctx(), thumbnails, &card.job_id))
-        .flatten()
 }
 
 /// The card that holds the running slot while nothing runs.
@@ -795,10 +871,7 @@ fn render_detail(
                 let content_top = ui.cursor().top();
                 detail_header(ui, card);
                 ui.add_space(12.0);
-                let texture = card
-                    .has_thumbnail
-                    .then(|| state.textures.get(ui.ctx(), thumbnails, &card.job_id))
-                    .flatten();
+                let texture = state.textures.of(ui.ctx(), thumbnails, card);
                 match texture {
                     // The image and the facts side by side keep the log in view.
                     Some(texture) => {
@@ -1054,6 +1127,67 @@ mod tests {
         o.thumbnails.insert("local-new", png());
         *o.local_api_url.lock() = Some("http://127.0.0.1:4787".into());
         o
+    }
+
+    #[test]
+    fn what_is_usual_is_the_median_of_the_same_kind_and_model() {
+        let o = WorkerObservers::default();
+        let job = |id: &str, took: i64, model: &str, outcome| RecentJob {
+            started_at: Utc::now() - chrono::Duration::seconds(took),
+            finished_at: Utc::now(),
+            model: model.into(),
+            ..recent(id, outcome, JobSource::Studio, 0)
+        };
+        let failed = JobOutcome::Failed { reason: "x".into() };
+        for (id, took, model, outcome) in [
+            ("a", 10, "sd", JobOutcome::Completed),
+            ("b", 30, "sd", JobOutcome::Completed),
+            ("c", 20, "sd", JobOutcome::Completed),
+            ("other-model", 900, "flux", JobOutcome::Completed),
+            ("failed", 1, "sd", failed),
+        ] {
+            o.recent_jobs
+                .lock()
+                .push_back(job(id, took, model, outcome));
+        }
+        let view = JobsView::build(&o);
+        let usual = |id: &str| {
+            view.usual_duration(view.find(id).unwrap())
+                .map(|d| d.num_seconds())
+        };
+        assert_eq!(usual("failed"), Some(20));
+        assert_eq!(usual("a"), None, "itself aside, two are too few");
+        assert_eq!(usual("other-model"), None);
+    }
+
+    #[test]
+    fn revealing_a_job_shows_every_source_and_scrolls_once() {
+        let mut state = JobsState {
+            filter: HistoryFilter::Studio,
+            lightbox: Some("studio-old".into()),
+            ..JobsState::default()
+        };
+        state.reveal("local-new");
+        assert_eq!(state.filter, HistoryFilter::All);
+        assert_eq!(state.lightbox, None);
+        egui::__run_test_ui(|ui| {
+            state.scroll_to_revealed(ui, "stream-1");
+            assert_eq!(state.reveal.as_deref(), Some("local-new"));
+            state.scroll_to_revealed(ui, "local-new");
+            assert_eq!(state.reveal, None);
+        });
+    }
+
+    #[test]
+    fn a_picture_casts_its_colourful_pixels_and_not_its_transparent_ones() {
+        let image =
+            egui::ColorImage::from_rgba_unmultiplied([2, 1], &[200, 100, 0, 255, 0, 0, 255, 0]);
+        assert_eq!(cast_colour(&image), egui::Color32::from_rgb(200, 100, 0));
+        let lamp =
+            egui::ColorImage::from_rgba_unmultiplied([2, 1], &[240, 160, 40, 255, 90, 90, 90, 255]);
+        assert!(cast_colour(&lamp).r() > 230, "the grey hardly counts");
+        let clear = egui::ColorImage::from_rgba_unmultiplied([1, 1], &[9, 9, 9, 0]);
+        assert_eq!(cast_colour(&clear), egui::Color32::BLACK);
     }
 
     #[test]

@@ -149,11 +149,12 @@ pub fn render(ui: &mut egui::Ui, buffer: &Arc<Mutex<VecDeque<LogEntry>>>, filter
             ui.selectable_value(&mut filter.level, level, level.label());
         }
         ui.add_space(12.0);
-        ui.add(
+        let search = ui.add(
             egui::TextEdit::singleline(&mut filter.search)
                 .desired_width(260.0)
                 .hint_text("Search category, message or job id"),
         );
+        widgets::paste_menu(&search);
         ui.add_space(12.0);
         ui.checkbox(&mut filter.auto_scroll, "Follow")
             .on_hover_text("keep the newest line in view");

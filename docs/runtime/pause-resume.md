@@ -54,6 +54,7 @@ operator can re-pause from the tray UI (or `POST /daemon/pause`).
 
 | Site | Behaviour |
 |---|---|
+| `Keeper::held_back` | A paused worker takes no jobs from the Spinner it [lends to](lend-to-spinner.md) either |
 | `build_capabilities_with` | Emits `auto_enabled: !paused` in every Hello / Heartbeat |
 | `handle_offer` | Early-rejects new offers when `paused.load() == true` |
 | `GET /daemon/status` | `paused`; the tray UI renders the **PAUSED** badge + button label from it.  See `StatusView::Registered.paused`. |

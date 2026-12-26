@@ -1,0 +1,25 @@
+# Dependencies
+
+How a crate version gets into `Cargo.lock`, and how old it must be.
+
+## The age of a crate
+
+- **No version younger than three days enters `Cargo.lock`**, direct or indirect, by Renovate or by hand.
+- Whoever takes over the account of any crate publishes code that runs in CI and on every machine that builds the
+  worker. Such a release is usually found and yanked within hours, so it is gone before it is old enough.
+- The shared Renovate preset (`webbertakken/.github`) holds the same age, and the reason for its length.
+- **Cargo holds it.** `global-min-publish-age` in [`.cargo/config.toml`](../../.cargo/config.toml) counts for
+  `cargo add`, `cargo update` and Renovate's lock file maintenance: each takes the newest version that is old enough.
+  A version `Cargo.lock` holds already stays, except that a whole `cargo update` puts a young one back.
+- **A pull request is judged as well.** Cargo before 1.100 only warns, and an environment variable turns the age off
+  without a trace. [`scripts/crate-age.sh`](../../scripts/crate-age.sh) asks crates.io when each version came out that
+  a pull request adds, and fails on a young one (`crate age` in `audit.yml`).
+- **An exception is Webber's.** For a security fix that cannot wait, a line `name@1.2.3` in
+  `.cargo/crate-age-exceptions` names its exact version, with the advisory in a comment above it, and
+  `CARGO_RESOLVER_INCOMPATIBLE_PUBLISH_AGE=allow cargo update -p name --precise 1.2.3` takes it.
+  The pull request shows both. The line goes once the version is old enough.
+
+## Actions
+
+- An action is pinned to its commit, with its version beside it, never to a tool's own branch or tag where the action
+  has versions: a commit that changes under the same name waits for a person, and such a branch moves every week.

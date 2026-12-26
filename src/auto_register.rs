@@ -25,6 +25,7 @@ use crate::{
     config::{self, SharedConfig},
     engine,
     http::ApiClient,
+    join_code::join_code,
     runtime::build_capabilities,
     secrets::{new_secret_hex, new_uuid, sha256_hex},
     types::{AutoRegisterRequest, RegisterStatus},
@@ -67,6 +68,16 @@ pub enum RegistrationState {
 /// Shared in-memory mirror of `RegistrationState` for the UI to read
 /// (the persisted source of truth is `Config`).
 pub type SharedRegistration = Arc<Mutex<RegistrationState>>;
+
+impl RegistrationState {
+    /// The code to compare with the one the studio shows, while the studio has not decided.
+    pub fn join_code(&self) -> Option<String> {
+        match self {
+            Self::Pending { request_id, .. } => Some(join_code(request_id)),
+            Self::Pristine | Self::Approved | Self::Rejected { .. } => None,
+        }
+    }
+}
 
 pub fn shared_initial() -> SharedRegistration {
     Arc::new(Mutex::new(RegistrationState::Pristine))
@@ -221,7 +232,6 @@ async fn create_request(
     };
 
     // Persist requestId.
-    let now = Utc::now();
     {
         let mut snap = cfg.lock();
         snap.registration_request_id = Some(response.request_id.clone());
@@ -237,12 +247,7 @@ async fn create_request(
             );
         }
     }
-    let state = RegistrationState::Pending {
-        request_id: response.request_id,
-        since: now,
-    };
-    *observers.lock() = state.clone();
-    state
+    wait_for_decision(observers, response.request_id, &api_base_url)
 }
 
 /// The instant this `request_id` first entered the Pending state, read
@@ -258,6 +263,30 @@ fn pending_since(observers: &SharedRegistration, request_id: &str) -> DateTime<U
         } if prev == request_id => *since,
         _ => Utc::now(),
     }
+}
+
+/// Waits for the studio's decision on `request_id`.  The first sighting of a request logs its code:
+/// a headless worker has no other face to show it on.
+fn wait_for_decision(
+    observers: &SharedRegistration,
+    request_id: String,
+    api_base_url: &str,
+) -> RegistrationState {
+    let since = pending_since(observers, &request_id);
+    let code = join_code(&request_id);
+    let state = RegistrationState::Pending { request_id, since };
+    let before = std::mem::replace(&mut *observers.lock(), state.clone());
+    if before.join_code().as_ref() != Some(&code) {
+        tracing::info!(
+            target: TRACE_TARGET,
+            op = "waiting",
+            code = %code,
+            api_base_url,
+            "waiting for the studio to let this computer in; its owner compares this code with \
+             the one on the studio's Machines page"
+        );
+    }
+    state
 }
 
 async fn poll_existing(
@@ -277,12 +306,6 @@ async fn poll_existing(
     })
     .await;
 
-    // Preserve the instant we first saw *this* request go Pending, so
-    // the UI's "pending since" is the real wait time.  Resetting it to
-    // `now` on every 30s poll (the old behaviour) made it perpetually
-    // read "0s ago".
-    let since = pending_since(observers, &request_id);
-
     let outcome = match result {
         Ok(Ok(o)) => o,
         Ok(Err(e)) => {
@@ -292,9 +315,7 @@ async fn poll_existing(
                 error = %e,
                 "poll failed; will retry next tick"
             );
-            let state = RegistrationState::Pending { request_id, since };
-            *observers.lock() = state.clone();
-            return state;
+            return wait_for_decision(observers, request_id, &api_base_url);
         }
         Err(e) => {
             tracing::warn!(
@@ -303,9 +324,7 @@ async fn poll_existing(
                 error = %e,
                 "poll task panic; will retry next tick"
             );
-            let state = RegistrationState::Pending { request_id, since };
-            *observers.lock() = state.clone();
-            return state;
+            return wait_for_decision(observers, request_id, &api_base_url);
         }
     };
 
@@ -332,11 +351,7 @@ async fn poll_existing(
             *observers.lock() = RegistrationState::Pristine;
             RegistrationState::Pristine
         }
-        Some(RegisterStatus::Pending) => {
-            let state = RegistrationState::Pending { request_id, since };
-            *observers.lock() = state.clone();
-            state
-        }
+        Some(RegisterStatus::Pending) => wait_for_decision(observers, request_id, &api_base_url),
         Some(RegisterStatus::Approved {
             worker_id,
             auth_token,

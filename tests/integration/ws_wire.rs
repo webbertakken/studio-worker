@@ -3,7 +3,7 @@
 //! Each variant is asserted against a literal JSON fixture so that the
 //! Rust side never silently drifts from the TS `workerWs.ts` contract.
 use serde_json::json;
-use studio_worker::types::{JobClaim, LogEntry, Task, WorkerCapabilities};
+use studio_worker::types::{JobClaim, LogEntry, Task, TaskKind, WorkerCapabilities};
 use studio_worker::ws::types::{
     HelloFrame, JobOfferClaim, WorkerErrorCode, WorkerInbound, WorkerOutbound, WsCloseCode,
 };
@@ -27,6 +27,7 @@ fn capabilities() -> WorkerCapabilities {
         supported_models_per_kind: Default::default(),
         model_engines: vec![],
         machine_id: None,
+        task_inputs: Default::default(),
     }
 }
 
@@ -797,7 +798,11 @@ fn outbound_welcome_carries_the_studio_contribution() {
         "type": "welcome",
         "workerId": "w-1",
         "serverTime": "2026-05-25T12:00:00Z",
-        "contribution": { "total": { "image": 1204, "llm": 80 }, "since": "2026-05-12" },
+        "contribution": {
+            "total": { "image": 1204, "llm": 80 },
+            "since": "2026-05-12",
+            "days": { "2026-05-12": { "image": 4 } },
+        },
     });
     let parsed: WorkerOutbound = serde_json::from_value(json.clone()).unwrap();
     let WorkerOutbound::Welcome { contribution, .. } = &parsed else {
@@ -805,11 +810,27 @@ fn outbound_welcome_carries_the_studio_contribution() {
     };
     let contribution = contribution.as_ref().expect("contribution");
     assert_eq!(contribution.total["image"], 1204);
+    assert_eq!(contribution.days.values().next().unwrap()["image"], 4);
     assert_eq!(
         contribution.since,
         chrono::NaiveDate::from_ymd_opt(2026, 5, 12)
     );
     assert_eq!(serde_json::to_value(&parsed).unwrap(), json);
+}
+
+#[test]
+fn capabilities_name_the_optional_inputs_of_the_kinds_that_have_one() {
+    let mut caps = capabilities();
+    assert!(serde_json::to_value(&caps)
+        .unwrap()
+        .get("taskInputs")
+        .is_none());
+    caps.task_inputs = studio_worker::types::task_inputs(&[TaskKind::Image, TaskKind::Sound]);
+    let wire = serde_json::to_value(&caps).unwrap();
+    assert_eq!(
+        wire["taskInputs"],
+        serde_json::json!({ "sound": ["initAudioUrl"] })
+    );
 }
 
 #[test]

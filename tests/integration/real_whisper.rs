@@ -56,6 +56,7 @@ fn ensure_model() -> Option<PathBuf> {
 /// Synthesize a 1.5-second WAV at 16 kHz with a short sine + silence so
 /// Whisper has something to chew on.  Returns the file path (file://).
 fn synth_wav(path: &std::path::Path) -> String {
+    use base64::Engine as _;
     use hound::{SampleFormat, WavSpec, WavWriter};
     let spec = WavSpec {
         channels: 1,
@@ -79,7 +80,8 @@ fn synth_wav(path: &std::path::Path) -> String {
             .unwrap();
     }
     writer.finalize().unwrap();
-    format!("file://{}", path.to_string_lossy())
+    let clip = base64::engine::general_purpose::STANDARD.encode(std::fs::read(path).unwrap());
+    format!("data:audio/wav;base64,{clip}")
 }
 
 #[test]

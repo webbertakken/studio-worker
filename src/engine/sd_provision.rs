@@ -20,7 +20,7 @@
 //! (same dir as the `.exe`).  Linux / macOS need the loader pointed at
 //! the binary's dir — see [`library_path_env`], applied per job.
 
-use crate::engine::download;
+use crate::engine::pinned::ProgramArchive;
 use anyhow::{anyhow, bail, Context, Result};
 use std::path::{Path, PathBuf};
 use tracing::{debug, info, warn};
@@ -37,19 +37,14 @@ const TRACE_TARGET: &str = "studio_worker::engine::sd_provision";
 /// the pinned URL in `docs/operations/sd-cli-install.md` and the
 /// `sdcpp-prebuilt.yml` workflow default so the manual playbook, the
 /// self-hosted arm64 build, and the auto-provisioner all share one
-/// known-good sd.cpp commit.
+/// known-good sd.cpp commit, and the lines of its archives in
+/// `pinned-programs.sha256`.
 const DEFAULT_RELEASE_TAG: &str = "master-920-2f88688";
 
-/// File next to a provisioned binary recording the release URL it came from.  A binary whose
-/// marker names a different release (a pin bump, an override) or has no marker (provisioned
-/// before markers existed) is re-provisioned, so bumping the pin reaches existing workers.
+/// File next to a provisioned binary recording the archive it came from ([`ProgramArchive::marker`]).
+/// A binary whose marker names another archive (a pin bump, an override) or has no marker is
+/// re-provisioned, so bumping the pin reaches existing workers.
 pub const RELEASE_MARKER: &str = ".sd-cli-release";
-
-/// Whether the binary in the provisioner's slot must be (re)fetched to serve `wanted_url`.
-/// Pure over what is on disk so every branch is unit-testable.
-fn needs_provision(binary_present: bool, marker: Option<&str>, wanted_url: &str) -> bool {
-    !binary_present || marker.map(str::trim) != Some(wanted_url)
-}
 
 /// Shortest sha prefix treated as identifying a commit.
 const MIN_SHA_LEN: usize = 7;
@@ -311,13 +306,13 @@ fn download_url(tag: &str, os: &str, arch: &str) -> Result<String> {
 
 /// Choose the zip URL: a non-empty `STUDIO_WORKER_SDCPP_URL` override
 /// wins (and is logged so the operator can confirm it took effect),
-/// otherwise fall back to `default_url`.  Pure — both inputs are
+/// otherwise fall back to `default`.  Pure — both inputs are
 /// injected — so the precedence + breadcrumb are unit-testable without
 /// touching the environment or the network.
 fn select_url(
     override_url: Option<String>,
-    default_url: impl FnOnce() -> Result<String>,
-) -> Result<String> {
+    default: impl FnOnce() -> Result<ProgramArchive>,
+) -> Result<ProgramArchive> {
     if let Some(url) = override_url {
         if !url.is_empty() {
             info!(
@@ -327,7 +322,7 @@ fn select_url(
                 source = URL_ENV,
                 "using sd-cli zip-URL override"
             );
-            return Ok(url);
+            return Ok(ProgramArchive::named_by_operator(url));
         }
         // Present but empty (`STUDIO_WORKER_SDCPP_URL=`): the override is
         // dropped and the pinned default is used.  Surface it instead of
@@ -341,17 +336,28 @@ fn select_url(
             "ignoring empty STUDIO_WORKER_SDCPP_URL override; using the default release URL"
         );
     }
-    default_url()
+    default()
 }
 
-/// Resolve the zip URL to fetch: the `STUDIO_WORKER_SDCPP_URL`
+/// The archive of release `tag` for `os`/`arch`: the default release is pinned, another is the
+/// operator's choice.
+fn release_archive(tag: &str, os: &str, arch: &str) -> Result<ProgramArchive> {
+    let url = download_url(tag, os, arch)?;
+    if tag == DEFAULT_RELEASE_TAG {
+        ProgramArchive::pinned(url)
+    } else {
+        Ok(ProgramArchive::named_by_operator(url))
+    }
+}
+
+/// Resolve the archive to fetch: the `STUDIO_WORKER_SDCPP_URL`
 /// override if set, otherwise the pinned/overridden release for this
 /// host's platform.  Thin env-reading wrapper over [`select_url`];
 /// excluded from coverage because it reads the process environment.
 #[cfg_attr(coverage_nightly, coverage(off))]
-fn resolve_url() -> Result<String> {
+fn resolve_archive() -> Result<ProgramArchive> {
     select_url(std::env::var(URL_ENV).ok(), || {
-        download_url(&release_tag(), std::env::consts::OS, std::env::consts::ARCH)
+        release_archive(&release_tag(), std::env::consts::OS, std::env::consts::ARCH)
     })
 }
 
@@ -524,11 +530,12 @@ pub fn provision(models_root: &Path) -> Result<PathBuf> {
     let target_dir = models_root.join("bin");
     let binary = target_dir.join(binary_name());
     let marker_path = target_dir.join(RELEASE_MARKER);
-    let url = resolve_url()?;
-    let marker = std::fs::read_to_string(&marker_path).ok();
-    if !needs_provision(binary.is_file(), marker.as_deref(), &url) {
+    let archive = resolve_archive()?;
+    if binary.is_file() && archive.is_marked_at(&marker_path) {
         return Ok(binary);
     }
+    let url = archive.url();
+    let marker = std::fs::read_to_string(&marker_path).ok();
     info!(
         target: TRACE_TARGET,
         op = "provision",
@@ -545,8 +552,7 @@ pub fn provision(models_root: &Path) -> Result<PathBuf> {
     let staging = models_root.join(format!(".sd-cli-staging-{stamp}"));
 
     let result = (|| -> Result<PathBuf> {
-        download::download_file(&url, &zip_path)
-            .with_context(|| format!("downloading sd-cli zip from {url}"))?;
+        archive.download(&zip_path)?;
         let count = extract_zip(&zip_path, &staging)?;
         let staged_binary = staging.join(binary_name());
         if !staged_binary.is_file() {
@@ -560,7 +566,7 @@ pub fn provision(models_root: &Path) -> Result<PathBuf> {
         if !binary.is_file() {
             bail!("sd-cli install left no binary at {}", binary.display());
         }
-        std::fs::write(&marker_path, format!("{url}\n"))
+        std::fs::write(&marker_path, format!("{}\n", archive.marker()))
             .with_context(|| format!("writing {}", marker_path.display()))?;
         Ok(binary.clone())
     })();
@@ -639,14 +645,6 @@ mod tests {
         assert_eq!(pinned_commit_for("master", None), None);
     }
 
-    #[test]
-    fn needs_provision_when_missing_unmarked_or_from_another_release() {
-        assert!(needs_provision(false, None, "u"));
-        assert!(needs_provision(false, Some("u"), "u"));
-        assert!(needs_provision(true, None, "u"));
-        assert!(needs_provision(true, Some("old"), "u"));
-        assert!(!needs_provision(true, Some("u\n"), "u"));
-    }
     use std::io::Write;
     use tempfile::tempdir;
 
@@ -772,25 +770,43 @@ mod tests {
         assert!(logs.contains("override"), "got: {logs}");
     }
 
+    fn fallback() -> ProgramArchive {
+        ProgramArchive::named_by_operator("fallback".into())
+    }
+
+    #[test]
+    fn every_platform_of_the_default_release_is_pinned() {
+        for (os, arch) in [
+            ("windows", "x86_64"),
+            ("linux", "x86_64"),
+            ("linux", "aarch64"),
+            ("macos", "aarch64"),
+            ("macos", "x86_64"),
+        ] {
+            release_archive(DEFAULT_RELEASE_TAG, os, arch).unwrap();
+        }
+        release_archive("master-1-abcdef0", "linux", "x86_64").expect("the operator's choice");
+    }
+
     #[test]
     fn select_url_prefers_a_non_empty_override() {
         let url = select_url(Some("https://mirror.example/sd.zip".into()), || {
             panic!("default must not be consulted when an override is present")
         })
         .unwrap();
-        assert_eq!(url, "https://mirror.example/sd.zip");
+        assert_eq!(url.url(), "https://mirror.example/sd.zip");
     }
 
     #[test]
     fn select_url_ignores_an_empty_override_and_falls_back() {
-        let url = select_url(Some(String::new()), || Ok("fallback".into())).unwrap();
-        assert_eq!(url, "fallback");
+        let url = select_url(Some(String::new()), || Ok(fallback())).unwrap();
+        assert_eq!(url, fallback());
     }
 
     #[test]
     fn select_url_falls_back_when_no_override_is_set() {
-        let url = select_url(None, || Ok("fallback".into())).unwrap();
-        assert_eq!(url, "fallback");
+        let url = select_url(None, || Ok(fallback())).unwrap();
+        assert_eq!(url, fallback());
     }
 
     #[test]
@@ -805,7 +821,7 @@ mod tests {
     fn select_url_logs_the_override_source() {
         let logs = crate::test_support::capture(|| {
             let _ = select_url(Some("https://mirror.example/sd.zip".into()), || {
-                Ok("unused".into())
+                Ok(fallback())
             });
         });
         assert!(
@@ -828,8 +844,8 @@ mod tests {
         // mirror override never took effect — the symmetric silent gap to the
         // non-empty "took effect" log above.
         let logs = crate::test_support::capture(|| {
-            let url = select_url(Some(String::new()), || Ok("fallback".into())).unwrap();
-            assert_eq!(url, "fallback", "an empty override must still fall back");
+            let url = select_url(Some(String::new()), || Ok(fallback())).unwrap();
+            assert_eq!(url, fallback(), "an empty override must still fall back");
         });
         assert!(
             logs.contains("WARN"),

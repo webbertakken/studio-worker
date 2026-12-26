@@ -25,6 +25,7 @@ use tracing::{info, warn, Instrument as _};
 
 use crate::config::SharedConfig;
 use crate::engine::Engine;
+use crate::failure::whole_cause;
 use crate::http::{ApiClient, JobOutput};
 use crate::job_run::JobRun;
 use crate::runtime::{
@@ -1159,13 +1160,21 @@ async fn run_offered_job(
         let model_source = job.model_source.clone();
         let task_for_engine = job.task.clone();
         let engine = ctx.engine.clone();
+        let studio = {
+            let cfg = ctx.cfg.lock();
+            let token = cfg.auth_token.as_deref().unwrap_or_default();
+            crate::net::StudioCredential::new(&cfg.api_base_url, token)
+        };
         let span = run.span().clone();
         let thumbnail = run.thumbnail_keeper();
         let tell_stage = stage_teller(ctx.held.clone(), job.job_id.clone());
         move || -> Result<TaskResult> {
             let result = crate::job_progress::listen(tell_stage, || {
                 span.in_scope(|| {
-                    engine.dispatch_with_source(&model, task_for_engine, &model_source)
+                    // Before the inputs, so a job no model here can read fetches nothing.
+                    crate::vision::check(&model, &task_for_engine, Some(&model_source))?;
+                    let task = crate::job_input::bring_in(task_for_engine, studio)?;
+                    engine.dispatch_with_source(&model, task, &model_source)
                 })
             });
             if let Ok(result) = &result {
@@ -1193,19 +1202,18 @@ async fn run_offered_job(
             deliver_result(ctx, &job_id, result, &full_prompt).await
         }
         Ok(Err(e)) => {
-            warn!(target: TRACE_TARGET, error = %e, "engine dispatch failed");
+            let reason = whole_cause(&e);
+            warn!(target: TRACE_TARGET, error = %reason, "engine dispatch failed");
             push_log_with_observers(
                 &ctx.logs,
                 Some(&ctx.observers),
                 "error",
                 "ws",
-                &format!("dispatch failed: {e}"),
+                &format!("dispatch failed: {reason}"),
                 Some(job_id.clone()),
             );
-            tell_failure(ctx, &job_id, e.to_string(), !is_permanent_failure(&e)).await;
-            JobOutcome::Failed {
-                reason: e.to_string(),
-            }
+            tell_failure(ctx, &job_id, reason.clone(), !is_permanent_failure(&e)).await;
+            JobOutcome::Failed { reason }
         }
         Err(e) => {
             push_log_with_observers(
@@ -1377,7 +1385,7 @@ async fn upload_result(
                 ctx.held.done(job_id);
                 return Ok(());
             }
-            Ok(Err(e)) => e.to_string(),
+            Ok(Err(e)) => whole_cause(&e),
             Err(e) => format!("upload task panic: {e}"),
         };
         if ctx.held.is_live(session) {

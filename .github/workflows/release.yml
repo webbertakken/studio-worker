@@ -172,7 +172,6 @@ jobs:
     uses: ./.github/workflows/build-cuda.yml
     with:
       plan: ${{ needs.plan.outputs.val }}
-    secrets: inherit
 
   # Build and package all the platform-agnostic(ish) things
   build-global-artifacts:
@@ -254,6 +253,11 @@ jobs:
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     runs-on: "ubuntu-22.04"
+    # studio-worker, hand-written: the right to sign, for this job alone.
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
     outputs:
       val: ${{ steps.host.outputs.manifest }}
     steps:
@@ -301,17 +305,31 @@ jobs:
           # studio-worker, hand-written: the manifest the host step wrote, not its artifact: the
           # artifact listing a moment after the upload can miss it.
           cp dist-manifest.json artifacts/dist-manifest.json
+      # studio-worker, hand-written: workers install only what these two steps let through
+      # (docs/runtime/release-origin.md).  They stay the last before the release is made.
+      - id: sign
+        name: Sign every file of the release
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: artifacts/*
+      - name: Refuse to publish what a worker would refuse
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.plan.outputs.tag }}
+          SIGNATURE: ${{ steps.sign.outputs.bundle-path }}
+        run: scripts/release/prove-release.sh artifacts "$TAG" "$SIGNATURE"
       - name: Create GitHub Release
         env:
           PRERELEASE_FLAG: "${{ fromJson(steps.host.outputs.manifest).announcement_is_prerelease && '--prerelease' || '' }}"
           ANNOUNCEMENT_TITLE: "${{ fromJson(steps.host.outputs.manifest).announcement_title }}"
           ANNOUNCEMENT_BODY: "${{ fromJson(steps.host.outputs.manifest).announcement_github_body }}"
-          RELEASE_COMMIT: "${{ github.sha }}"
         run: |
           # Write and read notes from a file to avoid quoting breaking things
           echo "$ANNOUNCEMENT_BODY" > $RUNNER_TEMP/notes.txt
 
-          gh release create "${{ needs.plan.outputs.tag }}" --target "$RELEASE_COMMIT" $PRERELEASE_FLAG --title "$ANNOUNCEMENT_TITLE" --notes-file "$RUNNER_TEMP/notes.txt" artifacts/*
+          # studio-worker, hand-written: the tag names the commit.  With `--target` GitHub refuses the
+          # release (403) once `main` holds other workflow files than that commit.
+          gh release create "${{ needs.plan.outputs.tag }}" --verify-tag $PRERELEASE_FLAG --title "$ANNOUNCEMENT_TITLE" --notes-file "$RUNNER_TEMP/notes.txt" artifacts/*
 
   announce:
     needs:

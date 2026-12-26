@@ -1,5 +1,8 @@
 name: Release please
 
+# From a merged fix to a release, without a person (docs/operations/release.md#pipeline): opens or
+# refreshes the release PR, merges it once its checks pass, and tags it, which starts release.yml.
+
 on:
   push:
     branches: [main]
@@ -7,14 +10,38 @@ on:
 permissions:
   contents: write
   pull-requests: write
+  checks: read
+
+# A newer push refreshes the release PR, so a run that still waits for the old checks gives way.
+# The merge itself is a push too: the run it starts tags the release.
+concurrency:
+  group: release-please
+  cancel-in-progress: true
 
 jobs:
   release-please:
     name: Create release PR
     runs-on: ubuntu-latest
+    timeout-minutes: 90
+    # Holds RELEASE_TOKEN, and takes `main` alone.  Docs: docs/operations/release.md#keys
+    environment: production
+    env:
+      GH_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+      CHECKS_TOKEN: ${{ github.token }}
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # First: release-please refuses to go on while a merged release has no tag.
+      - name: Tag a merged release
+        run: scripts/ship-release.sh tag
+
       - uses: googleapis/release-please-action@27f1e904f8f8f51ba798e71484ab92895a74d0dc # v5.0.4
         with:
           token: ${{ secrets.RELEASE_TOKEN }}
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
+
+      - name: Merge the release PR once its checks pass
+        run: scripts/ship-release.sh merge

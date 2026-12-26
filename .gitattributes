@@ -1,0 +1,2 @@
+# Signed files: every byte counts, line ends too.
+tests/fixtures/release-origin/* -text

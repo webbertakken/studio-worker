@@ -1,11 +1,14 @@
 #!/usr/bin/env bash
 # Teach cargo-dist's installers what it cannot generate: the shell installer's CUDA variant,
-# the CUDA archives in sha256.sum, and, in both installers, starting the tray UI (`setup`).
+# the CUDA archives in sha256.sum, and, in both installers, starting the tray UI (`setup`) and
+# holding the downloaded archive to its checksum, always: an installer that is signed then stands
+# for the archive too.
 #
 #   patch-installer.sh <distrib dir>
 #
 # <distrib dir> holds cargo-dist's global artifacts (studio-worker-installer.sh, sha256.sum)
-# and, for every target in CUDA_TARGETS, studio-worker-<target>-cuda.tar.xz{,.sha256}.
+# studio-worker-x86_64-pc-windows-msvc.zip{,.sha256} and, for every target in CUDA_TARGETS,
+# studio-worker-<target>-cuda.tar.xz{,.sha256}.
 #
 # The patched installer installs the CUDA archive on <target> when STUDIO_WORKER_VARIANT=cuda,
 # or when it is unset/auto and the NVIDIA driver (libcuda.so.1) is present; the CPU archive
@@ -46,6 +49,11 @@ expect_once() {
 expect_once "$installer" 'select_archive_for_arch() {'
 expect_once "$installer" '    local _archive'
 expect_once "$installer" "    say \"everything's installed!\""
+# shellcheck disable=SC2016 # the installer's own text
+verify_call='        verify_checksum "$_file" "$_checksum_style" "$_checksum_value"'
+no_checksum='        say "no checksums to verify"'
+expect_once "$installer" "$verify_call"
+expect_once "$installer" "$no_checksum"
 helpers="$(mktemp)"
 cat >"$helpers" <<EOF
 # studio-worker: the CUDA variant (STUDIO_WORKER_VARIANT=auto|cuda|cpu, default auto).
@@ -106,6 +114,31 @@ studio_worker_wants_cuda() {
     esac
 }
 
+studio_worker_sha256() {
+    if check_cmd sha256sum; then
+        sha256sum -b "\$1" | awk '{printf \$1}'
+    elif check_cmd shasum; then
+        shasum -a 256 -b "\$1" | awk '{printf \$1}'
+    elif check_cmd openssl; then
+        openssl dgst -sha256 "\$1" | awk '{printf \$NF}'
+    fi
+}
+
+studio_worker_verify() {
+    # Nothing is unpacked unless it is the archive this installer was made for.
+    if [ "\$2" != sha256 ] || [ -z "\$3" ]; then
+        err "this installer knows no checksum for the archive; nothing was installed"
+    fi
+    local _found
+    _found="\$(studio_worker_sha256 "\$1")"
+    if [ -z "\$_found" ]; then
+        err "the archive's checksum needs sha256sum, shasum or openssl; nothing was installed"
+    fi
+    if [ "\$_found" != "\$3" ]; then
+        err "checksum mismatch: want \$3, got \$_found; nothing was installed"
+    fi
+}
+
 studio_worker_start_tray() {
     if [ "\${STUDIO_WORKER_UPDATE:-0}" = "1" ]; then
         say "auto-update: the running tray UI restarts itself on the new binary"
@@ -121,7 +154,14 @@ EOF
 
 patched="$(mktemp)"
 everything_installed="    say \"everything's installed!\""
-awk -v helpers="$helpers" -v everything="$everything_installed" '
+awk -v helpers="$helpers" -v everything="$everything_installed" \
+  -v verify="$verify_call" -v unchecked="$no_checksum" '
+  $0 == verify {
+    print "        studio_worker_verify \"$_file\" \"$_checksum_style\" \"$_checksum_value\""; next
+  }
+  $0 == unchecked {
+    print "        studio_worker_verify \"$_file\" \"\" \"\""; next
+  }
   $0 == everything {
     print; print "    studio_worker_start_tray \"$_install_dir\""; next
   }
@@ -212,14 +252,38 @@ for target in $CUDA_TARGETS; do
 done
 
 expect_once "$patched" "    studio_worker_start_tray \"\$_install_dir\""
+expect_once "$patched" "        studio_worker_verify \"\$_file\" \"\$_checksum_style\" \"\$_checksum_value\""
+expect_once "$patched" "        studio_worker_verify \"\$_file\" \"\" \"\""
 sh -n "$patched" || die "patched installer is not valid sh"
 cat "$patched" >"$installer"
 rm -f "$patched" "$helpers"
 log "patched $installer"
 
-# 3. The PowerShell installer starts the tray UI after installing, unless it runs for an update.
+# 3. The PowerShell installer holds the archive to its checksum and starts the tray UI after
+#    installing, unless it runs for an update.
+windows_archive=studio-worker-x86_64-pc-windows-msvc.zip
+[ -f "$distrib/$windows_archive" ] || die "$distrib/$windows_archive not found"
+windows_sha="$(sha256sum "$distrib/$windows_archive" | awk '{ print $1 }')"
+# shellcheck disable=SC2016 # the installer's own text
+ps_download='  $wc.downloadFile($url, $dir_path)'
+expect_once "$ps_installer" "$ps_download"
+# One archive for every Windows: a second one would need a checksum of its own.
+others="$(grep -F '"artifact_name" = ' "$ps_installer" | grep -cvF "\"$windows_archive\"" || true)"
+[ "$others" = 0 ] ||
+  die "$ps_installer installs an archive other than $windows_archive"
 ps_function="$(mktemp)"
-cat >"$ps_function" <<'EOF'
+cat >"$ps_function" <<EOF
+# studio-worker: nothing is unpacked unless it is the archive this installer was made for.
+function Assert-StudioWorkerArchive(\$path) {
+  \$want = "$windows_sha"
+  \$got = (Get-FileHash -Algorithm SHA256 -LiteralPath \$path).Hash
+  if (\$got -ne \$want) {
+    throw "ERROR: checksum mismatch: want \$want, got \$got; nothing was installed"
+  }
+}
+
+EOF
+cat >>"$ps_function" <<'EOF'
 # studio-worker: start the tray UI after installing (docs/runtime/daemon-and-tray.md#install).
 function Start-StudioWorkerTray($dest_dir) {
   if ($env:STUDIO_WORKER_UPDATE -eq "1") {
@@ -243,7 +307,8 @@ ps_everything="  Write-Information \"everything's installed!\""
 expect_once "$ps_installer" "function Install-Binary(\$install_args) {"
 expect_once "$ps_installer" "$ps_everything"
 ps_patched="$(mktemp)"
-awk -v fn="$ps_function" -v everything="$ps_everything" '
+awk -v fn="$ps_function" -v everything="$ps_everything" -v download="$ps_download" '
+  $0 == download { print; print "  Assert-StudioWorkerArchive $dir_path"; next }
   $0 == "function Install-Binary($install_args) {" {
     while ((getline line < fn) > 0) print line
     print; next
@@ -252,6 +317,7 @@ awk -v fn="$ps_function" -v everything="$ps_everything" '
   { print }
 ' "$ps_installer" >"$ps_patched"
 expect_once "$ps_patched" "  Start-StudioWorkerTray \$dest_dir"
+expect_once "$ps_patched" "  Assert-StudioWorkerArchive \$dir_path"
 expect_once "$ps_patched" "function Start-StudioWorkerTray(\$dest_dir) {"
 cat "$ps_patched" >"$ps_installer"
 rm -f "$ps_patched" "$ps_function"

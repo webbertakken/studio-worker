@@ -42,7 +42,9 @@ pub fn stream_kind<'a>(filenames: impl IntoIterator<Item = &'a str>) -> Option<S
 /// Where a streaming model's files live: one directory per model, as the
 /// loaders read the whole directory.
 pub fn model_dir(models_root: &Path, model_id: &str) -> PathBuf {
-    models_root.join("stt").join(model_id)
+    models_root
+        .join("stt")
+        .join(super::download::sanitise_model_dir(model_id))
 }
 
 enum Handle {

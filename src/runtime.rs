@@ -1,10 +1,9 @@
-//! Long-running auto-update task + one-shot CLI helpers.
+//! The daemon (`run`) + one-shot CLI helpers.
 //!
-//! After the WS migration the runtime owns just two background
-//! tasks: the WebSocket session (`ws::session::spawn_ws_session`,
-//! which subsumes heartbeats, claim/accept/complete, fail, and log
-//! shipping) and the auto-updater (`spawn_auto_updater`).  Per-tick
-//! helpers from the old polling loops are gone.
+//! `run` holds the daemon's parts together: the local API, the studio's
+//! WebSocket session (`ws::session::spawn_ws_session`: heartbeats,
+//! claim/accept/complete, fail, log shipping) behind the registration
+//! gate, and the updater (`updater.rs`).
 use crate::{
     config::{self, Config, SharedConfig},
     engine::Engine,
@@ -222,9 +221,12 @@ pub struct WorkerObservers {
     /// The model host, once `spawn_local_api` starts it: the WS session admits a studio offer
     /// against the models it holds loaded (docs/runtime/model-lifecycle.md).
     pub model_host: Arc<Mutex<Option<crate::host::ModelHost>>>,
-    /// An update waits for the running job to end: the WS session turns new offers away as
-    /// `busy` until it is cleared (`UpdateDrain`).
+    /// An update waits for the running jobs to end, or is being installed: the WS session turns
+    /// new offers away as `busy` and no lent job is taken until it is cleared (`UpdateDrain`).
     pub update_pending: Arc<AtomicBool>,
+    /// Lent jobs run here, or may start at any moment (docs/runtime/lend-to-spinner.md): an update
+    /// waits until they do not.
+    pub lent_jobs: Arc<AtomicBool>,
     /// Studio jobs completed today and in total, per kind; the daemon loads
     /// it from `job-tally.json` at start.
     pub job_tally: crate::job_tally::SharedTally,
@@ -406,33 +408,10 @@ pub fn push_recent_job_for_tests(observers: &WorkerObservers, job_id: &str) {
     );
 }
 
-pub const AUTO_UPDATE_TICK: Duration = Duration::from_secs(60);
-/// Cadence at which the auto-updater's idle wait re-checks the `stop`
-/// flag.  Mirrors the WS session's shutdown tick so a SIGTERM / SIGINT
-/// landing during the (up to `AUTO_UPDATE_TICK`-long) idle window wakes
-/// the loop within ~250 ms instead of leaving `run_loops`' join blocked
-/// for a whole tick.
-pub const AUTO_UPDATE_SHUTDOWN_TICK: Duration = Duration::from_millis(250);
-
 /// Schedule for the long-running loops.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Default)]
 pub struct LoopSchedule {
     pub ws_session: crate::ws::session::SessionSchedule,
-    pub auto_update_tick: Duration,
-    /// How often the idle wait between update checks re-polls the
-    /// `stop` flag, so a shutdown request isn't deferred for a whole
-    /// `auto_update_tick`.
-    pub shutdown_tick: Duration,
-}
-
-impl Default for LoopSchedule {
-    fn default() -> Self {
-        Self {
-            ws_session: crate::ws::session::SessionSchedule::default(),
-            auto_update_tick: AUTO_UPDATE_TICK,
-            shutdown_tick: AUTO_UPDATE_SHUTDOWN_TICK,
-        }
-    }
 }
 
 impl LoopSchedule {
@@ -441,8 +420,6 @@ impl LoopSchedule {
     pub fn fast_for_tests() -> Self {
         Self {
             ws_session: crate::ws::session::SessionSchedule::fast_for_tests(),
-            auto_update_tick: Duration::from_millis(1),
-            shutdown_tick: Duration::from_millis(1),
         }
     }
 }
@@ -508,19 +485,16 @@ pub fn format_status(cfg: &Config, path: &std::path::Path) -> String {
     let registration_line = if cfg.worker_id.is_some() && cfg.auth_token.is_some() {
         format!("approved as {}", cfg.worker_id.as_deref().unwrap_or(""))
     } else if let Some(rid) = cfg.registration_request_id.as_deref() {
-        format!("pending operator approval (request {rid})")
+        format!(
+            "pending operator approval, code {} (request {rid})",
+            crate::join_code::join_code(rid)
+        )
     } else {
         "not registered (will auto-register on next launch)".into()
     };
     let _ = writeln!(out, "registration:       {registration_line}");
     let _ = writeln!(out, "vram_threshold_gb:  {}", cfg.vram_threshold_gb);
     let _ = writeln!(out, "models_root:        {}", cfg.models_root.display());
-    let _ = writeln!(out, "auto_update:        {}", cfg.auto_update_enabled);
-    let _ = writeln!(
-        out,
-        "update_interval:    {}s",
-        cfg.auto_update_interval_secs
-    );
     out
 }
 
@@ -556,8 +530,6 @@ pub fn log_startup_banner(cfg: &Config, path: &std::path::Path) {
         api_base_url = cfg.api_base_url.as_str(),
         vram_threshold_gb = cfg.vram_threshold_gb,
         memory_max_gb = cfg.memory_max_gb,
-        auto_update_enabled = cfg.auto_update_enabled,
-        auto_update_interval_secs = cfg.auto_update_interval_secs,
         models_root = cfg.models_root.display().to_string(),
         worker_id = cfg.worker_id.as_deref().unwrap_or("(unregistered)"),
         "studio-worker booting"
@@ -569,27 +541,6 @@ pub fn show_config(config_path: Option<&str>) -> Result<()> {
     println!("# {}", path.display());
     print!("{}", toml::to_string_pretty(&cfg)?);
     Ok(())
-}
-
-pub async fn check_update(config_path: Option<&str>) -> Result<()> {
-    let (cfg, _) = config::load(config_path)?;
-    let current = semver::Version::parse(AGENT_VERSION)
-        .map_err(|e| anyhow!("invalid current version {AGENT_VERSION}: {e}"))?;
-    let outcome = tokio::task::spawn_blocking(move || {
-        update::check(&cfg.auto_update_feed, &current, cfg.auto_update_prerelease)
-    })
-    .await??;
-    println!("{}", format_check_outcome(&outcome));
-    Ok(())
-}
-
-pub fn format_check_outcome(outcome: &update::CheckOutcome) -> String {
-    match outcome {
-        update::CheckOutcome::UpToDate { current } => format!("up to date: {current}"),
-        update::CheckOutcome::NewerAvailable { current, latest } => {
-            format!("update available: {current} -> {latest}")
-        }
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -613,7 +564,7 @@ pub async fn run(config_path: Option<&str>) -> Result<()> {
     // A tray-started daemon writes to daemon.log; nothing else rotates it.
     crate::log_trim::spawn(crate::daemon_link::daemon_log_path(&path));
 
-    let control = crate::control::DaemonControl::new(
+    let mut control = crate::control::DaemonControl::new(
         config::shared(cfg),
         path,
         sys::detect_vram_gb().unwrap_or(0.0),
@@ -642,6 +593,7 @@ pub async fn run(config_path: Option<&str>) -> Result<()> {
             }
         },
     );
+    let keeper = crate::lending::keeper::start(&mut control, &observers, &logs);
     // A tray UI that vanished (crashed, killed, lost with its session bus) comes back.
     #[cfg(feature = "ui")]
     crate::tray_watchdog::spawn(control.clone());
@@ -657,7 +609,19 @@ pub async fn run(config_path: Option<&str>) -> Result<()> {
     // (yet) registered with a studio.  It shares the one-job gate with the
     // WS session so a local job and a studio job never share the GPU.
     let gate = crate::job_gate::JobGate::from_shared(busy.clone());
-    let local_api = spawn_local_api(&control, observers.clone(), gate);
+    let local_api = spawn_local_api(&control, observers.clone(), gate.clone());
+    // Beside the studio loops, not inside them: a worker the studio does not know, or that cannot
+    // reach it, updates all the same.
+    let updater = crate::updater::Updater::new(
+        control.updates.clone(),
+        gate,
+        control.stop.clone(),
+        logs.clone(),
+        observers.clone(),
+    )
+    .spawn(crate::updater::UpdateSchedule::default(), || {
+        update::restart_self()
+    });
 
     let outcome = serve_studio(&control, logs, busy, observers, LoopSchedule::default()).await;
 
@@ -667,6 +631,10 @@ pub async fn run(config_path: Option<&str>) -> Result<()> {
         let _ = handle.join();
     }
     presence_monitor.abort();
+    updater.abort();
+    if let Some(keeper) = keeper {
+        keeper.settle();
+    }
     crate::engine::warm::evict_started("shutdown");
     outcome
 }
@@ -912,7 +880,7 @@ pub async fn ensure_registered(
     }
 }
 
-/// Spawn the WS session + auto-updater, wait for them.  Pulled out of
+/// Run the WS session until it ends.  Pulled out of
 /// `run` so tests can drive with a different schedule.
 ///
 /// `paused` is the runtime-only Pause / Resume toggle the UI flips.
@@ -928,29 +896,16 @@ pub async fn run_loops(
     observers: WorkerObservers,
     schedule: LoopSchedule,
 ) -> Result<crate::ws::session::StudioExit> {
-    let session = crate::ws::session::spawn_ws_session(
-        cfg.clone(),
-        stop.clone(),
-        logs.clone(),
-        busy.clone(),
-        paused.clone(),
-        observers.clone(),
+    crate::ws::session::spawn_ws_session(
+        cfg,
+        stop,
+        logs,
+        busy,
+        paused,
+        observers,
         schedule.ws_session,
-    );
-    let auto_updater = spawn_auto_updater(
-        cfg.clone(),
-        stop.clone(),
-        logs.clone(),
-        busy.clone(),
-        observers.update_pending.clone(),
-        schedule,
-    );
-    // The session owns the daemon's reason to run: once it ends (stop,
-    // auth failure, or a revoked registration) the auto-updater must not
-    // keep the join — and with it `serve_studio` — alive past it.
-    let session_result = session.await;
-    auto_updater.abort();
-    session_result
+    )
+    .await
 }
 
 /// Default port for the always-on local image API. Override with
@@ -1235,198 +1190,6 @@ pub fn spawn_local_api(
 //  See `ws::session::spawn_ws_session` for the replacement that runs the
 //  whole session in one connected loop.)
 
-/// What the auto-updater decided this tick.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum AutoUpdateDecision {
-    /// Auto-update is turned off — do nothing.
-    Disabled,
-    /// A newer version waited for the running job longer than the drain limit; the next check
-    /// tries again.
-    SkippedBusy,
-    /// Local version is already the latest.
-    UpToDate,
-    /// Check failed (network etc.) — leave a log entry, try again later.
-    CheckError(String),
-    /// A newer version was applied successfully.  Caller should restart.
-    Updated,
-    /// A newer version was found but the install failed.
-    UpdateError(String),
-}
-
-/// How an update found while a job runs waits for it (docs/runtime/daemon-and-tray.md, "Auto-update").
-/// While `pending` is set, the WS session turns new offers away as `busy`, so the running job is the
-/// last before the install.
-#[derive(Clone)]
-pub struct UpdateDrain {
-    pub pending: Arc<AtomicBool>,
-    /// How often the free job slot is tried while waiting.
-    pub poll: Duration,
-    /// How long to wait for the running job before giving up until the next check.
-    pub limit: Duration,
-}
-
-/// A job slot tried every 5 s.  Safe range 1..=30 s.
-pub const UPDATE_DRAIN_POLL: Duration = Duration::from_secs(5);
-/// Longer than a studio job takes (image jobs end within minutes; a clue batch within 20); past it
-/// the update gives up until the next check.  Safe range 10..=60 min.
-pub const UPDATE_DRAIN_LIMIT: Duration = Duration::from_secs(30 * 60);
-
-impl UpdateDrain {
-    pub fn new(pending: Arc<AtomicBool>) -> Self {
-        Self {
-            pending,
-            poll: UPDATE_DRAIN_POLL,
-            limit: UPDATE_DRAIN_LIMIT,
-        }
-    }
-
-    pub fn with_timing(self, poll: Duration, limit: Duration) -> Self {
-        Self {
-            poll,
-            limit,
-            ..self
-        }
-    }
-
-    /// The job slot once the running job ends, turning offers away meanwhile; `None` past the limit.
-    fn wait_for_slot(
-        &self,
-        gate: &crate::job_gate::JobGate,
-    ) -> Option<crate::job_gate::JobReservation> {
-        self.pending.store(true, Ordering::SeqCst);
-        let started = std::time::Instant::now();
-        let slot = loop {
-            if let Some(slot) = gate.try_reserve() {
-                break Some(slot);
-            }
-            if started.elapsed() >= self.limit {
-                break None;
-            }
-            std::thread::sleep(self.poll);
-        };
-        // Holding the slot keeps offers away from here on; without it they flow again.
-        self.pending.store(false, Ordering::SeqCst);
-        slot
-    }
-}
-
-pub async fn auto_update_tick(
-    cfg: &Config,
-    gate: &crate::job_gate::JobGate,
-    drain: &UpdateDrain,
-    logs: &Arc<Mutex<Vec<LogEntry>>>,
-) -> AutoUpdateDecision {
-    if !cfg.auto_update_enabled {
-        return AutoUpdateDecision::Disabled;
-    }
-    // A running job never skips the check (PCWebber, busy all day, stayed on an old version): only
-    // the install waits for the job to end.
-    let drain = drain.clone();
-    let feed = cfg.auto_update_feed.clone();
-    let prerelease = cfg.auto_update_prerelease;
-    let logs_for_task = logs.clone();
-    let gate = gate.clone();
-    let outcome = tokio::task::spawn_blocking(move || -> Result<AutoUpdateDecision> {
-        let current = semver::Version::parse(AGENT_VERSION)
-            .map_err(|e| anyhow!("invalid AGENT_VERSION {AGENT_VERSION}: {e}"))?;
-        match update::check(&feed, &current, prerelease) {
-            Ok(update::CheckOutcome::UpToDate { current }) => {
-                push_log(
-                    &logs_for_task,
-                    "info",
-                    "auto-update",
-                    &format!("up to date at {current}"),
-                    None,
-                );
-                Ok(AutoUpdateDecision::UpToDate)
-            }
-            Ok(update::CheckOutcome::NewerAvailable { current, latest }) => {
-                // Reserve the one-job slot *before* touching the installer, so an offer arriving
-                // mid-install is rejected as busy (the WS session shares this gate) and
-                // `restart_self` can never kill an in-flight job.  A running job is waited for, with
-                // new offers turned away meanwhile.
-                let reservation = match gate.try_reserve() {
-                    Some(slot) => Some(slot),
-                    None => {
-                        push_log(
-                            &logs_for_task,
-                            "info",
-                            "auto-update",
-                            &format!(
-                                "update {current} -> {latest} waits for the running job to end; \
-                                 new offers are turned away until then (at most {} min)",
-                                drain.limit.as_secs() / 60
-                            ),
-                            None,
-                        );
-                        drain.wait_for_slot(&gate)
-                    }
-                };
-                let Some(_reservation) = reservation else {
-                    push_log(
-                        &logs_for_task,
-                        "warn",
-                        "auto-update",
-                        &format!(
-                            "update {current} -> {latest} gave up waiting for the running job after \
-                             {} min; offers flow again, and the next check tries again",
-                            drain.limit.as_secs() / 60
-                        ),
-                        None,
-                    );
-                    return Ok(AutoUpdateDecision::SkippedBusy);
-                };
-                push_log(
-                    &logs_for_task,
-                    "info",
-                    "auto-update",
-                    &format!("update available {current} -> {latest}; applying"),
-                    None,
-                );
-                match update::apply(&feed, &latest) {
-                    Ok(()) => {
-                        push_log(
-                            &logs_for_task,
-                            "info",
-                            "auto-update",
-                            "binary replaced; restart pending",
-                            None,
-                        );
-                        Ok(AutoUpdateDecision::Updated)
-                    }
-                    Err(e) => {
-                        push_log(
-                            &logs_for_task,
-                            "error",
-                            "auto-update",
-                            // "update blocked by the OS: …" when the OS refused the swap.
-                            &crate::self_install::describe_failure(&e),
-                            None,
-                        );
-                        Ok(AutoUpdateDecision::UpdateError(e.to_string()))
-                    }
-                }
-            }
-            Err(e) => {
-                push_log(
-                    &logs_for_task,
-                    "warn",
-                    "auto-update",
-                    &format!("check failed: {e}"),
-                    None,
-                );
-                Ok(AutoUpdateDecision::CheckError(e.to_string()))
-            }
-        }
-    })
-    .await;
-    match outcome {
-        Ok(Ok(decision)) => decision,
-        Ok(Err(e)) => AutoUpdateDecision::CheckError(e.to_string()),
-        Err(e) => AutoUpdateDecision::CheckError(e.to_string()),
-    }
-}
-
 // ---------------------------------------------------------------------------
 // Long-running task wrappers — they exist solely to call the ticks in a
 // loop on a schedule.  All real logic lives in the ticks.
@@ -1438,9 +1201,8 @@ pub async fn auto_update_tick(
 
 /// Sleep up to `total`, re-checking `stop` every `tick` and returning
 /// the instant a shutdown is requested.  Keeps long idle waits (the
-/// auto-update tick here, reconnect backoff in the WS session)
-/// responsive to SIGTERM / SIGINT without busy-looping.  Shared by the
-/// runtime auto-updater and `ws::session`.
+/// reconnect backoff in the WS session) responsive to SIGTERM / SIGINT
+/// without busy-looping.
 pub(crate) async fn wait_with_stop(total: Duration, stop: &Arc<AtomicBool>, tick: Duration) {
     let mut elapsed = Duration::ZERO;
     while elapsed < total {
@@ -1451,42 +1213,6 @@ pub(crate) async fn wait_with_stop(total: Duration, stop: &Arc<AtomicBool>, tick
         tokio::time::sleep(next).await;
         elapsed += next;
     }
-}
-
-pub fn spawn_auto_updater(
-    cfg: SharedConfig,
-    stop: Arc<AtomicBool>,
-    logs: Arc<Mutex<Vec<LogEntry>>>,
-    busy: Arc<AtomicBool>,
-    update_pending: Arc<AtomicBool>,
-    schedule: LoopSchedule,
-) -> tokio::task::JoinHandle<()> {
-    tokio::spawn(async move {
-        let mut elapsed = Duration::from_secs(0);
-        while !stop.load(Ordering::SeqCst) {
-            // Stop-aware idle wait: a shutdown signal during this window
-            // wakes the loop within `schedule.shutdown_tick` instead of
-            // leaving `run_loops`' join() blocked for a full
-            // `auto_update_tick`.
-            wait_with_stop(schedule.auto_update_tick, &stop, schedule.shutdown_tick).await;
-            if stop.load(Ordering::SeqCst) {
-                break;
-            }
-            elapsed += schedule.auto_update_tick;
-            let snapshot = cfg.lock().clone();
-            if elapsed < Duration::from_secs(snapshot.auto_update_interval_secs) {
-                continue;
-            }
-            elapsed = Duration::from_secs(0);
-            let gate = crate::job_gate::JobGate::from_shared(busy.clone());
-            let drain = UpdateDrain::new(update_pending.clone());
-            let decision = auto_update_tick(&snapshot, &gate, &drain, &logs).await;
-            if matches!(decision, AutoUpdateDecision::Updated) {
-                stop.store(true, Ordering::SeqCst);
-                update::restart_self();
-            }
-        }
-    })
 }
 
 // (`run_job` lived here.  See `ws::session::run_offered_job` for the
@@ -1528,8 +1254,14 @@ pub fn is_permanent_failure(e: &anyhow::Error) -> bool {
             || cause
                 .downcast_ref::<crate::vision::ImageRefusal>()
                 .is_some()
+            || cause
+                .downcast_ref::<crate::job_input::JobInputError>()
+                .is_some_and(crate::job_input::JobInputError::is_permanent)
             || cause.downcast_ref::<crate::sound::Refusal>().is_some()
             || cause.downcast_ref::<crate::music::Refusal>().is_some()
+            || cause
+                .downcast_ref::<crate::task_limits::TooMuch>()
+                .is_some()
             || cause
                 .downcast_ref::<crate::engine::options::OptionRefusal>()
                 .is_some()
@@ -1638,11 +1370,13 @@ pub fn build_capabilities_announcing(
         // The tray UI's login entry exists while `auto_start` is on; a build
         // without the UI has no login entry.
         auto_start: cfg!(feature = "ui") && cfg.auto_start,
-        auto_update: cfg.auto_update_enabled,
+        // Every worker updates itself; the studio keeps showing it.
+        auto_update: true,
         start_minimised: cfg.start_minimised,
         only_when_idle: cfg.only_when_idle,
         user_presence: presence,
         supported_models,
+        task_inputs: crate::types::task_inputs(&task_kinds),
         task_kinds,
         supported_models_per_kind,
         model_engines: engine.model_engines_serving(kinds),
@@ -2208,6 +1942,9 @@ mod tests {
         );
         assert!(none.task_kinds.is_empty());
         assert!(none.model_engines.is_empty());
+        // A kind that is not announced has no inputs to name either.
+        assert!(none.task_inputs.is_empty());
+        assert_eq!(cap.task_inputs[&TaskKind::Sound], ["initAudioUrl"]);
 
         // Music likewise: the seed's switch announces it, its switch-off withdraws it.
         catalog
@@ -2375,6 +2112,8 @@ mod tests {
             seed: None,
             looped: false,
             ext: "wav".into(),
+            init_audio_url: None,
+            denoise: None,
         });
         assert_eq!(prompt_for(&sound), "a diesel truck idling");
 
@@ -2474,8 +2213,6 @@ mod tests {
         assert!(out.contains("registration:"));
         assert!(out.contains("not registered"));
         assert!(out.contains("models_root:"));
-        assert!(out.contains("auto_update:"));
-        assert!(out.contains("update_interval:"));
     }
 
     #[test]
@@ -2491,7 +2228,7 @@ mod tests {
     }
 
     #[test]
-    fn format_status_shows_pending_request_id() {
+    fn format_status_shows_the_code_of_a_pending_request() {
         let cfg = Config {
             registration_request_id: Some("rr-7".into()),
             ..Config::default()
@@ -2499,20 +2236,7 @@ mod tests {
         let out = format_status(&cfg, std::path::Path::new("/tmp/x.toml"));
         assert!(out.contains("pending operator approval"));
         assert!(out.contains("rr-7"));
-    }
-
-    #[test]
-    fn format_check_outcome_handles_both_branches() {
-        let up = update::CheckOutcome::UpToDate {
-            current: semver::Version::new(1, 2, 3),
-        };
-        assert!(format_check_outcome(&up).contains("up to date"));
-        let newer = update::CheckOutcome::NewerAvailable {
-            current: semver::Version::new(1, 2, 3),
-            latest: semver::Version::new(1, 3, 0),
-        };
-        let s = format_check_outcome(&newer);
-        assert!(s.contains("1.2.3 -> 1.3.0"));
+        assert!(out.contains(&crate::join_code::join_code("rr-7")));
     }
 
     #[test]
@@ -2612,23 +2336,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn auto_update_tick_disabled_when_flag_off() {
-        let cfg = Config {
-            auto_update_enabled: false,
-            ..Config::default()
-        };
-        let logs = Arc::new(Mutex::new(Vec::new()));
-        let decision = auto_update_tick(
-            &cfg,
-            &crate::job_gate::JobGate::new(),
-            &UpdateDrain::new(Arc::new(AtomicBool::new(false))),
-            &logs,
-        )
-        .await;
-        assert_eq!(decision, AutoUpdateDecision::Disabled);
-    }
-
-    #[tokio::test]
     async fn wait_with_stop_short_circuits_when_already_stopped() {
         let stop = Arc::new(AtomicBool::new(true));
         let start = std::time::Instant::now();
@@ -2637,42 +2344,6 @@ mod tests {
             start.elapsed() < Duration::from_millis(100),
             "an already-set stop must return without sleeping the full duration"
         );
-    }
-
-    #[tokio::test]
-    async fn auto_updater_stops_promptly_during_idle_wait() {
-        // A huge auto_update_tick means a non-cancellable idle sleep
-        // would pin the JoinHandle — and thus `run_loops`' join() — for
-        // the whole tick after stop is set, defeating graceful
-        // shutdown.  The stop-aware wait must let the task finish well
-        // inside the tick.
-        let cfg = crate::config::shared(Config {
-            auto_update_enabled: false,
-            ..Config::default()
-        });
-        let stop = Arc::new(AtomicBool::new(false));
-        let logs: Arc<Mutex<Vec<LogEntry>>> = Arc::new(Mutex::new(Vec::new()));
-        let busy = Arc::new(AtomicBool::new(false));
-        let schedule = LoopSchedule {
-            ws_session: crate::ws::session::SessionSchedule::fast_for_tests(),
-            auto_update_tick: Duration::from_secs(3600),
-            shutdown_tick: Duration::from_millis(1),
-        };
-        let handle = spawn_auto_updater(
-            cfg,
-            stop.clone(),
-            logs,
-            busy,
-            Arc::new(AtomicBool::new(false)),
-            schedule,
-        );
-        // Let the loop reach its idle wait, then request shutdown.
-        tokio::time::sleep(Duration::from_millis(10)).await;
-        stop.store(true, Ordering::SeqCst);
-        tokio::time::timeout(Duration::from_millis(250), handle)
-            .await
-            .expect("auto-updater did not observe stop promptly")
-            .expect("auto-updater task panicked");
     }
 
     // -----------------------------------------------------------------

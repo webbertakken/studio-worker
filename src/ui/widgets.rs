@@ -82,6 +82,18 @@ fn card_shape(p: &Palette, rect: egui::Rect) -> egui::Shape {
     ))
 }
 
+/// Lay `add` out inside `rect`, which is already allocated: whatever it
+/// draws, what comes after it stays where it is.
+pub fn within<R>(
+    ui: &mut egui::Ui,
+    rect: egui::Rect,
+    layout: egui::Layout,
+    add: impl FnOnce(&mut egui::Ui) -> R,
+) -> R {
+    let builder = egui::UiBuilder::new().max_rect(rect).layout(layout);
+    add(&mut ui.new_child(builder))
+}
+
 /// A page's title and one line saying what it is for.
 pub fn page_title(ui: &mut egui::Ui, title: &str, subtitle: &str) {
     let p = Palette::of_ui(ui);
@@ -192,6 +204,19 @@ pub fn copy_button(
             .request_repaint_after(std::time::Duration::from_millis(250));
     }
     response
+}
+
+/// Give a text field the right-click menu people look for: **Paste**.
+pub fn paste_menu(field: &egui::Response) {
+    field.context_menu(|ui| {
+        if ui.button("Paste").clicked() {
+            // What is pasted goes to whatever has the focus, which the menu took.
+            field.request_focus();
+            ui.ctx()
+                .send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+            ui.close();
+        }
+    });
 }
 
 /// Two-column facts: a muted label and its value.
@@ -319,6 +344,74 @@ mod tests {
         assert!(shows_copied(Some(10.0), 11.4));
         assert!(!shows_copied(Some(10.0), 11.6));
         assert!(!shows_copied(Some(10.0), 9.0), "a clock that went back");
+    }
+
+    /// Without this feature the window has a clipboard of its own, which no other program sees.
+    #[test]
+    fn the_window_shares_the_clipboard_of_the_system() {
+        let manifest: toml::Value = toml::from_str(include_str!("../../Cargo.toml")).unwrap();
+        let features = manifest["dependencies"]["eframe"]["features"]
+            .as_array()
+            .unwrap();
+        assert!(features
+            .iter()
+            .any(|name| name.as_str() == Some("clipboard")));
+    }
+
+    #[test]
+    fn a_right_click_on_a_field_pastes_into_it() {
+        let ctx = egui::Context::default();
+        let mut text = String::new();
+        let mut frame = |events: Vec<egui::Event>| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(400.0, 300.0),
+                )),
+                events,
+                ..Default::default()
+            };
+            let mut field = egui::Rect::NOTHING;
+            let mut out = ctx.run_ui(input, |ui| {
+                let response = ui.add(egui::TextEdit::singleline(&mut text));
+                paste_menu(&response);
+                field = response.rect;
+            });
+            out.textures_delta.clear();
+            let asked = out
+                .viewport_output
+                .values()
+                .flat_map(|view| &view.commands)
+                .any(|command| *command == egui::ViewportCommand::RequestPaste);
+            (field, asked, text.clone())
+        };
+        let press = |pos, button, pressed| egui::Event::PointerButton {
+            pos,
+            button,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let click = |pos, button| {
+            [
+                vec![egui::Event::PointerMoved(pos)],
+                vec![press(pos, button, true)],
+                vec![press(pos, button, false)],
+            ]
+        };
+
+        let (field, ..) = frame(vec![]);
+        for events in click(field.center(), egui::PointerButton::Secondary) {
+            assert!(!frame(events).1, "nothing is pasted before it is asked for");
+        }
+        frame(vec![]);
+        // The menu opens where the pointer is, with its one entry first.
+        let entry = field.center() + egui::vec2(16.0, 16.0);
+        let asked = click(entry, egui::PointerButton::Primary).map(|events| frame(events).1);
+        assert!(asked.contains(&true));
+
+        // The window answers with what the system's clipboard holds.
+        let (.., pasted) = frame(vec![egui::Event::Paste("spinner-lend-x".into())]);
+        assert_eq!(pasted, "spinner-lend-x");
     }
 
     #[test]
