@@ -123,6 +123,27 @@ pub fn install_job_log_capture() {
     tracing::callsite::rebuild_interest_cache();
 }
 
+/// Write `script` to `path` as a program the test starts next.
+///
+/// `cp` writes it, never this process: a child another test starts at that moment holds a copy of
+/// every file open here until it runs, and a program somebody has open for writing does not start
+/// ("Text file busy").  It takes its place by a rename, as one that runs cannot be written to.
+#[cfg(unix)]
+pub fn write_program(path: &std::path::Path, script: &str) {
+    use std::os::unix::fs::PermissionsExt as _;
+    let name = path
+        .file_name()
+        .expect("a program's name")
+        .to_string_lossy();
+    let text = path.with_file_name(format!("{name}.text"));
+    let part = path.with_file_name(format!("{name}.part"));
+    std::fs::write(&text, script).expect("script");
+    let copied = crate::process::command("cp").arg(&text).arg(&part).status();
+    assert!(copied.expect("cp").success(), "{name} was not copied");
+    std::fs::set_permissions(&part, std::fs::Permissions::from_mode(0o755)).expect("mode");
+    std::fs::rename(&part, path).expect("rename");
+}
+
 /// A device-memory probe that always reports `free` GiB (of 24 total).
 pub struct FixedProbe(pub f32);
 

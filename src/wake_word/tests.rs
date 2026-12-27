@@ -1,7 +1,6 @@
 //! A whole training, end to end, with a fake Python standing in for the environment: every stage
 //! answers as the trainer does, so every path of the job runs without a GPU.
 
-use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -66,8 +65,7 @@ fn environment(root: &Path) -> Environment {
     let dir = root.join("env");
     let python = dir.join(".venv/bin/python");
     std::fs::create_dir_all(python.parent().unwrap()).unwrap();
-    std::fs::write(&python, FAKE_PYTHON).unwrap();
-    std::fs::set_permissions(&python, std::fs::Permissions::from_mode(0o755)).unwrap();
+    crate::test_support::write_program(&python, FAKE_PYTHON);
     Environment {
         python,
         cuda_home: dir.join("cuda"),
@@ -327,8 +325,8 @@ fn every_named_stage_failure_reaches_the_training() {
             ..Default::default()
         });
         let started = h.service.start(spec()).unwrap();
-        let training = wait_until_ended(&h, &started.id);
-        assert_eq!(training.failure.unwrap().reason, reason, "{fail}");
+        let failure = wait_until_ended(&h, &started.id).failure.unwrap();
+        assert_eq!(failure.reason, reason, "{fail}: {}", failure.message);
     }
 }
 

@@ -562,11 +562,9 @@ mod tests {
         use crate::engine::torch::layout::Layout;
         use crate::engine::torch::platform::ComputeCapability;
         use crate::engine::torch::provision::{CudaSource, UvSource};
-        use std::os::unix::fs::PermissionsExt as _;
         let dir = tempfile::tempdir().unwrap();
         let python = dir.path().join("python");
-        std::fs::write(&python, format!("#!/bin/sh\n{script_body}\n")).unwrap();
-        std::fs::set_permissions(&python, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::test_support::write_program(&python, &format!("#!/bin/sh\n{script_body}\n"));
         let provisioner = Provisioner {
             layout: Layout::new(dir.path().join("models")),
             capability: Some(ComputeCapability { major: 8, minor: 9 }),

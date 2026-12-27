@@ -1,9 +1,9 @@
 //! Stand-ins for Windows' `wsl`, `sc`, `powershell` and `wevtutil`: one shell script in a folder of its own,
 //! whose files are what "Windows" knows.  Shown by hand too, see docs/runtime/lend-to-spinner.md.
 
-use std::os::unix::fs::PermissionsExt as _;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
+use super::write_program;
 use crate::lending::wsl::{Tools, Wsl, DISTRIBUTION};
 
 /// `$own` is the folder; `calls` lists every call but the token never reaches it.
@@ -83,9 +83,9 @@ impl FakeWsl {
             dir: tempfile::tempdir().expect("tempdir"),
         };
         for name in ["wsl", "sc", "powershell", "wevtutil"] {
-            windows.program(name, STAND_IN);
+            write_program(&windows.folder().join(name), STAND_IN);
         }
-        windows.program("lender-program", GOOD_PROGRAM);
+        write_program(&windows.folder().join("lender-program"), GOOD_PROGRAM);
         std::fs::write(windows.folder().join("distributions"), "Ubuntu\n").expect("distributions");
         for name in ["system-log", "last-start", "last-words"] {
             windows.touch(name);
@@ -152,7 +152,7 @@ impl FakeWsl {
 
     /// What runs as the lender program from now on: a shell script, given this folder.
     pub fn lender_program(&self, script: &str) {
-        self.program("lender-program", script);
+        write_program(&self.folder().join("lender-program"), script);
     }
 
     pub fn distributions(&self) -> Vec<String> {
@@ -186,18 +186,5 @@ impl FakeWsl {
 
     pub fn touch(&self, name: &str) {
         std::fs::write(self.folder().join(name), "").expect("touch");
-    }
-
-    /// Written beside its name first: a program that runs cannot be written to.  And written by
-    /// `cp`: a file this process had open for writing may still be open in a child that another
-    /// test starts at that moment, and then it does not run ("Text file busy").
-    fn program(&self, name: &str, script: &str) {
-        let text: PathBuf = self.folder().join(format!("{name}.text"));
-        let part: PathBuf = self.folder().join(format!("{name}.part"));
-        std::fs::write(&text, script).expect("script");
-        let copied = crate::process::command("cp").arg(&text).arg(&part).status();
-        assert!(copied.expect("cp").success(), "{name} was not copied");
-        std::fs::set_permissions(&part, std::fs::Permissions::from_mode(0o755)).expect("mode");
-        std::fs::rename(&part, self.folder().join(name)).expect("rename");
     }
 }
