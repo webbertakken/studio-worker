@@ -1,14 +1,21 @@
 #!/usr/bin/env bash
 # Build, verify and package the CUDA variant of the release binary.
 #
-#   cuda-variant.sh build            cargo build --profile dist with the release features + cuda
+#   cuda-variant.sh toolkit          install the CUDA compiler + static libraries (Ubuntu 22.04, as on the runner)
+#   cuda-variant.sh objects <n>/<of> compile this machine's share of llama.cpp's CUDA files into $CUDA_OBJECTS
+#   cuda-variant.sh build            cargo build --profile dist with the release features + cuda, with the
+#                                    objects in $CUDA_OBJECTS when it is set
 #   cuda-variant.sh verify           check device code, linkage and that the binary starts
 #   cuda-variant.sh package <dir>    write studio-worker-<target>-cuda.tar.xz (+ .sha256) to <dir>
 #
 # Docs: docs/operations/release.md#cuda-variant
 set -euo pipefail
 
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 TARGET="${TARGET:-x86_64-unknown-linux-gnu}"
+# CUDA 12 runs on every Linux driver >= 525.60.13 for the real device code
+# built here; CUDA 13 would need driver >= 580 and drops Pascal and Volta.
+CUDA_VERSION="${CUDA_VERSION:-12-9}"
 # Real device code for every supported generation, PTX of compute 9.0 for GPUs newer than the list.
 #   61 Pascal (GTX 10xx)   70 Volta (V100)        75 Turing (RTX 20xx, T4)   80 Ampere (A100)
 #   86 Ampere (RTX 30xx)   89 Ada (RTX 40xx, L4)  90 Hopper (H100)           120a Blackwell (RTX 50xx)
@@ -28,7 +35,34 @@ release_features() {
     jq -r '.metadata.dist.features | join(",")'
 }
 
-build() {
+toolkit() {
+  local cuda_home="/usr/local/cuda-${CUDA_VERSION/-/.}" keyring
+  keyring="$(mktemp --suffix=.deb)"
+  curl -fsSL -o "$keyring" \
+    https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2204/x86_64/cuda-keyring_1.1-1_all.deb
+  sudo dpkg -i "$keyring"
+  rm -f "$keyring"
+  sudo apt-get update
+  sudo apt-get install -y --no-install-recommends \
+    "cuda-nvcc-${CUDA_VERSION}" \
+    "cuda-cudart-dev-${CUDA_VERSION}" \
+    "cuda-driver-dev-${CUDA_VERSION}" \
+    "cuda-cccl-${CUDA_VERSION}" \
+    "cuda-cuobjdump-${CUDA_VERSION}" \
+    "libcublas-dev-${CUDA_VERSION}"
+  if [ -n "${GITHUB_ENV:-}" ]; then
+    {
+      echo "CUDA_HOME=$cuda_home"
+      echo "CUDA_PATH=$cuda_home"
+      echo "CUDACXX=$cuda_home/bin/nvcc"
+    } >>"$GITHUB_ENV"
+    echo "$cuda_home/bin" >>"$GITHUB_PATH"
+  fi
+  "$cuda_home/bin/nvcc" --version
+}
+
+# `check` or `build`, with the release's features and every architecture.
+run_cargo() {
   local features jobs started
   features="$(release_features),cuda"
   jobs="${JOBS:-$(nproc)}"
@@ -37,8 +71,40 @@ build() {
   export CMAKE_CUDA_ARCHITECTURES="$CUDA_ARCHS" CUDAARCHS="$CUDA_ARCHS"
   log "target=${TARGET} features=${features} archs=${CUDA_ARCHS} jobs=${jobs}"
   started=$(date +%s)
-  cargo build --profile "$PROFILE" --locked --target "$TARGET" --features "$features" --jobs "$jobs"
-  log "build took $(( $(date +%s) - started ))s"
+  cargo "$1" --profile "$PROFILE" --locked --target "$TARGET" --features "$features" --jobs "$jobs"
+  log "$1 took $(( $(date +%s) - started ))s"
+}
+
+share_objects() {
+  : "${CUDA_OBJECTS:?the folder of the objects}"
+  mkdir -p "$CUDA_OBJECTS"
+  CUDA_OBJECTS="$(cd "$CUDA_OBJECTS" && pwd)"
+  export CUDA_OBJECTS CMAKE_CUDA_COMPILER_LAUNCHER="$HERE/cuda-objects.sh"
+}
+
+objects() {
+  local made
+  export CUDA_SHARE="${1:?usage: objects <n>/<of>}"
+  share_objects
+  # llama.cpp is compiled by a build script, which `check` runs too; nothing is linked, so the empty
+  # objects of the other shares do no harm.
+  run_cargo check
+  made="$(find "$CUDA_OBJECTS" -name '*.o' | wc -l)"
+  [ "$made" -gt 0 ] || die "share ${CUDA_SHARE} made no object: did cargo find llama.cpp built already?"
+  log "share ${CUDA_SHARE}: ${made} objects, $(du -sh "$CUDA_OBJECTS" | cut -f1)"
+}
+
+build() {
+  local taken compiled
+  [ -z "${CUDA_OBJECTS:-}" ] || share_objects
+  run_cargo build
+  [ -n "${CUDA_OBJECTS:-}" ] || return 0
+  taken="$(grep -c '^taken ' "$CUDA_OBJECTS/log" || true)"
+  compiled="$(grep -c '^compiled ' "$CUDA_OBJECTS/log" || true)"
+  log "CUDA files: ${taken} taken from the other machines, ${compiled} compiled here"
+  # The result is the same, only later: say so instead of failing a release.
+  [ "$compiled" = 0 ] ||
+    echo "::warning::${compiled} CUDA files were compiled again: no machine left an object for the same command"
 }
 
 ggml_cuda_lib() {
@@ -101,8 +167,10 @@ package() {
 }
 
 case "${1:-}" in
+  toolkit) toolkit ;;
+  objects) shift; objects "$@" ;;
   build) build ;;
   verify) verify ;;
   package) shift; package "$@" ;;
-  *) die "usage: $0 build|verify|package <dir>" ;;
+  *) die "usage: $0 toolkit|objects <n>/<of>|build|verify|package <dir>" ;;
 esac

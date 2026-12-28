@@ -14,7 +14,11 @@ case "$*" in
   *"/pulls?state=open"*) echo "[${OPEN:-}]" ;;
   "pr view"*) echo headsha ;;
   *"git/ref/tags/"*) [ -n "${TAG_EXISTS:-}" ] ;;
-  *"/check-runs"*) printf '%b' "$CHECKS" ;;
+  *"/check-runs"*)
+    printf '%b' "$CHECKS"
+    # Fails for the first ${CHECKS_FAIL} calls, after a part of the list.
+    [ "$(grep -c '/check-runs' "$CALLS")" -gt "${CHECKS_FAIL:-0}" ]
+    ;;
 esac
 FAKE
 chmod +x "$work/bin/gh"
@@ -51,9 +55,11 @@ MERGED="$(pull 7 "$RELEASE" null)" expect 'leaves one that was closed unmerged' 
 MERGED="$(pull 7 "$RELEASE" '"2026-12-25"' 'autorelease: tagged')" expect 'leaves one that is tagged' 0 tag '!git/refs -f'
 expect 'has nothing to tag' 0 tag '!git/refs -f'
 OPEN="$OPEN_ONE" CHECKS="$GREEN" expect 'merges a green release PR at the checked commit' 0 merge 'pr merge 8 .*--match-head-commit headsha'
-OPEN="$OPEN_ONE" CHECKS="${GREEN}CUDA variant (x)\tin_progress\t-\n" expect 'does not wait for the CUDA build' 0 merge 'pr merge 8'
+OPEN="$OPEN_ONE" CHECKS="${GREEN}CUDA variant (x)\tcompleted\tskipped\n" expect 'merges without a CUDA build' 0 merge 'pr merge 8'
 OPEN="$OPEN_ONE" CHECKS="${GREEN}Lint\tcompleted\tfailure\n" expect 'leaves a red one open' 1 merge '!pr merge'
 OPEN="$OPEN_ONE" CHECKS="${GREEN}Lint\tin_progress\t-\n" expect 'waits while a check runs' 124 merge '!pr merge'
 OPEN="$OPEN_ONE" CHECKS='' expect 'waits while no check is there yet' 124 merge '!pr merge'
+OPEN="$OPEN_ONE" CHECKS="$GREEN" CHECKS_FAIL=1 expect 'asks again when GitHub does not answer' 0 merge 'pr merge 8'
+OPEN="$OPEN_ONE" CHECKS="$GREEN" CHECKS_FAIL=1000000 expect 'never merges on half a list of checks' 124 merge '!pr merge'
 OPEN="$(pull 8 "$RELEASE" null 'autorelease: pending' else/worker)" CHECKS="$GREEN" expect "never merges a fork's" 0 merge '!pr merge'
 expect 'has nothing to merge' 0 merge '!pr merge'

@@ -33,13 +33,45 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
-  # CUDA 12 runs on every Linux driver >= 525.60.13 for the real device code
-  # built here; CUDA 13 would need driver >= 580 and drops Pascal and Volta.
-  CUDA_VERSION: "12-9"
   TARGET: x86_64-unknown-linux-gnu
+  CUDA_OBJECTS: target/cuda-objects
 
 jobs:
+  # llama.cpp's CUDA files cost four hours of processor time, so several machines share them.  Their
+  # objects go to the build below as artifacts of this very run, never through a cache: what a release
+  # holds is made by the run that signs it.
+  device-code:
+    # A release PR only raises the version, and release.yml builds this again before it publishes.
+    if: ${{ !startsWith(github.head_ref, 'release-please--') }}
+    name: CUDA variant, device code ${{ matrix.share }}
+    # The runner of the build below: an object is taken only when the same command made it.
+    runs-on: ubuntu-22.04
+    timeout-minutes: 120
+    strategy:
+      matrix:
+        share: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the CUDA toolkit
+        run: scripts/release/cuda-variant.sh toolkit
+
+      - name: Compile this machine's share
+        run: scripts/release/cuda-variant.sh objects "${{ matrix.share }}/${{ strategy.job-total }}"
+
+      - name: Hand the objects to the build
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          # Not `artifacts-*`: the release attaches those.
+          name: cuda-objects-${{ matrix.share }}
+          path: ${{ env.CUDA_OBJECTS }}
+          if-no-files-found: error
+          retention-days: 1
+
   build-cuda:
+    needs: device-code
     name: CUDA variant (x86_64-unknown-linux-gnu)
     # The runner cargo-dist builds x86_64 Linux on, so both variants need the same glibc.
     runs-on: ubuntu-22.04
@@ -56,28 +88,15 @@ jobs:
           sudo docker image prune --all --force || true
           df -h /
 
-      - name: Install the CUDA toolkit (compiler + static libraries only)
-        run: |
-          set -euo pipefail
-          curl -fsSLO https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2204/x86_64/cuda-keyring_1.1-1_all.deb
-          sudo dpkg -i cuda-keyring_1.1-1_all.deb
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            "cuda-nvcc-${CUDA_VERSION}" \
-            "cuda-cudart-dev-${CUDA_VERSION}" \
-            "cuda-driver-dev-${CUDA_VERSION}" \
-            "cuda-cccl-${CUDA_VERSION}" \
-            "cuda-cuobjdump-${CUDA_VERSION}" \
-            "libcublas-dev-${CUDA_VERSION}"
-          cuda_home="/usr/local/cuda-${CUDA_VERSION/-/.}"
-          {
-            echo "CUDA_HOME=$cuda_home"
-            echo "CUDA_PATH=$cuda_home"
-            echo "CUDACXX=$cuda_home/bin/nvcc"
-          } >> "$GITHUB_ENV"
-          echo "$cuda_home/bin" >> "$GITHUB_PATH"
-          "$cuda_home/bin/nvcc" --version
-          df -h /
+      - name: Install the CUDA toolkit
+        run: scripts/release/cuda-variant.sh toolkit
+
+      - name: Take the objects of the other machines
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: cuda-objects-*
+          path: ${{ env.CUDA_OBJECTS }}
+          merge-multiple: true
 
       - name: Build
         run: scripts/release/cuda-variant.sh build
