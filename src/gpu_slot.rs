@@ -591,6 +591,26 @@ mod tests {
         }
     }
 
+    /// A slot whose holder gives it back right after the first look at the line saw it taken.
+    struct FreedOnceSeenTaken {
+        table: Table,
+        holder: u32,
+        ticket: PathBuf,
+    }
+
+    impl ProcessTable for FreedOnceSeenTaken {
+        fn start_of(&self, pid: u32) -> Option<String> {
+            if pid == self.holder {
+                fs::remove_file(&self.ticket).unwrap();
+            }
+            self.table.start_of(pid)
+        }
+
+        fn marked(&self, ticket: &str) -> Option<bool> {
+            self.table.marked(ticket)
+        }
+    }
+
     const QUICK: Pace = Pace {
         settle: Duration::ZERO,
         poll: Duration::from_millis(1),
@@ -904,17 +924,19 @@ mod tests {
     fn a_local_request_waits_in_line_until_the_slot_frees() {
         let first = "000000000000001-7-aa.json";
         let home = home_with(&[(first, body(7, "agent", "50", true))]);
-        let path = pool_dir(&home).join(first);
-        let freer = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(30));
-            fs::remove_file(path).unwrap();
-        });
-        let table = Table::with_self().running(7, "50");
-        let Taking::Held(ticket) = take(home.path(), "local image", Waiting::InLine, &table, QUICK)
+        let table = FreedOnceSeenTaken {
+            table: Table::with_self().running(7, "50"),
+            holder: 7,
+            ticket: pool_dir(&home).join(first),
+        };
+        let pace = Pace {
+            poll: Duration::from_millis(30),
+            ..QUICK
+        };
+        let Taking::Held(ticket) = take(home.path(), "local image", Waiting::InLine, &table, pace)
         else {
             panic!("a local request must get the slot once it frees");
         };
-        freer.join().unwrap();
         drop(ticket);
         let events = log_events(&home);
         let kinds: Vec<&str> = events
