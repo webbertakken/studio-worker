@@ -2,22 +2,12 @@
 #
 # `cargo audit` (and the CI advisory gate in
 # `.github/workflows/audit.yml`) fails the build on any *vulnerability*.
-# The advisories below are informational only (`unmaintained` /
-# `unsound`) and are explicitly accepted. Every one is a transitive
-# dependency that lands in `Cargo.lock` but is never compiled into any
-# artefact we ship:
+# The advisories below are informational only (`unmaintained`) and are
+# explicitly accepted: none has an upstream fix, and none carries an
+# exploitable surface here, so we acknowledge rather than suppress them.
 #
-#   - the GTK3 gtk-rs stack is `tray-icon`'s **Linux** backend, which we
-#     no longer use — Linux drives the tray with `ksni` (pure Rust) and
-#     `tray-icon` is a macOS/Windows-only dependency (native APIs, not
-#     GTK).  `cargo audit` reads the lockfile (the union across every
-#     target), so these appear even though no build links them.
-#   - the `image-candle` feature's model stack
-#     (candle / gemm build macros + hf-hub's progress-bar deps)
-#
-# None has an upstream fix available without a major rewrite, and none
-# carries an exploitable surface here, so we acknowledge rather than
-# suppress them.
+# `cargo audit` reads the lockfile, the union across every target and
+# feature, so an entry may name a crate that no artefact we ship compiles.
 #
 # Review this list whenever the tray or `image-candle` dependency tree
 # is bumped: drop any entry that no longer appears in `cargo audit`
@@ -25,51 +15,11 @@
 # ignore.
 [advisories]
 ignore = [
-    "RUSTSEC-2024-0412", # gdk            — gtk-rs GTK3 bindings unmaintained (ui)
-    "RUSTSEC-2024-0413", # atk            — gtk-rs GTK3 bindings unmaintained (ui)
-    "RUSTSEC-2024-0415", # gtk            — gtk-rs GTK3 bindings unmaintained (ui)
-    "RUSTSEC-2024-0416", # atk-sys        — gtk-rs GTK3 bindings unmaintained (ui)
-    "RUSTSEC-2024-0418", # gdk-sys        — gtk-rs GTK3 bindings unmaintained (ui)
-    "RUSTSEC-2024-0419", # gtk3-macros    — gtk-rs GTK3 bindings unmaintained (ui)
-    "RUSTSEC-2024-0420", # gtk-sys        — gtk-rs GTK3 bindings unmaintained (ui)
-    "RUSTSEC-2024-0429", # glib           — VariantStrIter unsoundness (ui)
-    "RUSTSEC-2024-0370", # proc-macro-error — glib-macros build macro (ui)
     "RUSTSEC-2024-0436", # paste          — candle/gemm build macro (image-candle)
-    "RUSTSEC-2025-0119", # number_prefix  — hf-hub → indicatif dep (image-candle)
-    # quick-xml quadratic-runtime parsing advisories.  quick-xml is
-    # pulled only by the desktop-notification / tray stack
-    # (tauri-winrt-notification → notify-rust, and zbus/muda), which
-    # pin `^0.37` / `^0.39` — the fix (>=0.41) needs an upstream bump.
-    # It is a `ui`-feature-only dependency and never parses untrusted
-    # external XML in this worker, so there is no reachable DoS surface.
-    # Drop these when notify-rust / the tray stack bump quick-xml.
-    "RUSTSEC-2026-0194", # quick-xml      — UI notification/tray XML (ui)
-    "RUSTSEC-2026-0195", # quick-xml      — UI notification/tray XML (ui)
-    # zvariant, zvariant_derive and zbus_names are merged into zbus 6 and
-    # no longer maintained on their own.  zbus 5 (ours, ksni's and
-    # notify-rust's) depends on them; there is no zbus 5 without them.
-    # Drop these when ksni and notify-rust move to zbus 6, and move ours.
-    "RUSTSEC-2026-0370", # zvariant        — zbus 5 D-Bus wire format (ui)
-    "RUSTSEC-2026-0371", # zbus_names      — zbus 5 D-Bus names (ui)
-    "RUSTSEC-2026-0372", # zvariant_derive — zbus 5 D-Bus wire format (ui)
-    # zip 8 advisories: all three are in `ZipArchive::extract()` and
-    # `ZipStreamReader::extract()`.  Our own extractors use zip 9 and
-    # never call `extract()`; zip 8 stays only for candle-core 0.11
-    # (`image-candle` / `whisper`, opt-in, not shipped), which reads
-    # `.npz` / pickle entries by name and never calls `extract()` either.
-    # Drop these when candle-core moves to zip 9.
-    "RUSTSEC-2026-0367", # zip 8          — extract() keeps SUID/SGID (candle)
-    "RUSTSEC-2026-0368", # zip 8          — extract() symlink targets (candle)
-    "RUSTSEC-2026-0369", # zip 8          — extract() chmod via symlink (candle)
     # chrono is declared unmaintained (no patched version; the advisory
-    # suggests jiff or time), and humantime with it because it wraps
-    # chrono.  chrono is ours (timestamps in job records, logs and the UI)
-    # and hf-hub's xet stack's (xet-runtime, xet-data, xet-client);
-    # humantime is xet-runtime's only.  Neither is a vulnerability.
-    # Drop chrono when we and the xet crates move off it; humantime when
-    # xet-runtime does.
-    "RUSTSEC-2026-0543", # chrono         — unmaintained (ours + hf-hub xet)
-    "RUSTSEC-2026-0542", # humantime      — unmaintained (hf-hub xet)
+    # suggests jiff or time).  Only we use it: timestamps in job records,
+    # logs and the UI.  Drop this when we move off it.
+    "RUSTSEC-2026-0543", # chrono         — unmaintained (ours)
     # fxhash is unmaintained.  tokenizers 1.0 reaches it through tk-encode → ptr_hash
     # (image-candle, opt-in, not shipped); no tokenizers release avoids it.
     # Drop this when ptr_hash moves off fxhash.

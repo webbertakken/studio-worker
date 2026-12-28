@@ -160,7 +160,7 @@ impl ksni::Tray for KsniTray {
         }
     }
 
-    fn activate(&mut self, _x: i32, _y: i32) {
+    fn activate(&mut self, _x: i32, _y: i32, _xdg_token: Option<String>) {
         self.show_window();
     }
 
@@ -179,20 +179,20 @@ impl ksni::Tray for KsniTray {
         let actions = [
             StandardItem {
                 label: labels.open_window.to_string(),
-                activate: Box::new(|t: &mut Self| t.show_window()),
+                activate: Box::new(|t: &mut Self, _xdg_token| t.show_window()),
                 ..Default::default()
             }
             .into(),
             StandardItem {
                 label: labels.toggle_auto.clone(),
-                activate: Box::new(|t: &mut Self| t.toggle_pause()),
+                activate: Box::new(|t: &mut Self, _xdg_token| t.toggle_pause()),
                 ..Default::default()
             }
             .into(),
             ksni::MenuItem::Separator,
             StandardItem {
                 label: labels.quit.to_string(),
-                activate: Box::new(|t: &mut Self| t.request_quit()),
+                activate: Box::new(|t: &mut Self, _xdg_token| t.request_quit()),
                 ..Default::default()
             }
             .into(),
@@ -291,7 +291,7 @@ pub fn install(
                         }
                     },
                     _ = tokio::time::sleep(KSNI_CHECK_EVERY) => {
-                        if handle.is_closed() {
+                        if handle.is_stopped() {
                             break;
                         }
                     }
