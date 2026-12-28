@@ -19,6 +19,12 @@ How a crate version gets into `Cargo.lock`, and how old it must be.
   `CARGO_RESOLVER_INCOMPATIBLE_PUBLISH_AGE=allow cargo update -p name --precise 1.2.3` takes it.
   The pull request shows both. The line goes once the version is old enough.
 
+## Merging by itself
+
+- **Renovate merges its own pull requests, once every check passed** (`platformAutomerge` is off in `renovate.json`).
+  GitHub's auto-merge waits for the required checks alone, and `cargo audit`, `cargo deny` and `crate age` cannot be
+  required: `audit.yml` runs only when a dependency file changes, and a required check that never runs blocks a merge.
+
 ## Actions
 
 - An action is pinned to its commit, with its version beside it, never to a tool's own branch or tag where the action
