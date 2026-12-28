@@ -10,7 +10,7 @@ set -euo pipefail
 readonly TITLE='^chore\(main\): release studio-worker ([0-9]+\.[0-9]+\.[0-9]+)$'
 readonly PENDING='autorelease: pending' TAGGED='autorelease: tagged'
 readonly POLL_SECONDS="${POLL_SECONDS:-30}"
-# The CUDA build takes 95 minutes, and release.yml builds it again before it publishes anything.
+# The CUDA build takes about 50 minutes, and release.yml builds it again before it publishes anything.
 readonly NOT_AWAITED='^CUDA variant'
 
 # The pulls API, not `gh pr list --label`: that asks the search index, which does not know a PR that
