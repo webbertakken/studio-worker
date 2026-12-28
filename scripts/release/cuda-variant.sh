@@ -83,12 +83,15 @@ share_objects() {
 }
 
 objects() {
+  local made
   export CUDA_SHARE="${1:?usage: objects <n>/<of>}"
   share_objects
   # llama.cpp is compiled by a build script, which `check` runs too; nothing is linked, so the empty
   # objects of the other shares do no harm.
   run_cargo check
-  log "share ${CUDA_SHARE}: $(find "$CUDA_OBJECTS" -name '*.o' | wc -l) objects, $(du -sh "$CUDA_OBJECTS" | cut -f1)"
+  made="$(find "$CUDA_OBJECTS" -name '*.o' | wc -l)"
+  [ "$made" -gt 0 ] || die "share ${CUDA_SHARE} made no object: did cargo find llama.cpp built already?"
+  log "share ${CUDA_SHARE}: ${made} objects, $(du -sh "$CUDA_OBJECTS" | cut -f1)"
 }
 
 build() {

@@ -23,9 +23,8 @@ if [ -z "$object" ] || [ ! -f "$file" ] || [ "$sources" = "$file/ggml-cuda" ]; t
   exec "$@"
 fi
 
-# The same code by the same command is the same object. Cargo names the build folder by a hash that
-# differs between `check` and `build`.
-key="$({ printf '%s\n' "$@" | sed -E 's/(llama-cpp-sys-2)-[0-9a-f]{16}/\1/g' && cat "$file"; } | sha256sum | cut -d' ' -f1)"
+# The same code by the same command, in the same folder, is the same object.
+key="$({ printf '%s\n' "$PWD" "$@" && cat "$file"; } | sha256sum | cut -d' ' -f1)"
 kept="$CUDA_OBJECTS/$key"
 mkdir -p "$CUDA_OBJECTS"
 
