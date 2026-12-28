@@ -19,7 +19,9 @@ for ((i = 0; i < $#; i++)); do
 done
 sources="${file%/ggml-cuda/*}/ggml-cuda"
 # CMake tries the compiler on files of its own.
-[ -n "$object" ] && [ -f "$file" ] && [ "$sources" != "$file/ggml-cuda" ] || exec "$@"
+if [ -z "$object" ] || [ ! -f "$file" ] || [ "$sources" = "$file/ggml-cuda" ]; then
+  exec "$@"
+fi
 
 # The same code by the same command is the same object. Cargo names the build folder by a hash that
 # differs between `check` and `build`.
