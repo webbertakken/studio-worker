@@ -1428,27 +1428,27 @@ pub fn summarize_capabilities(caps: &WorkerCapabilities) -> String {
 /// the GPU VRAM the worker actually detected.
 ///
 /// The studio matches jobs to a worker purely by its advertised
-/// `vram_threshold_gb`, so a threshold set above the card's real
-/// capacity — e.g. the default 12 GB on an 8 GB consumer GPU — makes the
-/// worker accept jobs its GPU can't fit: they load, exhaust VRAM, and
-/// fail with an OOM the operator then has to trace back to a config
-/// value.  Surfacing it on the handshake (one line next to the
-/// capability summary) turns a silent OOM-on-claim into an actionable
-/// "lower your threshold" breadcrumb.
+/// `vram_threshold_gb`, so with a threshold above the card's real
+/// capacity (e.g. the default 12 GB on an 8 GB consumer GPU) it offers
+/// jobs the GPU can't fit, and admission refuses every one of them.
+/// The warning on the handshake, next to the capability summary, tells
+/// the operator which config value to lower.
 ///
 /// Only fires when the VRAM probe returned a real positive total: a
 /// detected 0 GB means the probe failed (no `nvidia-smi` / sysfs tree,
 /// or a non-NVIDIA GPU we can't size), where the threshold is the only
 /// capacity signal we have and second-guessing it would be wrong.  The
-/// boundary is strict (`threshold > total`), so a threshold that exactly
-/// matches the card stays silent.  Pure so the wording + boundary are
+/// two are compared as the warning prints them, to a tenth of a GB: a
+/// card reports a little less than it is sold as (11.994 GB for 12), and
+/// its owner sets the size on the box.  Pure so the wording + boundary are
 /// unit-tested without a live GPU.
 pub fn vram_threshold_warning(caps: &WorkerCapabilities) -> Option<String> {
-    if caps.vram_total_gb > 0.0 && caps.vram_threshold_gb > caps.vram_total_gb {
+    let tenths = |gb: f32| (gb * 10.0).round();
+    if caps.vram_total_gb > 0.0 && tenths(caps.vram_threshold_gb) > tenths(caps.vram_total_gb) {
         Some(format!(
             "configured VRAM threshold {:.1}GB exceeds detected GPU VRAM {:.1}GB; \
-             the studio may offer jobs larger than this card can fit and they will \
-             OOM on load — lower vram_threshold_gb to at or below {:.1}GB",
+             the studio may offer jobs larger than this card can fit, which this worker \
+             turns away; lower vram_threshold_gb to at or below {:.1}GB",
             caps.vram_threshold_gb, caps.vram_total_gb, caps.vram_total_gb
         ))
     } else {
@@ -2038,9 +2038,8 @@ mod tests {
     #[test]
     fn vram_threshold_warning_flags_threshold_above_detected_vram() {
         // The default 12 GB threshold on an 8 GB card: the studio will
-        // offer up-to-12 GB jobs this GPU can't fit, and they OOM on
-        // load.  The breadcrumb must name both numbers and the config
-        // key the operator has to lower.
+        // offer up-to-12 GB jobs this GPU can't fit.  The breadcrumb must
+        // name both numbers and the config key the operator has to lower.
         let warning = vram_threshold_warning(&caps_with_vram(8.0, 12.0))
             .expect("threshold above detected VRAM must warn");
         assert!(warning.contains("12.0"), "missing threshold in: {warning}");
@@ -2065,6 +2064,22 @@ mod tests {
         // The boundary is strict: a threshold that exactly matches the
         // card fits, so it stays silent.
         assert!(vram_threshold_warning(&caps_with_vram(12.0, 12.0)).is_none());
+    }
+
+    #[test]
+    fn vram_threshold_warning_takes_a_card_at_the_size_it_is_sold_as() {
+        // What `nvidia-smi` reports for a 12, a 16 and a 24 GB card.
+        for (detected, sold_as) in [(11.994141, 12.0), (15.992188, 16.0), (23.988281, 24.0)] {
+            let warning = vram_threshold_warning(&caps_with_vram(detected, sold_as));
+            assert_eq!(warning, None);
+        }
+        assert!(vram_threshold_warning(&caps_with_vram(11.994141, 12.1)).is_some());
+    }
+
+    #[test]
+    fn vram_threshold_warning_says_the_jobs_are_turned_away() {
+        let warning = vram_threshold_warning(&caps_with_vram(8.0, 12.0)).unwrap();
+        assert!(warning.contains("turns away"), "got: {warning}");
     }
 
     #[test]
