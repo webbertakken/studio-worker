@@ -45,6 +45,11 @@ jobs:
           fi
           grep -q 'gh release create.* --verify-tag' "$release"
 
+      - name: The CUDA build shares its files among machines
+        run: |
+          shellcheck scripts/release/cuda-variant.sh scripts/release/cuda-objects.sh scripts/release/test-cuda-objects.sh
+          scripts/release/test-cuda-objects.sh
+
       - name: Install dist
         shell: bash
         run: |

@@ -91,13 +91,22 @@ GPU.
 
 [`build-cuda.yml`](../../.github/workflows/build-cuda.yml) runs on release tags (a cargo-dist
 `local-artifacts-jobs` entry) and on pull requests that touch `Cargo.toml`, `Cargo.lock`,
-`rust-toolchain.toml`, the workflow or `scripts/release/`. It installs the CUDA compiler and
-static libraries from NVIDIA's apt repository (no driver), then runs
+`rust-toolchain.toml`, the workflow or `scripts/release/`. A release PR only raises the version, so
+it builds none.
+
+Nearly all the time goes into llama.cpp's 143 CUDA files, each compiled for every architecture. Four
+machines (`device-code`) compile a quarter each, and `build-cuda` waits for their objects. Every machine runs
 [`scripts/release/cuda-variant.sh`](../../scripts/release/cuda-variant.sh):
 
+- `toolkit`: the CUDA compiler and static libraries from NVIDIA's apt repository (no driver).
+- `objects <n>/<of>`: this machine's share. `cargo check` runs llama.cpp's build, and CMake starts
+  [`cuda-objects.sh`](../../scripts/release/cuda-objects.sh) before `nvcc`. It keeps the objects of
+  the share in `$CUDA_OBJECTS` and leaves the other files empty.
 - `build`: `cargo build --profile dist --locked` with cargo-dist's release features plus `cuda`,
   and `CMAKE_CUDA_ARCHITECTURES` + `CUDAARCHS` set to the list above. Both only take effect on a
-  fresh CMake build dir: a stale `target/.../llama-cpp-sys-2-*/out/build` keeps its old list.
+  fresh CMake build dir: a stale `target/.../llama-cpp-sys-2-*/out/build` keeps its old list. An
+  object from `$CUDA_OBJECTS` is taken only when the same command compiled the same file. A file without one
+  is compiled here, and the job warns how many there were.
 - `verify`: fails unless ggml's static library holds exactly the expected SASS and PTX, the binary
   links `libcuda.so.1` and no CUDA toolkit library, and `--version` runs (against the driver stub).
 - `package`: `studio-worker-x86_64-unknown-linux-gnu-cuda.tar.xz` in cargo-dist's layout (one
