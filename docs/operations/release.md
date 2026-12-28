@@ -94,7 +94,7 @@ GPU.
 `rust-toolchain.toml`, the workflow or `scripts/release/`. A release PR only raises the version, so
 it builds none.
 
-Nearly all the time goes into llama.cpp's 143 CUDA files, each compiled for every architecture. Four
+Nearly all the time goes into llama.cpp's 144 CUDA files, each compiled for every architecture. Four
 machines (`device-code`) compile a quarter each, and `build-cuda` waits for their objects. Every machine runs
 [`scripts/release/cuda-variant.sh`](../../scripts/release/cuda-variant.sh):
 
@@ -112,8 +112,10 @@ machines (`device-code`) compile a quarter each, and `build-cuda` waits for thei
 - `package`: `studio-worker-x86_64-unknown-linux-gnu-cuda.tar.xz` in cargo-dist's layout (one
   top-level directory: the binary, `CHANGELOG.md`, `LICENSE`, `README.md`) and its `.sha256`.
 
-Measured on GitHub's `ubuntu-22.04` runner (4 vCPU): 85 minutes to compile, 2 to compress, about
-95 for the whole job, which therefore sets the pace of a release (the CPU builds take about 25).
+Measured on GitHub's `ubuntu-22.04` runners (4 vCPU): 17 to 32 minutes for a share, then 16 for
+`build-cuda` (11 to compile, 2 to compress). A whole release takes about 52 minutes, and this variant sets
+its pace. The slowest of the other builds, the Intel Mac's, takes 30.
+
 Performance, on an RTX 4090 with `qwen3.5-0.8b` loaded, for a 3,616-token prompt and 64 tokens
 out: 0.28-0.33 s with this build, 13.5 s with the CPU build of the same release.
 
