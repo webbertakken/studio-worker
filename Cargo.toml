@@ -319,7 +319,7 @@ targets = [
 # llama's; image stays sd-cli (subprocess) to avoid the same clash.
 features = ["llama", "video", "tts", "image-onnx", "stt-stream"]
 # PR checks run plan-only to catch issues early
-pr-run-mode = "upload"
+pr-run-mode = "plan"
 # The CUDA variant of the x86_64 Linux binary (.github/workflows/build-cuda.yml), attached to
 # the release beside cargo-dist's archives.  Docs: docs/operations/release.md#cuda-variant
 local-artifacts-jobs = ["./build-cuda"]

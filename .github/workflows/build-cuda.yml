@@ -17,6 +17,13 @@ on:
       plan:
         required: true
         type: string
+  pull_request:
+    paths:
+      - Cargo.toml
+      - Cargo.lock
+      - rust-toolchain.toml
+      - .github/workflows/build-cuda.yml
+      - scripts/release/**
 
 permissions:
   contents: read
