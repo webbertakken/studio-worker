@@ -333,6 +333,13 @@ allow-dirty = ["ci"]
 [workspace.metadata.dist.github-custom-runners]
 aarch64-apple-darwin = "macos-15"
 
-# No `[workspace.metadata.dist.dependencies]`: llama.cpp needs cmake and a C/C++ toolchain, and every
-# release runner ships both.  Homebrew has no ready-made cmake for Intel Macs, so asking for it there
-# compiled cmake itself, for 18 to 34 minutes a release.
+# System build deps cargo-dist installs on the release runners.
+# llama-cpp-2 builds llama.cpp via cmake + a C/C++ toolchain.
+[workspace.metadata.dist.dependencies.apt]
+cmake = '*'
+
+[workspace.metadata.dist.dependencies.homebrew]
+cmake = '*'
+
+[workspace.metadata.dist.dependencies.chocolatey]
+cmake = '*'
