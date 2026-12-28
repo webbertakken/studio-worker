@@ -1174,21 +1174,105 @@ async fn ws_session_announces_and_runs_sound_only_once_the_operator_switches_it_
         .expect("session loop timed out");
 }
 
+/// docs/runtime/gpu-slot.md: the worker says in its hello and heartbeats that other work holds the gpu,
+/// so the studio offers it nothing, and that it is free again on the first heartbeat after.
+#[tokio::test]
+async fn ws_session_says_while_other_work_holds_the_gpu() {
+    let home = tempfile::tempdir().unwrap();
+    let agent = hold_the_gpu_slot(home.path());
+    let observers = WorkerObservers {
+        gpu_pool: studio_worker::gpu_slot::GpuPool::at(home.path().to_path_buf()),
+        ..WorkerObservers::default()
+    };
+    let ui_logs = observers.recent_logs.clone();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let ws_addr = listener.local_addr().unwrap();
+
+    let server = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await?;
+        let mut ws = tokio_tungstenite::accept_hdr_async(stream, echo_subprotocol).await?;
+        let frames = collect_frames(&mut ws, &["hello"]).await?;
+        assert_eq!(frames["hello"]["capabilities"]["gpuHeldByOthers"], true);
+        ws.send(Message::Text(
+            json!({"type":"welcome","workerId":"w-test","serverTime":"now"})
+                .to_string()
+                .into(),
+        ))
+        .await?;
+        let frames = collect_frames(&mut ws, &["heartbeat"]).await?;
+        assert_eq!(frames["heartbeat"]["capabilities"]["gpuHeldByOthers"], true);
+
+        std::fs::remove_file(&agent)?;
+        loop {
+            let frames = collect_frames(&mut ws, &["heartbeat"]).await?;
+            if frames["heartbeat"]["capabilities"]["gpuHeldByOthers"] == false {
+                break;
+            }
+        }
+        ws.close(None).await?;
+        Ok::<_, anyhow::Error>(())
+    });
+
+    let cfg = Config {
+        api_base_url: format!("http://{ws_addr}"),
+        worker_id: Some("w-test".into()),
+        auth_token: Some("tok-test".into()),
+        ws_reconnect_attempts: Some(1),
+        ..Config::default()
+    };
+    let stop = Arc::new(AtomicBool::new(false));
+    let session = tokio::spawn(spawn_ws_session(
+        config::shared(cfg),
+        stop.clone(),
+        Arc::new(Mutex::new(Vec::<LogEntry>::new())),
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(AtomicBool::new(false)),
+        observers,
+        SessionSchedule::fast_for_tests(),
+    ));
+    tokio::time::timeout(TIMEOUT, server)
+        .await
+        .expect("server timed out")
+        .expect("server task panicked")
+        .expect("server returned err");
+    stop.store(true, std::sync::atomic::Ordering::SeqCst);
+    let _ = tokio::time::timeout(Duration::from_secs(5), session)
+        .await
+        .expect("session loop timed out");
+
+    let said: Vec<String> = ui_logs.lock().iter().map(|e| e.message.clone()).collect();
+    let about_the_pool: Vec<&String> = said.iter().filter(|m| m.contains("gpu pool")).collect();
+    assert_eq!(
+        about_the_pool,
+        [
+            "asking for no jobs: the gpu pool is full (Pixal3D 1024)",
+            "asking for jobs again: the gpu pool has a free slot"
+        ]
+    );
+}
+
+/// An agent's job, taken by this (live) process, already holding the one slot of the gpu pool under
+/// `spinner_home`; answers its ticket, whose removal frees the slot.
+fn hold_the_gpu_slot(spinner_home: &std::path::Path) -> std::path::PathBuf {
+    let pool_dir = spinner_home.join("slots").join("gpu");
+    std::fs::create_dir_all(&pool_dir).unwrap();
+    let ticket = pool_dir.join(format!("000000000000001-{}-agent.json", std::process::id()));
+    let body = json!({
+        "pid": std::process::id(), "pool": "gpu", "label": "Pixal3D 1024", "holder": "spinner slot",
+        "command": "bash run.sh", "cwd": "/tmp", "takenAtMs": 1, "takerStart": "", "attached": false,
+        "heldSinceMs": 1
+    });
+    std::fs::write(&ticket, body.to_string()).unwrap();
+    ticket
+}
+
 /// docs/runtime/gpu-slot.md: a studio offer takes the machine's gpu slot only when one is free; while
 /// an agent holds it the offer goes back as `busy`, and once it is free the job runs holding a ticket.
 #[tokio::test]
 async fn ws_session_turns_offers_away_while_the_gpu_pool_is_full() {
     let home = tempfile::tempdir().unwrap();
     let pool_dir = home.path().join("slots").join("gpu");
-    std::fs::create_dir_all(&pool_dir).unwrap();
-    // An agent's job, taken by this (live) process, already holding the one slot.
-    let agent = pool_dir.join(format!("000000000000001-{}-agent.json", std::process::id()));
-    let agent_body = json!({
-        "pid": std::process::id(), "pool": "gpu", "label": "Pixal3D 1024", "holder": "spinner slot",
-        "command": "bash run.sh", "cwd": "/tmp", "takenAtMs": 1, "takerStart": "", "attached": false,
-        "heldSinceMs": 1
-    });
-    std::fs::write(&agent, agent_body.to_string()).unwrap();
+    let agent = hold_the_gpu_slot(home.path());
     let observers = WorkerObservers {
         gpu_pool: studio_worker::gpu_slot::GpuPool::at(home.path().to_path_buf()),
         ..WorkerObservers::default()

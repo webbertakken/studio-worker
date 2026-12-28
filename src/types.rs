@@ -619,6 +619,10 @@ pub struct WorkerCapabilities {
     /// Experimental: take studio work only while the person is away.
     #[serde(rename = "onlyWhenIdle", default)]
     pub only_when_idle: bool,
+    /// Other work on this machine holds its GPU, so every offer would be turned away; the studio
+    /// offers nothing meanwhile (docs/runtime/gpu-slot.md).
+    #[serde(rename = "gpuHeldByOthers", default)]
+    pub gpu_held_by_others: bool,
     /// Whether the person is using this computer; absent while unknown.
     #[serde(
         rename = "userPresence",

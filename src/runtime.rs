@@ -1374,6 +1374,8 @@ pub fn build_capabilities_announcing(
         auto_update: true,
         start_minimised: cfg.start_minimised,
         only_when_idle: cfg.only_when_idle,
+        // The session reads the gpu pool as it says so.
+        gpu_held_by_others: false,
         user_presence: presence,
         supported_models,
         task_inputs: crate::types::task_inputs(&task_kinds),

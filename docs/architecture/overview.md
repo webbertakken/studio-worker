@@ -339,6 +339,8 @@ Each `register-request` carries a full
 - `vramThresholdGb` (operator-set max GB per claim)
 - `autoEnabled`, `autoStart`, `autoUpdate`, `startMinimised`, `onlyWhenIdle` (operator toggles)
 - `userPresence` (`idle` / `active`, absent while unknown; see [user presence](../runtime/user-presence.md))
+- `gpuHeldByOthers` (other work holds the machine's gpu slot; see [gpu slot](../runtime/gpu-slot.md); always `false`
+  here, a session's `hello` and heartbeats say it)
 - `supportedModels` (flat list across all task kinds)
 - `taskKinds` (image / llm / audio_stt / audio_tts / video / mesh / svg / model_convert / sound / music): only
   the kinds the studio offers (`TaskKind::STUDIO`), less a kind behind the operator's switch (`sound`,

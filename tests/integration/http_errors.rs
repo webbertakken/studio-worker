@@ -23,6 +23,7 @@ fn caps() -> WorkerCapabilities {
         auto_update: true,
         start_minimised: true,
         only_when_idle: false,
+        gpu_held_by_others: false,
         user_presence: None,
         supported_models: vec![],
         task_kinds: vec![],
