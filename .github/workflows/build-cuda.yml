@@ -43,7 +43,6 @@ jobs:
   device-code:
     # A release PR only raises the version, and release.yml builds this again before it publishes.
     if: ${{ !startsWith(github.head_ref, 'release-please--') }}
-    # ship-release.sh waits for no check whose name starts with "CUDA variant".
     name: CUDA variant, device code ${{ matrix.share }}
     # The runner of the build below: an object is taken only when the same command made it.
     runs-on: ubuntu-22.04

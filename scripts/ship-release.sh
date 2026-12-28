@@ -10,8 +10,6 @@ set -euo pipefail
 readonly TITLE='^chore\(main\): release studio-worker ([0-9]+\.[0-9]+\.[0-9]+)$'
 readonly PENDING='autorelease: pending' TAGGED='autorelease: tagged'
 readonly POLL_SECONDS="${POLL_SECONDS:-30}"
-# The CUDA build takes about 50 minutes, and release.yml builds it again before it publishes anything.
-readonly NOT_AWAITED='^CUDA variant'
 
 # The pulls API, not `gh pr list --label`: that asks the search index, which does not know a PR that
 # release-please labelled a second ago.
@@ -46,11 +44,10 @@ tag_merged() {
   done <<<"$merged"
 }
 
-awaited_checks() { # commit -> name<TAB>status<TAB>conclusion
+checks_of() { # commit -> name<TAB>status<TAB>conclusion
   GH_TOKEN="${CHECKS_TOKEN:-$GH_TOKEN}" gh api --paginate \
     "repos/$GITHUB_REPOSITORY/commits/$1/check-runs?per_page=100" \
-    --jq '.check_runs[] | [.name, .status, .conclusion // "-"] | @tsv' |
-    grep -Ev "$NOT_AWAITED" || true
+    --jq '.check_runs[] | [.name, .status, .conclusion // "-"] | @tsv'
 }
 
 merge_open() {
@@ -64,7 +61,7 @@ merge_open() {
   while :; do
     # The pause comes first: checks take a moment to appear after a push.
     sleep "$POLL_SECONDS"
-    checks="$(awaited_checks "$head")"
+    checks="$(checks_of "$head")" || { echo "GitHub did not list the checks; asking again" >&2; continue; }
     failed="$(awk -F'\t' '$2 == "completed" && $3 !~ /^(success|skipped|neutral)$/' <<<"$checks")"
     [ -z "$failed" ] || { printf 'not merged, failed checks:\n%s\n' "$failed" >&2; exit 1; }
     if [ -n "$checks" ] && ! awk -F'\t' '$2 != "completed" { open = 1 } END { exit !open }' <<<"$checks"; then
