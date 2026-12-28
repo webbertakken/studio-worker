@@ -33,7 +33,7 @@ use crate::runtime::{
     wait_with_stop, CurrentJob, HeartbeatOutcome, HeartbeatStatus, JobOutcome, JobSource,
     SessionState, WorkerObservers,
 };
-use crate::types::{LogEntry, TaskResult};
+use crate::types::{LogEntry, TaskResult, WorkerCapabilities};
 use crate::ws::client::{connect, WsClientError, WsResult, WsSender};
 use crate::ws::held_job::{HeldJob, Reunion, SessionId, Studio, Told};
 use crate::ws::types::{HelloFrame, JobOfferClaim, WorkerInbound, WorkerOutbound};
@@ -522,13 +522,17 @@ async fn run_one_session(
     // Send hello with the current capabilities.
     let engine = (schedule.build_engine)(&cfg.lock())?;
     let announcing = crate::runtime::announced(&observers.catalog.lock());
-    let capabilities = crate::runtime::build_capabilities_announcing(
-        &cfg.lock(),
-        &*engine,
-        !paused.load(Ordering::SeqCst),
-        *observers.user_presence.lock(),
-        &announcing,
-    );
+    let gpu_held_by_others = gpu_holders(&observers.gpu_pool).await.is_some();
+    let capabilities = WorkerCapabilities {
+        gpu_held_by_others,
+        ..crate::runtime::build_capabilities_announcing(
+            &cfg.lock(),
+            &*engine,
+            !paused.load(Ordering::SeqCst),
+            *observers.user_presence.lock(),
+            &announcing,
+        )
+    };
     // Record exactly what we're about to advertise so the worker's logs
     // (and the studio's shipped-log view) show the offered kinds /
     // models / VRAM budget — otherwise the handshake is opaque and
@@ -1061,17 +1065,12 @@ async fn take_offer_slot(
             return Some(None);
         }
     };
-    let held_by = if holders.is_empty() {
-        "Spinner's gaming mode is on".to_string()
-    } else {
-        holders.join(", ")
-    };
     push_log_with_observers(
         &ctx.logs,
         Some(&ctx.observers),
         "info",
         "ws",
-        &format!("rejecting offer {job_id}: the gpu pool is full ({held_by})"),
+        &format!("rejecting offer {job_id}: {}", pool_is_full(&holders)),
         Some(job_id.to_string()),
     );
     spawn_reject_offer(
@@ -1083,6 +1082,28 @@ async fn take_offer_slot(
         crate::ws::types::RejectCode::Busy,
     );
     None
+}
+
+/// Who holds the machine's gpu, this worker's own jobs apart, while an offer would be turned away for
+/// it.  Reads the pool's files, so off the async threads.
+async fn gpu_holders(pool: &crate::gpu_slot::GpuPool) -> Option<Vec<String>> {
+    let pool = pool.clone();
+    match tokio::task::spawn_blocking(move || pool.held_by_others()).await {
+        Ok(holders) => holders,
+        Err(err) => {
+            warn!(target: "studio_worker::gpu_slot", error = %err, "gpu slot: the look at the pool panicked; asking for jobs");
+            None
+        }
+    }
+}
+
+fn pool_is_full(holders: &[String]) -> String {
+    let held_by = if holders.is_empty() {
+        "Spinner's gaming mode is on".to_string()
+    } else {
+        holders.join(", ")
+    };
+    format!("the gpu pool is full ({held_by})")
 }
 
 /// Admit a studio offer through the model host, which counts the models it holds loaded.  Without a
@@ -1485,6 +1506,7 @@ fn spawn_heartbeat_pump(
         // tick never logs a spurious transition; only genuine operator
         // toggles during the session ship a breadcrumb.
         let mut last_paused = paused.load(Ordering::SeqCst);
+        let mut last_holders: Option<Vec<String>> = None;
         loop {
             interval.tick().await;
             if stop.load(Ordering::SeqCst) {
@@ -1499,19 +1521,28 @@ fn spawn_heartbeat_pump(
                 push_log_with_observers(&logs, Some(&observers), "info", "ws", message, None);
             }
             last_paused = now_paused;
+            let holders = gpu_holders(&observers.gpu_pool).await;
+            if let Some(message) = gpu_held_breadcrumb(&last_holders, &holders) {
+                push_log_with_observers(&logs, Some(&observers), "info", "ws", &message, None);
+            }
+            let gpu_held_by_others = holders.is_some();
+            last_holders = holders;
             // Rebuild the snapshot from the live config so operator
             // edits (VRAM threshold, auto-start) propagate on the
             // next tick instead of on the next reconnect.
             let presence = *observers.user_presence.lock();
             // The operator's switches too: switching a sound model on announces `sound`.
             let announcing = crate::runtime::announced(&observers.catalog.lock());
-            let caps = crate::runtime::build_capabilities_announcing(
-                &cfg.lock(),
-                &*engine,
-                !now_paused,
-                presence,
-                &announcing,
-            );
+            let caps = WorkerCapabilities {
+                gpu_held_by_others,
+                ..crate::runtime::build_capabilities_announcing(
+                    &cfg.lock(),
+                    &*engine,
+                    !now_paused,
+                    presence,
+                    &announcing,
+                )
+            };
             let current_job_id = heartbeat_current_job_id(&observers);
             if let Err(e) = sender
                 .send(&WorkerInbound::Heartbeat {
@@ -1815,6 +1846,16 @@ fn pause_transition_breadcrumb(prev: bool, now: bool) -> Option<&'static str> {
     }
 }
 
+/// The log line for the heartbeat on which other work took the machine's gpu, or gave it back:
+/// nothing is offered meanwhile, so no refusal tells why this worker does nothing.
+fn gpu_held_breadcrumb(prev: &Option<Vec<String>>, now: &Option<Vec<String>>) -> Option<String> {
+    match (prev, now) {
+        (None, Some(holders)) => Some(format!("asking for no jobs: {}", pool_is_full(holders))),
+        (Some(_), None) => Some("asking for jobs again: the gpu pool has a free slot".into()),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1826,6 +1867,26 @@ mod tests {
         // successful accept / reject send must not add per-job noise.
         assert!(offer_response_breadcrumb("accept", "j-1", &Ok(())).is_none());
         assert!(offer_response_breadcrumb("reject", "j-2", &Ok(())).is_none());
+    }
+
+    #[test]
+    fn the_log_says_once_when_other_work_takes_the_gpu_and_once_when_it_is_free() {
+        let agent = Some(vec!["Pixal3D 1024".to_string()]);
+        let next = Some(vec!["qwen lora".to_string()]);
+        assert_eq!(
+            gpu_held_breadcrumb(&None, &agent).as_deref(),
+            Some("asking for no jobs: the gpu pool is full (Pixal3D 1024)")
+        );
+        assert_eq!(
+            gpu_held_breadcrumb(&None, &Some(vec![])).as_deref(),
+            Some("asking for no jobs: the gpu pool is full (Spinner's gaming mode is on)")
+        );
+        assert_eq!(
+            gpu_held_breadcrumb(&agent, &None).as_deref(),
+            Some("asking for jobs again: the gpu pool has a free slot")
+        );
+        assert_eq!(gpu_held_breadcrumb(&agent, &next), None);
+        assert_eq!(gpu_held_breadcrumb(&None, &None), None);
     }
 
     // (worker-reservation exclusivity now lives in `job_gate::tests`.)

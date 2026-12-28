@@ -4,7 +4,8 @@
 //! A pool is a folder of ticket files (`~/.spinner/slots/gpu/`); the live tickets in name order are
 //! the line, and the first `slots` of them hold the pool.  A studio offer takes a slot only when one
 //! is free at once ([`GpuPool::offer`]); a local request waits in line ([`GpuPool::wait`]).  Either
-//! way the job holds a [`GpuTicket`] whose `Drop` gives it back.
+//! way the job holds a [`GpuTicket`] whose `Drop` gives it back.  [`GpuPool::held_by_others`] tells
+//! the studio beforehand that an offer would be turned away.
 
 use std::fs;
 use std::io::Write;
@@ -87,6 +88,8 @@ struct Entry {
     name: String,
     held: bool,
     label: String,
+    /// The ticket of a job this daemon runs.
+    ours: bool,
 }
 
 /// Who holds the pool's slots and who waits, in ticket order (Spinner's `lineOf`): a ticket that
@@ -146,6 +149,24 @@ fn slots_from(config: Option<&str>, gpus: usize) -> usize {
 fn gaming_mode_from(text: Option<&str>) -> bool {
     text.and_then(|text| serde_json::from_str::<serde_json::Value>(text).ok())
         .is_some_and(|value| value.get("enabled") == Some(&serde_json::Value::Bool(false)))
+}
+
+/// What the pool gives out now.
+struct Capacity {
+    /// Spinner's gaming mode is on, which leaves no slot.
+    gaming: bool,
+    slots: usize,
+}
+
+fn capacity_of(home: &Path) -> Capacity {
+    let read = |name: &str| fs::read_to_string(home.join(name)).ok();
+    let gaming = gaming_mode_from(read("local-llm-enabled.json").as_deref());
+    let slots = if gaming {
+        0
+    } else {
+        slots_from(read("slots.json").as_deref(), gpu_count())
+    };
+    Capacity { gaming, slots }
 }
 
 /// Whether the process a ticket names is still that process (Spinner's `isTaker`): `now` is the
@@ -323,6 +344,13 @@ impl GpuPool {
         self.spinner_home.is_some()
     }
 
+    /// The labels of the other work that would have a studio offer turned away now (none of them in
+    /// Spinner's gaming mode), or `None` while an offer gets a slot.  This daemon's own jobs are no
+    /// other work: the slot is free again as they end.  Leaves no ticket.
+    pub fn held_by_others(&self) -> Option<Vec<String>> {
+        held_by_others(self.spinner_home.as_ref()?, &Proc)
+    }
+
     /// A studio offer's slot: taken only when one is free at once.
     pub fn offer(&self, label: &str) -> OfferSlot {
         let Some(home) = &self.spinner_home else {
@@ -352,6 +380,26 @@ impl GpuPool {
             }
         }
     }
+}
+
+/// See [`GpuPool::held_by_others`].  An offer's ticket is the last in line, so it holds a slot only
+/// while the line is shorter than the slots.
+fn held_by_others(home: &Path, table: &dyn ProcessTable) -> Option<Vec<String>> {
+    let others: Vec<Entry> = match read_line(&home.join("slots").join(POOL), "", table) {
+        Ok(entries) => entries.into_iter().filter(|e| !e.ours).collect(),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(err) => {
+            // An offer runs without a ticket then, and warns of it.
+            tracing::debug!(target: TRACE_TARGET, error = %err, "gpu slot: cannot read the gpu pool");
+            return None;
+        }
+    };
+    let Capacity { slots, .. } = capacity_of(home);
+    if others.len() < slots {
+        return None;
+    }
+    let (holders, _) = line_of(&others, slots);
+    Some(holders.iter().map(|e| e.label.clone()).collect())
 }
 
 /// Write a ticket in the pool, then hold a slot, wait for one, or give the ticket back.
@@ -405,19 +453,7 @@ fn take(
     let mut said = started;
     let mut waited = false;
     loop {
-        let gaming = gaming_mode_from(
-            fs::read_to_string(home.join("local-llm-enabled.json"))
-                .ok()
-                .as_deref(),
-        );
-        let slots = if gaming {
-            0
-        } else {
-            slots_from(
-                fs::read_to_string(home.join("slots.json")).ok().as_deref(),
-                gpu_count(),
-            )
-        };
+        let Capacity { gaming, slots } = capacity_of(home);
         let entries = match read_line(&dir, &name, table) {
             Ok(entries) => entries,
             Err(err) => {
@@ -496,6 +532,9 @@ fn read_line(dir: &Path, own: &str, table: &dyn ProcessTable) -> std::io::Result
             let live = name == own || lease_live(&name, body.as_ref(), table);
             live.then(|| Entry {
                 held: body.as_ref().is_some_and(|b| b.held_since_ms.is_some()),
+                ours: body
+                    .as_ref()
+                    .is_some_and(|b| b.pid == std::process::id() && b.holder == HOLDER),
                 label: body.map(|b| b.label).unwrap_or_default(),
                 name,
             })
@@ -669,6 +708,7 @@ mod tests {
             name: name.into(),
             held,
             label: name.into(),
+            ours: false,
         }
     }
 
@@ -903,6 +943,86 @@ mod tests {
             panic!("gaming mode leaves no free slot");
         };
         assert!(holders.is_empty());
+    }
+
+    /// The pool's answer before an offer comes, beside what an offer would get.
+    fn held(home: &tempfile::TempDir, table: &Table) -> Option<Vec<String>> {
+        let said = held_by_others(home.path(), table);
+        let offered = take(home.path(), "x", Waiting::Never, table, QUICK);
+        assert_eq!(said.is_some(), matches!(offered, Taking::Full(_)));
+        said
+    }
+
+    #[test]
+    fn a_pool_an_agent_holds_is_held_by_others_until_the_slot_is_free() {
+        let ticket = "000000000000001-7-aa.json";
+        let home = home_with(&[(ticket, body(7, "Pixal3D 1024", "50", true))]);
+        let table = Table::with_self().running(7, "50");
+        assert_eq!(held(&home, &table), Some(vec!["Pixal3D 1024".to_string()]));
+        assert_eq!(tickets_in(&home), [ticket], "a look leaves no ticket");
+
+        fs::remove_file(pool_dir(&home).join(ticket)).unwrap();
+        assert_eq!(held(&home, &table), None);
+    }
+
+    #[test]
+    fn an_agent_waiting_for_its_first_look_already_holds_the_free_slot() {
+        let home = home_with(&[("000000000000001-7-aa.json", body(7, "next", "50", false))]);
+        let table = Table::with_self().running(7, "50");
+        assert_eq!(held(&home, &table), Some(vec!["next".to_string()]));
+    }
+
+    #[test]
+    fn a_ticket_whose_work_has_ended_is_no_other_work() {
+        let home = home_with(&[("000000000000001-7-aa.json", body(7, "gone", "50", true))]);
+        assert_eq!(held(&home, &Table::with_self()), None);
+    }
+
+    #[test]
+    fn gaming_mode_is_other_work_without_a_name() {
+        let home = tempfile::tempdir().unwrap();
+        fs::write(
+            home.path().join("local-llm-enabled.json"),
+            r#"{"enabled":false}"#,
+        )
+        .unwrap();
+        assert_eq!(held(&home, &Table::with_self()), Some(vec![]));
+    }
+
+    #[test]
+    fn this_workers_own_job_is_no_other_work() {
+        let home = home_with(&[]);
+        let table = Table::with_self().running(7, "50");
+        let Taking::Held(_job) = take(home.path(), "qwen image", Waiting::Never, &table, QUICK)
+        else {
+            panic!("a free pool must take the offer");
+        };
+        assert_eq!(held_by_others(home.path(), &table), None);
+
+        fs::write(
+            home.path().join("slots.json"),
+            r#"{"pools":{"gpu":{"slots":2}}}"#,
+        )
+        .unwrap();
+        let agent = pool_dir(&home).join("000000000000001-7-aa.json");
+        fs::write(
+            agent,
+            serde_json::to_string(&body(7, "agent", "50", true)).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            held_by_others(home.path(), &table),
+            None,
+            "a slot is free once the job ends"
+        );
+    }
+
+    #[test]
+    fn a_pool_that_cannot_be_read_or_is_absent_is_held_by_nobody() {
+        let home = tempfile::tempdir().unwrap();
+        fs::write(home.path().join("slots"), "a file where the folder goes").unwrap();
+        assert_eq!(held(&home, &Table::with_self()), None);
+        assert_eq!(GpuPool::absent().held_by_others(), None);
     }
 
     #[test]

@@ -26,6 +26,22 @@ The one-job gate ([`job_gate.rs`](../../src/job_gate.rs)) comes first: a second 
 still turned away at once, as `busy` or a 503.
 The gpu slot orders this worker against everything else on the machine.
 
+## Saying so before an offer comes
+
+The worker knows its answer to an offer before the studio asks, so it says it first.
+
+- The `capabilities` of its `hello` and of every heartbeat carry `gpuHeldByOthers`: `true` while an offer would be
+  turned away for the slot (`GpuPool::held_by_others`), `false` otherwise and on a machine without Spinner.
+- The studio offers nothing while it is `true`, and offers again on the first heartbeat (5 s) that says `false`.
+- An offer's ticket would be the last in line. So the gpu is held by others when their live tickets, waiting ones
+  included, are as many as the slots, and in gaming mode.
+- The tickets of this daemon's own jobs do not count: the slot frees as they end, and the studio offers the next job
+  at that moment, going by the last heartbeat.
+- A look writes no ticket. A pool that cannot be read is held by nobody, as an offer then runs without a ticket.
+- The worker log says when it starts and when it ends: `asking for no jobs: the gpu pool is full (Pixal3D 1024)`,
+  `asking for jobs again: the gpu pool has a free slot`. A change of holder in between adds no line.
+- An offer sent before the studio heard of it is still rejected as `busy`.
+
 ## The ticket
 
 The ticket is `~/.spinner/slots/gpu/<15-digit ms>-<daemon pid>-<random>.json`, written exclusively:

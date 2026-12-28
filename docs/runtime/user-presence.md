@@ -41,6 +41,7 @@ Inside `capabilities` on `hello` and every heartbeat (5 s):
 | `startMinimised` | **Start the window minimised** |
 | `onlyWhenIdle` | **Only utilise when I'm not using this computer** |
 | `userPresence` | `idle` or `active`; absent while unknown |
+| `gpuHeldByOthers` | other work on this machine holds its GPU ([gpu slot](gpu-slot.md#saying-so-before-an-offer-comes)) |
 
 ## Only when idle
 
