@@ -50,20 +50,43 @@ checks_of() { # commit -> name<TAB>status<TAB>conclusion
     --jq '.check_runs[] | [.name, .status, .conclusion // "-"] | @tsv'
 }
 
+# A check judges the merge with `main` as it was. release-please leaves the PR alone when `main` gained nothing for the
+# changelog, so what mended a check there would never reach it.
+catch_up() { # number, commit -> the PR's new commit; fails when the PR has all of `main` already
+  local behind head
+  behind="$(gh api "repos/$GITHUB_REPOSITORY/compare/main...$2" --jq .behind_by)" || return 1
+  [ "$behind" -gt 0 ] || return 1
+  gh api -X PUT "repos/$GITHUB_REPOSITORY/pulls/$1/update-branch" -f "expected_head_sha=$2" >/dev/null || return 1
+  for _ in 1 2 3 4 5; do
+    sleep "$POLL_SECONDS"
+    head="$(head_of "$1")" || continue
+    [ "$head" = "$2" ] || { echo "$head"; return; }
+  done
+  return 1
+}
+
+head_of() { gh pr view "$1" --repo "$GITHUB_REPOSITORY" --json headRefOid --jq .headRefOid; }
+
 merge_open() {
-  local number title head checks failed open
+  local number title head checks failed open newer
   open="$(release_prs open)"
   IFS=$'\t' read -r number _ title <<<"$open"
   [ -n "${number:-}" ] || { echo "no release PR is open"; return; }
   [[ "$title" =~ $TITLE ]] || { echo "PR $number is no release: $title" >&2; exit 1; }
-  head="$(gh pr view "$number" --repo "$GITHUB_REPOSITORY" --json headRefOid --jq .headRefOid)"
+  head="$(head_of "$number")"
   echo "waiting for the checks of PR $number ($title) at $head"
   while :; do
     # The pause comes first: checks take a moment to appear after a push.
     sleep "$POLL_SECONDS"
     checks="$(checks_of "$head")" || { echo "GitHub did not list the checks; asking again" >&2; continue; }
     failed="$(awk -F'\t' '$2 == "completed" && $3 !~ /^(success|skipped|neutral)$/' <<<"$checks")"
-    [ -z "$failed" ] || { printf 'not merged, failed checks:\n%s\n' "$failed" >&2; exit 1; }
+    if [ -n "$failed" ]; then
+      printf 'failed checks:\n%s\n' "$failed" >&2
+      newer="$(catch_up "$number" "$head")" || { echo 'not merged' >&2; exit 1; }
+      head="$newer"
+      echo "main moved on since: waiting for the checks at $head"
+      continue
+    fi
     if [ -n "$checks" ] && ! awk -F'\t' '$2 != "completed" { open = 1 } END { exit !open }' <<<"$checks"; then
       break
     fi

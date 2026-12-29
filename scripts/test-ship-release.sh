@@ -12,7 +12,9 @@ echo "$*" >>"$CALLS"
 case "$*" in
   *"/pulls?state=closed"*) echo "[${MERGED:-}]" ;;
   *"/pulls?state=open"*) echo "[${OPEN:-}]" ;;
-  "pr view"*) echo headsha ;;
+  "pr view"*) if grep -q update-branch "$CALLS"; then echo newsha; else echo headsha; fi ;;
+  *"/compare/"*) if grep -q update-branch "$CALLS"; then echo 0; else echo "${BEHIND:-0}"; fi ;;
+  *"commits/newsha/check-runs"*) printf '%b' "$CHECKS_AFTER" ;;
   *"git/ref/tags/"*) [ -n "${TAG_EXISTS:-}" ] ;;
   *"/check-runs"*)
     printf '%b' "$CHECKS"
@@ -57,6 +59,11 @@ expect 'has nothing to tag' 0 tag '!git/refs -f'
 OPEN="$OPEN_ONE" CHECKS="$GREEN" expect 'merges a green release PR at the checked commit' 0 merge 'pr merge 8 .*--match-head-commit headsha'
 OPEN="$OPEN_ONE" CHECKS="${GREEN}CUDA variant (x)\tcompleted\tskipped\n" expect 'merges without a CUDA build' 0 merge 'pr merge 8'
 OPEN="$OPEN_ONE" CHECKS="${GREEN}Lint\tcompleted\tfailure\n" expect 'leaves a red one open' 1 merge '!pr merge'
+RED="${GREEN}Lint\tcompleted\tfailure\n"
+OPEN="$OPEN_ONE" CHECKS="$RED" BEHIND=2 CHECKS_AFTER="$GREEN" expect 'has a red one behind main checked anew' 0 merge 'pulls/8/update-branch .*expected_head_sha=headsha'
+OPEN="$OPEN_ONE" CHECKS="$RED" BEHIND=2 CHECKS_AFTER="$GREEN" expect 'merges it once main made it green' 0 merge 'pr merge 8 .*--match-head-commit newsha'
+OPEN="$OPEN_ONE" CHECKS="$RED" BEHIND=2 CHECKS_AFTER="$RED" expect 'leaves it open when it stays red' 1 merge '!pr merge'
+OPEN="$OPEN_ONE" CHECKS="$GREEN" BEHIND=2 expect 'never checks a green one anew' 0 merge '!update-branch'
 OPEN="$OPEN_ONE" CHECKS="${GREEN}Lint\tin_progress\t-\n" expect 'waits while a check runs' 124 merge '!pr merge'
 OPEN="$OPEN_ONE" CHECKS='' expect 'waits while no check is there yet' 124 merge '!pr merge'
 OPEN="$OPEN_ONE" CHECKS="$GREEN" CHECKS_FAIL=1 expect 'asks again when GitHub does not answer' 0 merge 'pr merge 8'
