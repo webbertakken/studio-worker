@@ -66,10 +66,11 @@ const MOST_HANGS: usize = 10;
 const FATAL: [u32; 4] = [1, 18, 20, 46];
 /// Of how many of those the record is told, the newest first.  Safe range 1..=10.
 const MOST_RECORDS: usize = 4;
-/// How much of a record is told, in hexadecimal digits, and how much of it in one line.
-/// Safe range 4,000..=64,000.
+/// How much of a record is told, in hexadecimal digits.  Safe range 4,000..=64,000.
 const RECORD_LENGTH: usize = 16_000;
-const RECORD_LINE: usize = 4_000;
+/// How much of it goes in one line.  With the words before it, a line stays within the 4,000
+/// characters that the studio keeps of a message.  Safe range 1,000..=3,800, in whole bytes.
+const RECORD_LINE: usize = 3_800;
 
 /// The fields of an event that hold a code.  No other is read, but for the two times below.
 const CODES: [&str; 10] = [
@@ -601,10 +602,10 @@ mod tests {
             records(&events),
             [
                 format!(
-                    "{of}1:00:00Z, 2001 bytes, part 1 of 2: {}",
+                    "{of}1:00:00Z, 1901 bytes, part 1 of 2: {}",
                     &long[..RECORD_LINE]
                 ),
-                format!("{of}1:00:00Z, 2001 bytes, part 2 of 2: ab"),
+                format!("{of}1:00:00Z, 1901 bytes, part 2 of 2: ab"),
                 format!("{of}0:00:00Z, 4 bytes, part 1 of 1: 43504552"),
             ]
         );
@@ -621,7 +622,12 @@ mod tests {
             })
             .collect();
         let told = records(&events_in(&format!("<Events>{xml}</Events>")).unwrap());
-        assert_eq!(told.len(), MOST_RECORDS * RECORD_LENGTH / RECORD_LINE);
+        assert_eq!(
+            told.len(),
+            MOST_RECORDS * RECORD_LENGTH.div_ceil(RECORD_LINE)
+        );
+        let kept_by_the_studio = 4_000;
+        assert!(told.iter().all(|line| line.len() <= kept_by_the_studio));
         assert!(told.iter().all(|line| !line.contains("T10:")), "the oldest");
     }
 
