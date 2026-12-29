@@ -12,6 +12,7 @@ pub mod lender_code;
 pub mod main_link;
 pub mod mishaps;
 pub mod program;
+pub mod readings;
 pub mod wire;
 pub mod wsl;
 

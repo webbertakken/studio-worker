@@ -1,7 +1,8 @@
 //! What Windows wrote down of a hang, a crash or a hardware error.  A computer that hangs says
 //! nothing, so at its next start its own log is the only one that knows.
 //!
-//! Only numbers, times and codes leave this computer, never the text of an event.
+//! Only numbers, times and codes leave this computer, never the text of an event, but for what
+//! NVIDIA's driver says of its card.
 //! Rule: docs/runtime/lend-to-spinner.md, "Mishaps".
 
 use std::fmt;
@@ -12,8 +13,10 @@ use quick_xml::events::{BytesStart, Event as Xml};
 
 use super::wsl::QUESTION;
 use super::{Lending, TRACE_TARGET};
-use crate::process::run;
+use crate::process::{one_line, run};
 
+/// NVIDIA's driver, under its own name.
+const NVIDIA: &str = "nvlddmkm";
 /// Who writes a mishap in Windows' System log, and under which numbers.
 const MISHAPS: [(&str, &[u32]); 15] = [
     // Windows starts, and did not shut down before.
@@ -32,7 +35,7 @@ const MISHAPS: [(&str, &[u32]); 15] = [
     // The graphics driver hung and was started again.
     ("Display", &[4101]),
     // NVIDIA's driver reported an error of the graphics card, or started it again.
-    ("nvlddmkm", &[13, 14, 153]),
+    (NVIDIA, &[13, 14, 153]),
     // A disk has a bad block, reported an error, did not answer in time, or was gone.
     ("disk", &[7, 11, 51, 153, 154, 157]),
     // The same, told by the driver of the disk: Windows' own, Intel's and Samsung's.
@@ -47,7 +50,7 @@ const MISHAPS: [(&str, &[u32]); 15] = [
 
 /// Raised with every change of what is looked for or told: the next look then goes back all of
 /// [`LOOK_BACK`] again.
-const LOOK: u32 = 2;
+const LOOK: u32 = 3;
 /// How far such a first look goes back.  Safe range 1..=30 days.
 const LOOK_BACK: TimeDelta = TimeDelta::days(30);
 /// How many events of one writer are read, the newest first: a failing part writes thousands.
@@ -57,6 +60,16 @@ const MOST: usize = 500;
 const LAST_WORDS: usize = 8;
 /// Of how many hangs the last words are told, the newest first.  Safe range 1..=20.
 const MOST_HANGS: usize = 10;
+
+/// The hardware errors that end a computer.  Their records are told whole: the numbers in them name
+/// the part, and what they mean differs from one computer to the next.
+const FATAL: [u32; 4] = [1, 18, 20, 46];
+/// Of how many of those the record is told, the newest first.  Safe range 1..=10.
+const MOST_RECORDS: usize = 4;
+/// How much of a record is told, in hexadecimal digits, and how much of it in one line.
+/// Safe range 4,000..=64,000.
+const RECORD_LENGTH: usize = 16_000;
+const RECORD_LINE: usize = 4_000;
 
 /// The fields of an event that hold a code.  No other is read, but for the two times below.
 const CODES: [&str; 10] = [
@@ -87,6 +100,8 @@ pub struct Mishap {
     writer: String,
     number: u32,
     codes: Vec<String>,
+    /// What the hardware left of an error, in hexadecimal.
+    record: Option<String>,
     first: DateTime<Utc>,
     last: DateTime<Utc>,
     times: usize,
@@ -165,8 +180,12 @@ pub fn tell_the_studio(lending: &Lending, log: &WindowsLog, tell: &dyn Fn(&str, 
         );
     };
     let starts = starts_after_a_hang(&found);
+    let records = records(&found);
     for mishap in kinds(found) {
         tell("warn", &mishap.to_string());
+    }
+    for line in records {
+        tell("info", &line);
     }
     for start in starts {
         match log.last_words(start) {
@@ -267,6 +286,36 @@ fn starts_after_a_hang(events: &[Mishap]) -> Vec<DateTime<Utc>> {
     starts
 }
 
+/// The records of the newest fatal errors, each in as many lines as it needs.
+fn records(events: &[Mishap]) -> Vec<String> {
+    let mut fatal: Vec<_> = events
+        .iter()
+        .filter(|event| FATAL.contains(&event.number))
+        .filter_map(|event| Some((event, event.record.as_deref()?)))
+        .collect();
+    fatal.sort_by_key(|(event, _)| std::cmp::Reverse(event.last));
+    fatal.truncate(MOST_RECORDS);
+    let lines_of = |(event, record): (&Mishap, &str)| {
+        let told = &record[..record.len().min(RECORD_LENGTH)];
+        let parts = told.len().div_ceil(RECORD_LINE);
+        let of = format!(
+            "The record of {} {} at {}, {} bytes",
+            event.writer,
+            event.number,
+            moment(event.last),
+            record.len() / 2
+        );
+        (0..parts)
+            .map(|part| {
+                let from = part * RECORD_LINE;
+                let digits = &told[from..told.len().min(from + RECORD_LINE)];
+                format!("{of}, part {} of {parts}: {digits}", part + 1)
+            })
+            .collect::<Vec<_>>()
+    };
+    fatal.into_iter().flat_map(lines_of).collect()
+}
+
 /// Every event in what `wevtutil` printed, each as a mishap that came once.
 fn events_in(xml: &str) -> Result<Vec<Mishap>, String> {
     let mut reader = quick_xml::Reader::from_str(xml);
@@ -305,6 +354,7 @@ struct Noted {
     number: u32,
     at: Option<String>,
     codes: Vec<String>,
+    record: Option<String>,
 }
 
 impl Noted {
@@ -314,6 +364,11 @@ impl Noted {
             "PowerButtonTimestamp" => self.note_time("power button", file_time(text)),
             "Binary" if self.writer == "EventLog" => {
                 self.note_time("last alive", last_alive(text));
+            }
+            "RawData" if is_hexadecimal(text) => self.record = Some(text.into()),
+            // The path of the card is the first, and says nothing.
+            "" if self.writer == NVIDIA && !text.is_empty() && !text.starts_with('\\') => {
+                self.codes.push(one_line(text));
             }
             _ if CODES.contains(&field) => {
                 let code = text.split(' ').next().filter(|code| is_code(code));
@@ -338,11 +393,16 @@ impl Noted {
             writer: self.writer,
             number: self.number,
             codes: self.codes,
+            record: self.record,
             first: at,
             last: at,
             times: 1,
         })
     }
+}
+
+fn is_hexadecimal(text: &str) -> bool {
+    !text.is_empty() && text.bytes().all(|digit| digit.is_ascii_hexdigit())
 }
 
 /// Yes or no, or a number: decimal, or hexadecimal behind `0x`, and no longer than 64 bits are.
@@ -510,6 +570,59 @@ mod tests {
             ["Microsoft-Windows-WHEA-Logger 19 at 2026-12-24T10:00:00Z: ErrorSource 1, MCABank 0, \
               MciStat 0x90000040000f0005"]
         );
+    }
+
+    #[test]
+    fn what_nvidias_driver_says_of_the_card_is_told_and_not_where_it_is() {
+        let said = "<Event><System><Provider Name='nvlddmkm'/><EventID Qualifiers='49322'>14</EventID><TimeCreated SystemTime='2026-12-28T22:25:28Z'/></System><EventData><Data>\\Device\\Video3</Data><Data>Graphics Exception: ESR 0x404600=0x80000002</Data><Binary>0000</Binary></EventData></Event>";
+        assert_eq!(
+            told(&[said]),
+            ["nvlddmkm 14 at 2026-12-28T22:25:28Z: Graphics Exception: ESR 0x404600=0x80000002"]
+        );
+    }
+
+    #[test]
+    fn the_record_of_a_fatal_error_is_told_whole_the_newest_first() {
+        let fatal = |at: &str, record: &str| {
+            hardware(at, "0x9")
+                .replace(">19<", ">1<")
+                .replace("435045521002", record)
+        };
+        let long = "4350".repeat(RECORD_LINE / 4) + "ab";
+        let xml = [
+            hardware("2026-12-24T12:00:00Z", "0x9"),
+            fatal("2026-12-24T10:00:00Z", "43504552"),
+            fatal("2026-12-24T11:00:00Z", &long),
+            fatal("2026-12-24T11:30:00Z", "Someone's words"),
+        ];
+        let events = events_in(&format!("<Events>{}</Events>", xml.concat())).unwrap();
+        let of = "The record of Microsoft-Windows-WHEA-Logger 1 at 2026-12-24T1";
+        assert_eq!(
+            records(&events),
+            [
+                format!(
+                    "{of}1:00:00Z, 2001 bytes, part 1 of 2: {}",
+                    &long[..RECORD_LINE]
+                ),
+                format!("{of}1:00:00Z, 2001 bytes, part 2 of 2: ab"),
+                format!("{of}0:00:00Z, 4 bytes, part 1 of 1: 43504552"),
+            ]
+        );
+    }
+
+    #[test]
+    fn of_many_and_long_records_the_most_are_told() {
+        let long = "00".repeat(RECORD_LENGTH);
+        let xml: String = (0..=MOST_RECORDS)
+            .map(|hour| {
+                hardware(&format!("2026-12-24T1{hour}:00:00Z"), "0x9")
+                    .replace(">19<", ">18<")
+                    .replace("435045521002", &long)
+            })
+            .collect();
+        let told = records(&events_in(&format!("<Events>{xml}</Events>")).unwrap());
+        assert_eq!(told.len(), MOST_RECORDS * RECORD_LENGTH / RECORD_LINE);
+        assert!(told.iter().all(|line| !line.contains("T10:")), "the oldest");
     }
 
     #[test]

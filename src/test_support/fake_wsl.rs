@@ -10,9 +10,15 @@ use crate::lending::wsl::{Tools, Wsl, DISTRIBUTION};
 const STAND_IN: &str = r#"#!/bin/sh
 own=$(dirname "$0")
 name=$(basename "$0")
-[ "$name" = powershell ] && set -- --install --no-distribution
+case "$name $*" in
+  *Win32_BaseBoard*) set -- build ;;
+  *ProcessorInformation*) set -- readings ;;
+  powershell*) set -- --install --no-distribution ;;
+esac
 echo "$name $*" >> "$own/calls"
 case "$name $1" in
+  'powershell build') echo 'board Of Shell Scripts' ;;
+  'powershell readings') echo 'processor 97% at 4700 MHz' ;;
   'powershell '*)
     [ -e "$own/no-administrator" ] && { echo 'The operation was canceled by the user.' >&2; exit 1; }
     touch "$own/installed" ;;

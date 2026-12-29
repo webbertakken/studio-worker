@@ -10,9 +10,10 @@ use parking_lot::Mutex;
 use serde_json::json;
 use studio_worker::config::{peek, save, shared, Config};
 use studio_worker::lending::awake::Awake;
-use studio_worker::lending::keeper::{Keeper, Running, Timing};
+use studio_worker::lending::keeper::{Keeper, Running, TellStudio, Timing};
 use studio_worker::lending::main_link::Computer;
 use studio_worker::lending::mishaps::WindowsLog;
+use studio_worker::lending::readings::Readings;
 use studio_worker::lending::wire::{LendingChange, LendingPhase, LendingStatus};
 use studio_worker::lending::Lending;
 use studio_worker::presence::{PresenceSlot, UserPresence};
@@ -47,6 +48,8 @@ struct Daemon {
     awake: Arc<AtomicBool>,
     /// What the studio was told, each line with its level.
     told: Arc<Mutex<Vec<(String, String)>>>,
+    /// What it was told of the computer itself and of how it does.
+    read: Arc<Mutex<Vec<(String, String)>>>,
     stop: Arc<AtomicBool>,
     running: Option<Running>,
 }
@@ -63,6 +66,11 @@ impl Daemon {
         let asked = Arc::clone(&awake);
         let told = Arc::new(Mutex::new(Vec::new()));
         let heard = Arc::clone(&told);
+        let read = Arc::new(Mutex::new(Vec::new()));
+        let hears = Arc::clone(&read);
+        let tell_reading: TellStudio = Arc::new(move |level, line| {
+            hears.lock().push((level.into(), line.into()));
+        });
         let keeper = Keeper {
             lending: lending.clone(),
             computer: Computer {
@@ -82,6 +90,7 @@ impl Daemon {
             tell_studio: Arc::new(move |level, line| {
                 heard.lock().push((level.into(), line.into()));
             }),
+            readings: Readings::new(windows.tools().powershell, tell_reading),
             stop: Arc::clone(&stop),
             log: config_path.with_file_name("lender.log"),
             timing: TIMING,
@@ -94,6 +103,7 @@ impl Daemon {
             presence,
             awake,
             told,
+            read,
             stop,
             running: Some(keeper.spawn().unwrap()),
         }
@@ -519,6 +529,29 @@ done
     scene.turn(false);
     scene.until_phase(LendingPhase::Off);
     assert!(!lent());
+}
+
+#[test]
+fn the_studio_hears_what_the_computer_is_and_how_it_does_under_a_job() {
+    let mut scene = Scene::on(FakeWsl::ready());
+    let build = ("info".to_string(), "board Of Shell Scripts".to_string());
+    let reading = ("info".to_string(), "processor 97% at 4700 MHz".to_string());
+    scene.join();
+    scene.until_phase(LendingPhase::Ready);
+    scene.until("told what it is", |_| !scene.daemon.read.lock().is_empty());
+    assert_eq!(*scene.daemon.read.lock(), [build], "no job runs");
+
+    scene.daemon.end();
+    scene.windows.lender_program(
+        "#!/bin/sh\necho '{\"state\":\"running\",\"jobs\":1}'\nwhile read -r line; do \
+         case \"$line\" in *'\"stop\"'*) exit 0 ;; esac; done\n",
+    );
+    scene.restart_the_daemon();
+    // One series after another, for as long as the job runs.
+    scene.until("read twice", |_| {
+        let read = scene.daemon.read.lock();
+        read.iter().filter(|line| **line == reading).count() > 1
+    });
 }
 
 #[test]
