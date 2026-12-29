@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.4.77](https://github.com/webbertakken/studio-worker/compare/studio-worker-v0.4.76...studio-worker-v0.4.77) (2026-12-29)
+
+
+### Features
+
+* a lender's last readings outlive a hang ([#414](https://github.com/webbertakken/studio-worker/issues/414)) ([8c59019](https://github.com/webbertakken/studio-worker/commit/8c590193f0dfd53c1130e2c6aec5f3d28db03716))
+
+
+### Bug Fixes
+
+* a 12 GB card may be lent as 12 GB ([#402](https://github.com/webbertakken/studio-worker/issues/402)) ([0bd61f9](https://github.com/webbertakken/studio-worker/commit/0bd61f910dc306d8440c0f8f93f37c364a558748))
+* a later song skips the 15 s weights check ([#413](https://github.com/webbertakken/studio-worker/issues/413)) ([4a3748b](https://github.com/webbertakken/studio-worker/commit/4a3748b29cdc336be60030ce36ab85ce7444fb25))
+* a worker says when its GPU is held ([#410](https://github.com/webbertakken/studio-worker/issues/410)) ([4220baf](https://github.com/webbertakken/studio-worker/commit/4220bafe4561788f90f7b7a51465b3e715b58a5c))
+
 ## [0.4.76](https://github.com/webbertakken/studio-worker/compare/studio-worker-v0.4.75...studio-worker-v0.4.76) (2026-12-26)
 
 
