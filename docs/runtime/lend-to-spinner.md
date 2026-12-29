@@ -266,6 +266,7 @@ A line names the main and never a token, a code or a certificate.
 | `MOST_HANGS`: hangs whose last words are told, the newest first | 10 | 1 - 20 |
 | `MOST_RECORDS`: hardware errors whose record is told, the newest first | 4 | 1 - 10 |
 | `RECORD_LENGTH`: digits told of one record | 16,000 | 4,000 - 64,000 |
+| `RECORD_LINE`: digits told in one line, which the studio keeps up to 4,000 characters of | 3,800 | 1,000 - 3,800 |
 | between two readings; `AT_A_TIME`: readings by one PowerShell | 5 s; 12 | 2 - 30 s; 6 - 60 |
 | `SILENCE`: how long PowerShell may say nothing | 60 s | 30 s - 5 min |
 | `IMAGE_TIMEOUT` | 10 min | 5 - 30 min |
