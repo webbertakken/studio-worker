@@ -95,6 +95,9 @@ impl ServiceProcess for Process {
     fn output_tail(&self) -> String {
         String::new()
     }
+    fn kill_takes_all(&self) -> bool {
+        true
+    }
     fn kill(&mut self) {}
 }
 

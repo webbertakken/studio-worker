@@ -30,6 +30,10 @@ pub const START_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 pub const SONG_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 /// How long a service asked to shut down may take to end before it is killed.  Safe range 5..=60 s.
 pub const SHUTDOWN_GRACE: Duration = Duration::from_secs(45);
+/// How long the service's killed processes may take to be gone: the kernel frees their device
+/// memory first.  Safe range 2..=30 s.
+#[cfg(target_os = "linux")]
+const TREE_PATIENCE: Duration = Duration::from_secs(10);
 /// How often readiness is asked while the service starts.  Safe range 0.25..=5 s.
 const READY_POLL: Duration = Duration::from_secs(1);
 /// How often a song's events are read.  Safe range 0.25..=5 s.
@@ -74,6 +78,8 @@ pub trait ServiceProcess: Send {
     fn exited(&mut self) -> Option<String>;
     /// Its last output lines, for an error.
     fn output_tail(&self) -> String;
+    /// Whether [`kill`](Self::kill) ends its model processes too and waits until they are gone.
+    fn kill_takes_all(&self) -> bool;
     /// Stop it now and wait for it.
     fn kill(&mut self);
 }
@@ -139,6 +145,8 @@ struct Running {
 /// The worker's warm music service, at most one (docs/engines/acemusic.md#the-warm-service).
 pub struct WarmMusicService {
     running: Mutex<Option<Running>>,
+    /// The model of `running`, which a song locks until it ends: admission asks this instead.
+    model: Mutex<Option<String>>,
     launcher: Box<dyn ServiceLauncher>,
     client: Box<dyn ServiceClient>,
     timings: Timings,
@@ -152,6 +160,7 @@ impl WarmMusicService {
     ) -> Self {
         Self {
             running: Mutex::new(None),
+            model: Mutex::new(None),
             launcher,
             client,
             timings,
@@ -183,6 +192,7 @@ impl WarmMusicService {
                     "music service ended on its own"
                 );
                 *running = None;
+                *self.model.lock() = None;
             }
         }
         if running.as_ref().is_some_and(|current| current.key != *key) {
@@ -191,6 +201,7 @@ impl WarmMusicService {
         if running.is_none() {
             let launch = prepare()?;
             *running = Some(self.start(tool, key, &launch, keep_warm)?);
+            *self.model.lock() = Some(key.model.clone());
         } else {
             info!(target: TRACE_TARGET, op = "reuse", model = %key.model, "music service reused");
         }
@@ -300,12 +311,9 @@ impl WarmMusicService {
         }
     }
 
-    /// Whether `model` is the warm model now.
+    /// Whether `model` is the warm model now; never waits on a song.
     pub fn holds(&self, model: &str) -> bool {
-        self.running
-            .lock()
-            .as_ref()
-            .is_some_and(|current| current.key.model == model)
+        self.model.lock().as_deref() == Some(model)
     }
 
     /// Stop the service, if one runs.  Whether one was stopped.
@@ -420,11 +428,14 @@ impl WarmMusicService {
         })
     }
 
-    /// Ask the service to shut down, wait for it to end, kill it past the grace.
+    /// End the service and its model processes at once.  It has nothing to keep: a song holds the
+    /// lock until it is fetched.  Where a kill may leave model processes: ask it to shut down, wait
+    /// for it to end, kill it past the grace.
     fn stop(&self, running: &mut Option<Running>, reason: &str) {
         let Some(mut current) = running.take() else {
             return;
         };
+        *self.model.lock() = None;
         info!(
             target: TRACE_TARGET,
             op = "evict",
@@ -433,7 +444,8 @@ impl WarmMusicService {
             held_s = current.started.elapsed().as_secs(),
             "music service stopping"
         );
-        if current.process.exited().is_none() {
+        let stopping = Instant::now();
+        if current.process.exited().is_none() && !current.process.kill_takes_all() {
             if let Err(error) = self.client.shutdown(current.port) {
                 warn!(target: TRACE_TARGET, op = "evict", error = %format!("{error:#}"), "the music service refused to shut down; killing it");
             } else {
@@ -446,6 +458,13 @@ impl WarmMusicService {
             }
         }
         current.process.kill();
+        info!(
+            target: TRACE_TARGET,
+            op = "evict",
+            model = %current.key.model,
+            elapsed_ms = stopping.elapsed().as_millis() as u64,
+            "music service stopped"
+        );
     }
 }
 
@@ -851,8 +870,21 @@ impl ServiceProcess for ChildService {
     }
 
     #[cfg_attr(coverage_nightly, coverage(off))]
+    fn kill_takes_all(&self) -> bool {
+        cfg!(target_os = "linux")
+    }
+
+    #[cfg_attr(coverage_nightly, coverage(off))]
     fn kill(&mut self) {
         if matches!(self.child.try_wait(), Ok(None)) {
+            #[cfg(target_os = "linux")]
+            {
+                let left = crate::process_tree::end(&mut self.child, TREE_PATIENCE);
+                if !left.is_empty() {
+                    warn!(target: TRACE_TARGET, op = "evict", processes = ?left, "model processes of the music service do not end; they may still hold device memory");
+                }
+            }
+            #[cfg(not(target_os = "linux"))]
             let _ = self.child.kill();
         }
         let _ = self.child.wait();
@@ -889,6 +921,7 @@ mod tests {
         song_never_ends: AtomicBool,
         refuses: AtomicBool,
         broken_events: AtomicBool,
+        kill_takes_all: AtomicBool,
         songs: AtomicUsize,
     }
 
@@ -904,6 +937,9 @@ mod tests {
         }
         fn output_tail(&self) -> String {
             "Traceback: CUDA out of memory".into()
+        }
+        fn kill_takes_all(&self) -> bool {
+            self.script.kill_takes_all.load(Ordering::SeqCst)
         }
         fn kill(&mut self) {
             self.ended = true;
@@ -1172,16 +1208,29 @@ mod tests {
     }
 
     #[test]
-    fn evicting_when_idle_never_waits_on_a_song() {
+    fn admission_never_waits_on_a_song() {
         let (service, script) = service();
         generate(&service, "ace", &AtomicUsize::new(0)).unwrap();
         let song = service.running.lock();
+        assert!(service.holds("ace"));
+        assert!(!service.holds("flux"));
         assert!(!service.evict_idle("admission"));
         drop(song);
         assert!(service.holds("ace"));
         assert!(service.evict_idle("admission"));
         assert!(!service.holds("ace"));
         assert_eq!(script.shutdowns.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn a_service_whose_kill_takes_all_is_never_asked_to_shut_down() {
+        let (service, script) = service();
+        script.kill_takes_all.store(true, Ordering::SeqCst);
+        generate(&service, "ace", &AtomicUsize::new(0)).unwrap();
+        assert!(service.evict_idle("admission"));
+        assert!(!service.holds("ace"));
+        assert_eq!(script.shutdowns.load(Ordering::SeqCst), 0);
+        assert_eq!(script.killed.load(Ordering::SeqCst), 1);
     }
 
     #[test]
