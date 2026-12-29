@@ -326,14 +326,14 @@ fn events_in(xml: &str) -> Result<Vec<Mishap>, String> {
     loop {
         match reader.read_event().map_err(|e| e.to_string())? {
             Xml::Start(tag) | Xml::Empty(tag) => match tag.local_name().as_ref() {
-                b"Event" => event = Noted::default(),
-                b"Provider" => event.writer = attribute(&tag, "Name").unwrap_or_default(),
-                b"TimeCreated" => event.at = attribute(&tag, "SystemTime"),
-                b"Data" => field = attribute(&tag, "Name").unwrap_or_default(),
-                name => field = String::from_utf8_lossy(name).into_owned(),
+                "Event" => event = Noted::default(),
+                "Provider" => event.writer = attribute(&tag, "Name").unwrap_or_default(),
+                "TimeCreated" => event.at = attribute(&tag, "SystemTime"),
+                "Data" => field = attribute(&tag, "Name").unwrap_or_default(),
+                name => name.clone_into(&mut field),
             },
-            Xml::Text(text) => event.note(&field, String::from_utf8_lossy(&text).trim()),
-            Xml::End(tag) if tag.local_name().as_ref() == b"Event" => {
+            Xml::Text(text) => event.note(&field, text.trim()),
+            Xml::End(tag) if tag.local_name().as_ref() == "Event" => {
                 events.push(std::mem::take(&mut event).mishap()?);
             }
             Xml::Eof => return Ok(events),
@@ -344,7 +344,7 @@ fn events_in(xml: &str) -> Result<Vec<Mishap>, String> {
 
 fn attribute(tag: &BytesStart<'_>, name: &str) -> Option<String> {
     let found = tag.try_get_attribute(name).ok()??;
-    Some(String::from_utf8_lossy(&found.value).into_owned())
+    Some(found.value.into_owned())
 }
 
 /// What is kept of an event while it is read.
