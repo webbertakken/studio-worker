@@ -83,6 +83,7 @@ impl MemoryProbe for Memory {
 struct Service {
     launches: Mutex<Vec<Launch>>,
     bodies: Mutex<Vec<Value>>,
+    load_fails: std::sync::atomic::AtomicBool,
 }
 
 struct Process;
@@ -113,7 +114,8 @@ struct Client(Arc<Service>);
 
 impl ServiceClient for Client {
     fn readiness(&self, _port: u16) -> Option<String> {
-        Some("ready".into())
+        let failed = self.0.load_fails.load(Ordering::SeqCst);
+        Some(if failed { "failed" } else { "ready" }.into())
     }
     fn create(&self, _port: u16, body: &Value) -> Result<String> {
         self.0.bodies.lock().push(body.clone());
@@ -230,6 +232,35 @@ fn task(caption: &str) -> Task {
         ext: "mp3".into(),
         ..Default::default()
     })
+}
+
+impl Rig {
+    /// Weights as a finished download leaves them.
+    fn with_weights(self) -> Self {
+        for folder in ["lm", "dit", "decoder"] {
+            let folder = self.weights().join(folder);
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(folder.join("model.safetensors"), folder.to_str().unwrap()).unwrap();
+        }
+        self
+    }
+
+    fn weights(&self) -> PathBuf {
+        self.root.path().join(MODEL)
+    }
+
+    /// A song on a service that has to start, as after another job took the device memory.
+    fn cold_song(&self) -> Result<TaskResult> {
+        self.engine.service().evict("another job");
+        self.engine
+            .dispatch_with_source(MODEL, task("synth pop"), &source())
+    }
+
+    /// How often the weights were checked: every `acemusic download` hashes all of them.
+    fn weight_checks(&self) -> usize {
+        let commands = self.ran.commands.lock();
+        commands.iter().filter(|(a, _)| a[0] == "download").count()
+    }
 }
 
 fn env_value(env: &[(OsString, Option<OsString>)], key: &str) -> Option<Option<OsString>> {
@@ -350,6 +381,62 @@ fn a_warm_service_makes_the_next_song_without_preparing_again() {
     assert_eq!(rig.service.launches.lock().len(), 1);
     assert_eq!(rig.tool_asked.load(Ordering::SeqCst), 1);
     assert_eq!(rig.service.bodies.lock().len(), 3);
+}
+
+#[test]
+fn a_later_start_does_not_check_unchanged_weights_again() {
+    let rig = rig().with_weights();
+    for _ in 0..3 {
+        rig.cold_song().unwrap();
+    }
+    assert_eq!(rig.service.launches.lock().len(), 3);
+    assert_eq!(rig.weight_checks(), 1);
+}
+
+#[test]
+fn weights_that_changed_since_are_checked_again() {
+    let rig = rig().with_weights();
+    let file = rig.weights().join("dit").join("model.safetensors");
+    rig.cold_song().unwrap();
+
+    std::fs::write(&file, "cut short").unwrap();
+    rig.cold_song().unwrap();
+    assert_eq!(rig.weight_checks(), 2, "another size");
+
+    let written = std::fs::metadata(&file).unwrap().modified().unwrap();
+    let later = written + Duration::from_secs(2);
+    let open = std::fs::File::options().write(true).open(&file).unwrap();
+    open.set_modified(later).unwrap();
+    rig.cold_song().unwrap();
+    assert_eq!(rig.weight_checks(), 3, "the same size, written later");
+
+    std::fs::remove_file(&file).unwrap();
+    rig.cold_song().unwrap();
+    assert_eq!(rig.weight_checks(), 4, "gone");
+}
+
+#[test]
+fn after_a_failed_song_the_weights_are_checked_again() {
+    let rig = rig().with_weights();
+    rig.cold_song().unwrap();
+    rig.service.load_fails.store(true, Ordering::SeqCst);
+    rig.cold_song().unwrap_err();
+    assert_eq!(rig.weight_checks(), 1);
+
+    rig.service.load_fails.store(false, Ordering::SeqCst);
+    rig.cold_song().unwrap();
+    assert_eq!(rig.weight_checks(), 2);
+}
+
+#[test]
+fn a_check_that_could_not_be_done_is_not_a_check() {
+    let rig = rig().with_weights();
+    rig.ran.download_fails.store(true, Ordering::SeqCst);
+    rig.cold_song().unwrap();
+    rig.ran.download_fails.store(false, Ordering::SeqCst);
+    rig.cold_song().unwrap();
+    rig.cold_song().unwrap();
+    assert_eq!(rig.weight_checks(), 2);
 }
 
 #[test]
