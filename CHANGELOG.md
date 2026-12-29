@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.78](https://github.com/webbertakken/studio-worker/compare/studio-worker-v0.4.77...studio-worker-v0.4.78) (2026-12-29)
+
+
+### Features
+
+* lent test runs show on the Jobs page ([#417](https://github.com/webbertakken/studio-worker/issues/417)) ([33c30e7](https://github.com/webbertakken/studio-worker/commit/33c30e755b98b2a8bd92cd3f3bafca3ca5994d18))
+
 ## [0.4.77](https://github.com/webbertakken/studio-worker/compare/studio-worker-v0.4.76...studio-worker-v0.4.77) (2026-12-29)
 
 
