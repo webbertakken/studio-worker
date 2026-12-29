@@ -157,6 +157,8 @@ struct Running {
 /// The worker's warm image server, at most one (docs/engines/sdcpp.md#warm-server).
 pub struct WarmImageServers {
     running: Mutex<Option<Running>>,
+    /// The model of `running`, which a picture locks until it is made: admission asks this instead.
+    model: Mutex<Option<String>>,
     launcher: Box<dyn ServerLauncher>,
     client: Box<dyn ServerClient>,
     timings: WarmTimings,
@@ -170,6 +172,7 @@ impl WarmImageServers {
     ) -> Self {
         Self {
             running: Mutex::new(None),
+            model: Mutex::new(None),
             launcher,
             client,
             timings,
@@ -200,13 +203,15 @@ impl WarmImageServers {
                     "warm server ended on its own"
                 );
                 *running = None;
+                *self.model.lock() = None;
             }
         }
         if running.as_ref().is_some_and(|current| current.key != key) {
-            stop(&mut running, "replaced");
+            self.stop(&mut running, "replaced");
         }
         if running.is_none() {
             *running = Some(self.start(sd_server, &key, start_args, keep_warm)?);
+            *self.model.lock() = Some(key.model.clone());
         } else {
             info!(target: TRACE_TARGET, op = "reuse", model = %key.model, "warm server reused");
         }
@@ -230,25 +235,22 @@ impl WarmImageServers {
                 Ok(bytes)
             }
             Err(error) => {
-                stop(&mut running, "failed");
+                self.stop(&mut running, "failed");
                 Err(error.context("warm server generate"))
             }
         }
     }
 
-    /// Whether `model` is the warm model now.
+    /// Whether `model` is the warm model now; never waits on a picture.
     pub fn holds(&self, model: &str) -> bool {
-        self.running
-            .lock()
-            .as_ref()
-            .is_some_and(|current| current.key.model == model)
+        self.model.lock().as_deref() == Some(model)
     }
 
     /// Stop the warm server, if one runs.  Whether one was stopped.
     pub fn evict(&self, reason: &str) -> bool {
         let mut running = self.running.lock();
         let had = running.is_some();
-        stop(&mut running, reason);
+        self.stop(&mut running, reason);
         had
     }
 
@@ -260,7 +262,7 @@ impl WarmImageServers {
             return false;
         };
         let had = running.is_some();
-        stop(&mut running, reason);
+        self.stop(&mut running, reason);
         had
     }
 
@@ -282,9 +284,23 @@ impl WarmImageServers {
             idle_s = idle.as_secs(),
             "warm server expired"
         );
-        current.process.kill();
-        *running = None;
+        self.stop(&mut running, "idle");
         true
+    }
+
+    fn stop(&self, running: &mut Option<Running>, reason: &str) {
+        if let Some(mut current) = running.take() {
+            *self.model.lock() = None;
+            info!(
+                target: TRACE_TARGET,
+                op = "evict",
+                model = %current.key.model,
+                reason,
+                held_s = current.started.elapsed().as_secs(),
+                "warm server stopped"
+            );
+            current.process.kill();
+        }
     }
 
     fn start(
@@ -368,21 +384,8 @@ impl WarmImageServers {
 
 impl Drop for WarmImageServers {
     fn drop(&mut self) {
-        stop(&mut self.running.lock(), "dropped");
-    }
-}
-
-fn stop(running: &mut Option<Running>, reason: &str) {
-    if let Some(mut current) = running.take() {
-        info!(
-            target: TRACE_TARGET,
-            op = "evict",
-            model = %current.key.model,
-            reason,
-            held_s = current.started.elapsed().as_secs(),
-            "warm server stopped"
-        );
-        current.process.kill();
+        let mut running = self.running.lock();
+        self.stop(&mut running, "dropped");
     }
 }
 
@@ -840,10 +843,12 @@ mod tests {
     }
 
     #[test]
-    fn evicting_when_idle_never_waits_on_a_picture() {
+    fn admission_never_waits_on_a_picture() {
         let (servers, script) = servers();
         generate(&servers, "flux").unwrap();
         let picture = servers.running.lock();
+        assert!(servers.holds("flux"));
+        assert!(!servers.holds("ace"));
         assert!(!servers.evict_idle("admission"));
         drop(picture);
         assert!(servers.holds("flux"));

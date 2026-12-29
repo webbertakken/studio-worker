@@ -139,6 +139,8 @@ struct Running {
 /// The worker's warm music service, at most one (docs/engines/acemusic.md#the-warm-service).
 pub struct WarmMusicService {
     running: Mutex<Option<Running>>,
+    /// The model of `running`, which a song locks until it ends: admission asks this instead.
+    model: Mutex<Option<String>>,
     launcher: Box<dyn ServiceLauncher>,
     client: Box<dyn ServiceClient>,
     timings: Timings,
@@ -152,6 +154,7 @@ impl WarmMusicService {
     ) -> Self {
         Self {
             running: Mutex::new(None),
+            model: Mutex::new(None),
             launcher,
             client,
             timings,
@@ -183,6 +186,7 @@ impl WarmMusicService {
                     "music service ended on its own"
                 );
                 *running = None;
+                *self.model.lock() = None;
             }
         }
         if running.as_ref().is_some_and(|current| current.key != *key) {
@@ -191,6 +195,7 @@ impl WarmMusicService {
         if running.is_none() {
             let launch = prepare()?;
             *running = Some(self.start(tool, key, &launch, keep_warm)?);
+            *self.model.lock() = Some(key.model.clone());
         } else {
             info!(target: TRACE_TARGET, op = "reuse", model = %key.model, "music service reused");
         }
@@ -300,12 +305,9 @@ impl WarmMusicService {
         }
     }
 
-    /// Whether `model` is the warm model now.
+    /// Whether `model` is the warm model now; never waits on a song.
     pub fn holds(&self, model: &str) -> bool {
-        self.running
-            .lock()
-            .as_ref()
-            .is_some_and(|current| current.key.model == model)
+        self.model.lock().as_deref() == Some(model)
     }
 
     /// Stop the service, if one runs.  Whether one was stopped.
@@ -425,6 +427,7 @@ impl WarmMusicService {
         let Some(mut current) = running.take() else {
             return;
         };
+        *self.model.lock() = None;
         info!(
             target: TRACE_TARGET,
             op = "evict",
@@ -1172,10 +1175,12 @@ mod tests {
     }
 
     #[test]
-    fn evicting_when_idle_never_waits_on_a_song() {
+    fn admission_never_waits_on_a_song() {
         let (service, script) = service();
         generate(&service, "ace", &AtomicUsize::new(0)).unwrap();
         let song = service.running.lock();
+        assert!(service.holds("ace"));
+        assert!(!service.holds("flux"));
         assert!(!service.evict_idle("admission"));
         drop(song);
         assert!(service.holds("ace"));
