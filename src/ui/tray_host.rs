@@ -570,4 +570,18 @@ mod tests {
             "expected set_face op field: {logs}"
         );
     }
+
+    /// A default feature of a dependency is enough to lock the GTK stack in, on every target.
+    #[test]
+    fn the_lock_file_holds_no_gtk() {
+        let lock: toml::Value = toml::from_str(include_str!("../../Cargo.lock")).unwrap();
+        let gtk: Vec<&str> = lock["package"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|package| package["name"].as_str())
+            .filter(|name| name.starts_with("gtk") || name.starts_with("libappindicator"))
+            .collect();
+        assert!(gtk.is_empty(), "Cargo.lock holds {gtk:?}");
+    }
 }
