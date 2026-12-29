@@ -15,6 +15,7 @@ use super::awake::{Awake, Stand};
 use super::main_link::{self, Computer, Environment, Image, MainError};
 use super::mishaps::{self, WindowsLog};
 use super::program::{Doing, Heard, LenderProgram, Said, REPLACED};
+use super::readings::Readings;
 use super::wire::{LendingPhase, Main};
 use super::wsl::{Tools, Wsl};
 use super::{Lending, TRACE_TARGET};
@@ -73,6 +74,7 @@ pub struct Keeper {
     pub awake: Mutex<Awake>,
     pub windows_log: WindowsLog,
     pub tell_studio: TellStudio,
+    pub readings: Readings,
     /// The daemon ends.
     pub stop: Arc<AtomicBool>,
     pub log: PathBuf,
@@ -113,6 +115,7 @@ pub fn start(
 ) -> Option<Running> {
     let tools = Tools::of_this_computer()?;
     let windows_log = WindowsLog::new(tools.wevtutil.clone());
+    let powershell = tools.powershell.clone();
     let folder = super::environment_folder(&control.config_path);
     let lending = Lending::new(
         control.cfg.clone(),
@@ -121,7 +124,12 @@ pub fn start(
     );
     let log = super::lender_log_path(&control.config_path);
     crate::log_trim::spawn(log.clone());
-    let (for_studio, seen_here) = (logs.clone(), observers.clone());
+    let tell_as = |category: &'static str| -> TellStudio {
+        let (for_studio, seen_here) = (logs.clone(), observers.clone());
+        Arc::new(move |level, line| {
+            push_log_with_observers(&for_studio, Some(&seen_here), level, category, line, None)
+        })
+    };
     let keeper = Keeper {
         lending: lending.clone(),
         computer: Computer::this_one(),
@@ -131,9 +139,8 @@ pub fn start(
         presence: observers.user_presence.clone(),
         awake: Mutex::new(Awake::of_this_computer()),
         windows_log,
-        tell_studio: Arc::new(move |level, line| {
-            push_log_with_observers(&for_studio, Some(&seen_here), level, "mishap", line, None)
-        }),
+        tell_studio: tell_as("mishap"),
+        readings: Readings::new(powershell, tell_as("reading")),
         stop: control.stop.clone(),
         log,
         timing: Timing::default(),
@@ -426,6 +433,9 @@ impl Keeper {
                 // Told to take none, it has had a tick to say that one came just before.
                 Heard::Nothing => {
                     let running = said.as_ref().is_some_and(|said| said.jobs > 0);
+                    if running {
+                        self.readings.go_on();
+                    }
                     self.lent_jobs
                         .store(held.is_none() || running, Ordering::SeqCst);
                 }
@@ -436,6 +446,7 @@ impl Keeper {
                     }
                     if news.jobs > 0 {
                         self.lent_jobs.store(true, Ordering::SeqCst);
+                        self.readings.go_on();
                     }
                     said = Some(news);
                     self.show_doing(said.as_ref(), held);
@@ -536,9 +547,13 @@ impl Keeper {
     fn tell_of_mishaps(&self) {
         let lending = self.lending.clone();
         let (log, tell) = (self.windows_log.clone(), Arc::clone(&self.tell_studio));
+        let readings = self.readings.clone();
         let telling = std::thread::Builder::new()
             .name("mishaps".into())
-            .spawn(move || mishaps::tell_the_studio(&lending, &log, &*tell));
+            .spawn(move || {
+                mishaps::tell_the_studio(&lending, &log, &*tell);
+                readings.tell_the_build();
+            });
         if let Err(e) = telling {
             tracing::warn!(target: TRACE_TARGET, op = "lending", step = "failed", error = %e, "the studio is not told what Windows wrote down");
         }

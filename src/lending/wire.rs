@@ -132,7 +132,7 @@ mod tests {
             main: Some(main),
             image: None,
             mishaps_told: Some("2026-12-26T02:05:12.123456700Z".parse().unwrap()),
-            mishaps_look: 2,
+            mishaps_look: 3,
         };
         let text = toml::to_string(&kept).unwrap();
         assert_eq!(toml::from_str::<LendingConfig>(&text).unwrap(), kept);

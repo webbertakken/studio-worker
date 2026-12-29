@@ -6,7 +6,8 @@ studio-worker is what starts and stops that on Windows: one switch, one code to 
 itself up to date afterwards.
 
 Lent jobs never pass through the studio, nor through this worker's own job queue, its gate or its GPU.
-The studio hears one thing of a computer that lends: its [mishaps](#mishaps).
+The studio hears two things of a computer that lends: its [mishaps](#mishaps), and how it does under a job
+([readings](#readings)).
 
 ## Terms
 
@@ -18,6 +19,7 @@ The studio hears one thing of a computer that lends: its [mishaps](#mishaps).
 | lender program | Spinner's own program, which takes the jobs and runs them, in a Linux environment |
 | environment | the WSL distribution `Spinner-Lender`, made from an image the main serves |
 | mishap | a hang, a crash or a hardware error that Windows wrote down in its System log |
+| reading | how this computer does at one moment: its load, its clock, its memory and its heat |
 | keeper | the thread of the daemon that brings all of this about ([`src/lending/`](../../src/lending/)) |
 
 ## On which computers
@@ -174,7 +176,11 @@ What the studio is told, and nothing else of an event:
 - who wrote it, its number and its time;
 - what `BugcheckCode`, `param1`, `ErrorSource`, `ErrorType`, `MCABank`, `MciStat`, `SleepInProgress`,
   `SystemSleepTransitionsToOn`, `LongPowerButtonPressDetected` and `WHEABootErrorCount` hold, if it is a number, or yes or no;
-- when the power button was held (41), and when Windows was last alive (6008).
+- when the power button was held (41), and when Windows was last alive (6008);
+- what NVIDIA's driver says of its card (`nvlddmkm`), without the path of the card;
+- of the newest 4 hardware errors that end a computer (`Microsoft-Windows-WHEA-Logger` 1, 18, 20 and 46), the record the
+  hardware left, in hexadecimal. It names the part in numbers, and what they mean differs from one computer to the next,
+  so it is read where it arrives. A long one comes in several lines, and at most 8,000 bytes of it.
 
 It is a line of the worker's log with the category `mishap`, which goes the way of
 [every line](../architecture/flows.md#8-log-shipping):
@@ -182,6 +188,28 @@ It is a line of the worker's log with the category `mishap`, which goes the way 
 ```text
 Microsoft-Windows-Kernel-Power 41 at 2026-01-31T02:05:12Z: BugcheckCode 0, SleepInProgress 0, power button at 2026-01-31T02:04:50Z
 Before it started at 2026-01-31T02:05:10Z, Windows wrote last: Service Control Manager 7040 at 2026-01-31T01:12:40Z, Microsoft-Windows-Kernel-Power 42 at 2026-01-31T01:30:02Z
+```
+
+## Readings
+
+A computer that hangs under load has no last words of its own, so they have to be with the studio before it hangs
+([`src/lending/readings.rs`](../../src/lending/readings.rs)).
+
+- **While a lent job runs**, and up to a minute after it, a reading every 5 seconds: the load of the processor, its real
+  clock, what limits it, the memory that is free, the heat of the board where Windows knows it, and the graphics card's
+  heat, power, load and clock.
+- **Once each time the daemon starts, what the computer is made of**: board and firmware, processor, each memory module with
+  the speed it is rated for and the one it runs at, graphics card and driver, Windows and since when it is up.
+  No serial number and no name of a person or a computer is among it.
+- PowerShell is asked, by classes that need no administrator and whose names are the same in every language.
+  Windows tells nobody but an administrator how hot its processor is, so a processor that slows down is the only sign of that.
+- When it does not work, that is told once, and nothing is asked again until the daemon starts anew.
+
+They are lines of the worker's log with the category `reading`:
+
+```text
+memory DIMM_A1: 16 GB CMK32GX4M2D3600C18, rated 3600, runs at 3600 MT/s and 1350 mV
+processor 97% at 4700 MHz, limited to 100% (flags 0), 21034 MB of memory free, board 28 C, graphics 41, 21.50 W, 0 %, 300 MHz
 ```
 
 ## Turning it off
@@ -219,6 +247,10 @@ A line names the main and never a token, a code or a certificate.
 | `MOST`: events read of one writer, the newest first | 500 | 100 - 5000 |
 | `LAST_WORDS`: events told from before a hang | 8 | 3 - 20 |
 | `MOST_HANGS`: hangs whose last words are told, the newest first | 10 | 1 - 20 |
+| `MOST_RECORDS`: hardware errors whose record is told, the newest first | 4 | 1 - 10 |
+| `RECORD_LENGTH`: digits told of one record | 16,000 | 4,000 - 64,000 |
+| between two readings; `AT_A_TIME`: readings by one PowerShell | 5 s; 12 | 2 - 30 s; 6 - 60 |
+| `SILENCE`: how long PowerShell may say nothing | 60 s | 30 s - 5 min |
 | `IMAGE_TIMEOUT` | 10 min | 5 - 30 min |
 
 `IMAGE_TIMEOUT` is for one silence, not for the whole image: the main builds its program before it answers the first time.
@@ -233,4 +265,5 @@ A line names the main and never a token, a code or a certificate.
 | the whole way, with a main and stand-ins for Windows' programs | `tests/integration/lend_to_spinner.rs` |
 | when the computer is kept awake, and that Windows is asked | `src/lending/awake.rs` |
 | what is read of an event and what is not, and that Windows answers | `src/lending/mishaps.rs` |
+| when a reading is taken and told, and that Windows answers | `src/lending/readings.rs` |
 | the state line and the card | `src/ui/pages/lending.rs` |
