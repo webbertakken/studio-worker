@@ -17,6 +17,7 @@ use studio_worker::lending::readings::Readings;
 use studio_worker::lending::wire::{LendingChange, LendingPhase, LendingStatus};
 use studio_worker::lending::Lending;
 use studio_worker::presence::{PresenceSlot, UserPresence};
+use studio_worker::runtime::{JobOutcome, JobSource, WorkerObservers};
 use studio_worker::test_support::fake_main::{Answer, FakeMain, MAIN_NAME};
 use studio_worker::test_support::fake_wsl::FakeWsl;
 
@@ -44,6 +45,7 @@ struct Daemon {
     update_pending: Arc<AtomicBool>,
     lent_jobs: Arc<AtomicBool>,
     presence: PresenceSlot,
+    observers: WorkerObservers,
     /// Whether Windows was asked to stay awake last.
     awake: Arc<AtomicBool>,
     /// What the studio was told, each line with its level.
@@ -62,6 +64,7 @@ impl Daemon {
             windows.wsl(),
         );
         let (paused, update_pending, lent_jobs, presence, stop) = Default::default();
+        let observers = WorkerObservers::default();
         let awake = Arc::new(AtomicBool::default());
         let asked = Arc::clone(&awake);
         let told = Arc::new(Mutex::new(Vec::new()));
@@ -82,6 +85,7 @@ impl Daemon {
             update_pending: Arc::clone(&update_pending),
             lent_jobs: Arc::clone(&lent_jobs),
             presence: PresenceSlot::clone(&presence),
+            observers: observers.clone(),
             awake: Mutex::new(Awake::asking(move |stay| {
                 asked.store(stay, Ordering::SeqCst);
                 Ok(())
@@ -101,6 +105,7 @@ impl Daemon {
             update_pending,
             lent_jobs,
             presence,
+            observers,
             awake,
             told,
             read,
@@ -529,6 +534,52 @@ done
     scene.turn(false);
     scene.until_phase(LendingPhase::Off);
     assert!(!lent());
+}
+
+/// Whoever sits at this computer sees what it runs, as with every other job.
+#[test]
+fn a_lent_job_is_listed_from_its_start_to_its_end() {
+    let scene = Scene::on(FakeWsl::ready());
+    scene.windows.lender_program(
+        r#"#!/bin/sh
+job() { printf '{"job":"%s","name":"vitest","repository":"repo"}' "$1"; }
+echo "{\"state\":\"running\",\"jobs\":1,\"started\":$(job one)}"
+while [ ! -e "$1/job-done" ]; do sleep 0.01; done
+echo '{"state":"ready","jobs":0,"ended":{"job":"one","exitCode":0}}'
+echo "{\"state\":\"running\",\"jobs\":1,\"started\":$(job two)}"
+while read -r line; do
+  case "$line" in *'"stop"'*) exit 0 ;; esac
+done
+"#,
+    );
+    let running = || -> Vec<String> {
+        let active = scene.daemon.observers.active_jobs.lock();
+        active.iter().map(|job| job.job_id.clone()).collect()
+    };
+    scene.join();
+    scene.until("listed", |_| running() == ["one"]);
+    scene.windows.touch("job-done");
+    scene.until("the next one", |_| running() == ["two"]);
+    scene.turn(false);
+    scene.until_phase(LendingPhase::Off);
+
+    assert!(running().is_empty());
+    let finished = Vec::from(scene.daemon.observers.local_jobs.lock().clone());
+    assert!(finished.iter().all(|job| job.source == JobSource::Spinner));
+    let [two, one] = &finished[..] else {
+        panic!("two jobs: {finished:?}")
+    };
+    assert_eq!(one.outcome, JobOutcome::Completed);
+    let JobOutcome::Failed { reason } = &two.outcome else {
+        panic!("its program was stopped: {two:?}")
+    };
+    assert!(reason.contains("before the job had ended"), "{reason}");
+    for (_, line) in scene.daemon.told.lock().iter() {
+        assert!(
+            !line.contains("vitest"),
+            "the studio was told of it: {line}"
+        );
+    }
 }
 
 #[test]

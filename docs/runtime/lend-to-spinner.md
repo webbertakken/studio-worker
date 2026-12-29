@@ -6,6 +6,7 @@ studio-worker is what starts and stops that on Windows: one switch, one code to 
 itself up to date afterwards.
 
 Lent jobs never pass through the studio, nor through this worker's own job queue, its gate or its GPU.
+They are [listed on the Jobs page](#on-the-jobs-page) all the same, for whoever sits at this computer.
 The studio hears two things of a computer that lends: its [mishaps](#mishaps), and how it does under a job
 ([readings](#readings)).
 
@@ -104,7 +105,9 @@ it in lines of JSON.
 
 - It says `{"main":{"address","ca","token"}}` once, then `{"take":true}` or `{"take":false}` whenever that changes, and
   `{"stop":true}` at the end.
-- It hears `{"state":"connecting"|"ready"|"running"|"refused","jobs":n,"detail"?}`.
+- It hears `{"state":"connecting"|"ready"|"running"|"refused","jobs":n,"detail"?,"started"?,"ended"?}`.
+  `started` (`job`, `name`, `repository`) and `ended` (`job`, and `exitCode` or `why`) name the job that began or
+  ended with that state. A program that is older than the worker leaves them out.
 - It takes jobs unless the worker is [paused](pause-resume.md), or **Only when I'm not using this computer** is on and
   somebody is, or may be. A job that runs is finished either way.
 - What the program says on standard error goes to `<config dir>/lender.log`, kept small like
@@ -124,6 +127,20 @@ How it ends says what comes next:
   A daemon that updated itself starts the program again.
 - An update waits for the jobs that run, as it does for the worker's own, and none is taken meanwhile
   ([updates](daemon-and-tray.md#updates)).
+
+## On the Jobs page
+
+Whoever sits at this computer sees what it runs for the main, as with every other job
+([`src/lending/lent_runs.rs`](../../src/lending/lent_runs.rs)).
+
+- A lent job has the source `spinner` and the kind `tests`. Its title is the name of the run, and it names its
+  repository where another job names its model.
+- It is listed as running from `started` to `ended`, so the header, the tray and Home say that this computer works.
+- Exit code 0 is `Done`. Any other is `Failed` with the code, and so is a job without one, with the reason.
+- A job whose program stops, for whatever reason, is `Failed`: it runs again on the main.
+- It is kept in the memory of the daemon with the other jobs that are not the studio's, and gone when the daemon ends.
+- Its command, its folder and its output are not told to this computer's person, and nothing of it to the studio.
+  It does not count as a contribution to the studio.
 
 ## Awake
 
@@ -261,6 +278,7 @@ A line names the main and never a token, a code or a certificate.
 | --- | --- |
 | a code, whole, broken and of another kind | `src/lending/lender_code.rs` |
 | the secret goes to the named certificate alone; the answers of a main | `src/lending/main_link.rs` |
+| what is listed of a lent job, and what of one that failed | `src/lending/lent_runs.rs` |
 | what WSL says, in UTF-8 and UTF-16 | `src/lending/wsl.rs` |
 | the whole way, with a main and stand-ins for Windows' programs | `tests/integration/lend_to_spinner.rs` |
 | when the computer is kept awake, and that Windows is asked | `src/lending/awake.rs` |

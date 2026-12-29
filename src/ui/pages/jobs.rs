@@ -65,13 +65,16 @@ pub enum HistoryFilter {
     /// Everything asked of this machine: local API jobs, lane chats,
     /// streaming speech sessions.
     Local,
+    /// Test runs lent to a Spinner.
+    Spinner,
 }
 
 impl HistoryFilter {
-    pub const ALL: [HistoryFilter; 3] = [
+    pub const ALL: [HistoryFilter; 4] = [
         HistoryFilter::All,
         HistoryFilter::Studio,
         HistoryFilter::Local,
+        HistoryFilter::Spinner,
     ];
 
     pub fn label(self) -> &'static str {
@@ -79,6 +82,7 @@ impl HistoryFilter {
             HistoryFilter::All => "All",
             HistoryFilter::Studio => "Studio",
             HistoryFilter::Local => "Local",
+            HistoryFilter::Spinner => "Spinner",
         }
     }
 
@@ -86,7 +90,8 @@ impl HistoryFilter {
         match self {
             HistoryFilter::All => true,
             HistoryFilter::Studio => source == JobSource::Studio,
-            HistoryFilter::Local => source != JobSource::Studio,
+            HistoryFilter::Local => !matches!(source, JobSource::Studio | JobSource::Spinner),
+            HistoryFilter::Spinner => source == JobSource::Spinner,
         }
     }
 }
@@ -131,6 +136,20 @@ impl JobsView {
         self.history_for(filter).len()
     }
 
+    /// The filters to choose from: Spinner's once this computer ran a job for one, or while it
+    /// is the one chosen.
+    pub fn filters(&self, chosen: HistoryFilter) -> Vec<HistoryFilter> {
+        let lends = self
+            .running
+            .iter()
+            .chain(&self.history)
+            .any(|c| c.source == JobSource::Spinner);
+        HistoryFilter::ALL
+            .into_iter()
+            .filter(|f| *f != HistoryFilter::Spinner || lends || chosen == *f)
+            .collect()
+    }
+
     /// The job with `id`, running or finished.
     pub fn find(&self, id: &str) -> Option<&JobCard> {
         self.running
@@ -149,8 +168,11 @@ impl JobsView {
 
     /// What a job of `card`'s kind on its model usually takes: the median of
     /// the other finished ones listed; `None` for fewer than
-    /// [`USUAL_FROM_JOBS`].
+    /// [`USUAL_FROM_JOBS`], and for test runs: two of one repository have no length in common.
     pub fn usual_duration(&self, card: &JobCard) -> Option<chrono::Duration> {
+        if card.kind == TaskKind::Tests {
+            return None;
+        }
         let mut took: Vec<_> = self
             .history
             .iter()
@@ -265,6 +287,14 @@ impl JobCard {
         }
     }
 
+    /// What `model` names: a test run has the repository it is of instead.
+    fn model_label(&self) -> &'static str {
+        match self.kind {
+            TaskKind::Tests => "Repository",
+            _ => "Model",
+        }
+    }
+
     /// The facts the detail pane lists.
     pub fn facts<Tz: TimeZone>(&self, now: DateTime<Utc>, tz: &Tz) -> Vec<(&'static str, String)>
     where
@@ -273,7 +303,7 @@ impl JobCard {
         let mut facts = vec![
             ("Source", self.source.as_str().to_string()),
             ("Kind", self.kind.as_str().to_string()),
-            ("Model", self.model.clone()),
+            (self.model_label(), self.model.clone()),
             ("Started", moment(self.started_at, now, tz)),
         ];
         match self.finished_at {
@@ -627,7 +657,7 @@ fn render_list(
     ui.horizontal(|ui| {
         widgets::section_label(ui, "HISTORY");
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            for filter in HistoryFilter::ALL.iter().rev() {
+            for filter in view.filters(state.filter).iter().rev() {
                 let text = format!("{} {}", filter.label(), view.count(*filter));
                 if ui
                     .selectable_label(state.filter == *filter, text)
@@ -637,6 +667,7 @@ fn render_list(
                         HistoryFilter::Local => {
                             "local API jobs, chats on loaded models, speech streams"
                         }
+                        HistoryFilter::Spinner => "test runs lent to a Spinner",
                     })
                     .clicked()
                 {
@@ -703,10 +734,7 @@ fn idle_card(ui: &mut egui::Ui, paused: bool) {
             "Not claiming studio jobs. Local requests still run.",
         )
     } else {
-        (
-            "Nothing running",
-            "Studio offers and local requests show here while they run.",
-        )
+        ("Nothing running", "Jobs show here while they run.")
     };
     ui.scope_builder(UiBuilder::new().max_rect(rect.shrink(16.0)), |ui| {
         ui.horizontal_centered(|ui| {
@@ -1160,6 +1188,42 @@ mod tests {
         assert_eq!(usual("other-model"), None);
     }
 
+    fn lent(id: &str, secs_ago: i64) -> RecentJob {
+        RecentJob {
+            kind: TaskKind::Tests,
+            model: "minigames".into(),
+            prompt: "vitest".into(),
+            ..recent(id, JobOutcome::Completed, JobSource::Spinner, secs_ago)
+        }
+    }
+
+    #[test]
+    fn a_lent_test_run_names_its_repository_and_has_a_filter_of_its_own() {
+        let o = seeded();
+        let plain = JobsView::build(&o);
+        assert!(!plain
+            .filters(HistoryFilter::All)
+            .contains(&HistoryFilter::Spinner));
+        assert!(plain
+            .filters(HistoryFilter::Spinner)
+            .contains(&HistoryFilter::Spinner));
+
+        for id in ["lent-1", "lent-2", "lent-3", "lent-4"] {
+            o.local_jobs.lock().push_back(lent(id, 60));
+        }
+        let view = JobsView::build(&o);
+        assert_eq!(view.filters(HistoryFilter::All), HistoryFilter::ALL);
+        assert_eq!(view.count(HistoryFilter::Spinner), 4);
+        assert_eq!(view.count(HistoryFilter::Local), 2, "none of them");
+        let card = view.find("lent-1").unwrap();
+        assert_eq!(card.title(), "vitest");
+        assert_eq!(card.kind_line(), "tests \u{00b7} minigames");
+        let facts = card.facts(Utc::now(), &Utc);
+        assert!(facts.contains(&("Source", "spinner".into())), "{facts:?}");
+        assert!(facts.contains(&("Repository", "minigames".into())));
+        assert_eq!(view.usual_duration(card), None);
+    }
+
     #[test]
     fn revealing_a_job_shows_every_source_and_scrolls_once() {
         let mut state = JobsState {
@@ -1219,7 +1283,7 @@ mod tests {
             ["run-old", "run-young", "studio-old"]
         );
         let labels: Vec<_> = HistoryFilter::ALL.iter().map(|f| f.label()).collect();
-        assert_eq!(labels, ["All", "Studio", "Local"]);
+        assert_eq!(labels, ["All", "Studio", "Local", "Spinner"]);
     }
 
     #[test]
