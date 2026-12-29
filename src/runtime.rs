@@ -63,6 +63,8 @@ pub enum JobSource {
     Lane,
     /// A streaming speech session on the LAN listener.
     Stream,
+    /// A job this computer runs for the Spinner it lends to.
+    Spinner,
 }
 
 impl JobSource {
@@ -72,6 +74,7 @@ impl JobSource {
             JobSource::Local => "local",
             JobSource::Lane => "lane",
             JobSource::Stream => "stream",
+            JobSource::Spinner => "spinner",
         }
     }
 }
@@ -185,8 +188,8 @@ pub struct WorkerObservers {
     /// Thumbnails of recent image jobs.
     pub thumbnails: crate::thumbnail::Thumbnails,
     pub recent_jobs: Arc<Mutex<VecDeque<RecentJob>>>,
-    /// Finished jobs submitted to the local API (the in-app "local queue"),
-    /// kept separate from studio-claimed jobs.
+    /// Finished jobs that are not the studio's: the local API's (the in-app
+    /// "local queue"), speech sessions and lent jobs.
     pub local_jobs: Arc<Mutex<VecDeque<RecentJob>>>,
     /// URL the always-on local image API is reachable at, once bound.
     pub local_api_url: Arc<Mutex<Option<String>>>,

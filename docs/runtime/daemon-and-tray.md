@@ -29,7 +29,7 @@ so CI can test the headless core; it is not shipped.
 | link | the UI's view of the daemon: `connected`, `starting` or `unreachable` |
 | snapshot | one `GET /daemon/status` answer: everything the UI shows except logs |
 | replica | the UI's local copy of the daemon's observers, refilled from each snapshot |
-| job source | where a job came from: `studio`, `local` (transient local API job), `lane` (a request on a loaded model), `stream` (a streaming speech session) |
+| job source | where a job came from: `studio`, `local` (transient local API job), `lane` (a request on a loaded model), `stream` (a streaming speech session), `spinner` (a [test run lent to a Spinner](lend-to-spinner.md#on-the-jobs-page)) |
 | job log | the log lines emitted while a job ran, kept per job |
 | thumbnail | a small PNG of an image job's output, kept per job |
 | launch path | the executable file the tray UI started from, recorded when it starts |
@@ -512,11 +512,11 @@ pointer and to the keyboard (`Tab`, `Enter`), and keeps its place whatever it sh
 - Two panes. The left pane lists the jobs; the right pane shows the selected job.
 - **Now running** is always reserved at the top of the list: one card per running job, its
   border glowing softly, or an empty card of the same height when nothing runs.
-- **History** below: studio and local jobs together, newest first, grouped by day (`Today`,
+- **History** below: jobs of every source together, newest first, grouped by day (`Today`,
   `Yesterday`, then the date), with `All`, `Studio` and `Local` filters showing their counts;
-  the local API URL shows under the `Local` filter.
+  the local API URL shows under the `Local` filter. A computer that ran a lent job has a `Spinner` filter as well.
 - A card shows a tile (the image thumbnail, or the job kind's glyph), the prompt as its title
-  (two lines at most; `No prompt` when empty), `<kind> · <model>`, `<source> · <time> ·
+  (two lines at most; `No prompt` when empty), `<kind> · <model>` (a test run's repository in the model's place), `<source> · <time> ·
   <duration>` and an outcome pill (`Running`, `Done`, `Failed`).
 - The detail pane shows, for the selected job: the thumbnail (click it, or press `Enter` on
   it, to see it larger), the facts (id, source, kind, model, started, finished, duration,

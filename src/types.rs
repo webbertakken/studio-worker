@@ -32,10 +32,13 @@ pub enum TaskKind {
     /// A song made from a description and lyrics (see `docs/engines/acemusic.md`).  Offered by the
     /// studio only to a worker whose operator switched a music model on.
     Music,
+    /// A test run lent to a Spinner (see `docs/runtime/lend-to-spinner.md`).  Never offered by the
+    /// studio, and no engine of this worker runs it.
+    Tests,
 }
 
 impl TaskKind {
-    pub const ALL: [TaskKind; 12] = [
+    pub const ALL: [TaskKind; 13] = [
         TaskKind::Image,
         TaskKind::Llm,
         TaskKind::AudioStt,
@@ -48,6 +51,7 @@ impl TaskKind {
         TaskKind::ModelConvert,
         TaskKind::Sound,
         TaskKind::Music,
+        TaskKind::Tests,
     ];
 
     /// The kinds the studio offers as jobs: every kind but the local-only ones.
@@ -84,6 +88,7 @@ impl TaskKind {
             TaskKind::ModelConvert => "model_convert",
             TaskKind::Sound => "sound",
             TaskKind::Music => "music",
+            TaskKind::Tests => "tests",
         }
     }
 }
@@ -1289,5 +1294,6 @@ mod tests {
         );
         assert!(TaskKind::ALL.contains(&TaskKind::WakeWord));
         assert!(!TaskKind::STUDIO.contains(&TaskKind::WakeWord));
+        assert!(!TaskKind::STUDIO.contains(&TaskKind::Tests));
     }
 }

@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 use parking_lot::Mutex;
 
 use super::awake::{Awake, Stand};
+use super::lent_runs::LentRuns;
 use super::main_link::{self, Computer, Environment, Image, MainError};
 use super::mishaps::{self, WindowsLog};
 use super::program::{Doing, Heard, LenderProgram, Said, REPLACED};
@@ -71,6 +72,8 @@ pub struct Keeper {
     /// What it tells the updater: jobs run, or may start at any moment.
     pub lent_jobs: Arc<AtomicBool>,
     pub presence: PresenceSlot,
+    /// Where the lent jobs are listed.
+    pub observers: WorkerObservers,
     pub awake: Mutex<Awake>,
     pub windows_log: WindowsLog,
     pub tell_studio: TellStudio,
@@ -137,6 +140,7 @@ pub fn start(
         update_pending: observers.update_pending.clone(),
         lent_jobs: observers.lent_jobs.clone(),
         presence: observers.user_presence.clone(),
+        observers: observers.clone(),
         awake: Mutex::new(Awake::of_this_computer()),
         windows_log,
         tell_studio: tell_as("mishap"),
@@ -411,6 +415,7 @@ impl Keeper {
 
         let mut refusal = None;
         let mut said = None;
+        let mut runs = LentRuns::new(&self.observers);
         loop {
             self.keep_awake(said.as_ref().map(|said: &Said| said.state));
             if self.ends() || !self.lending.kept().on {
@@ -444,6 +449,7 @@ impl Keeper {
                     if news.state == Doing::Refused {
                         refusal = Some(news.detail.clone().unwrap_or_default());
                     }
+                    runs.hear(&news);
                     if news.jobs > 0 {
                         self.lent_jobs.store(true, Ordering::SeqCst);
                         self.readings.go_on();

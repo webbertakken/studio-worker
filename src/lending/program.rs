@@ -31,7 +31,26 @@ pub enum Doing {
     Refused,
 }
 
-/// One line it said.
+/// A job it began.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct JobStarted {
+    pub job: String,
+    pub name: String,
+    pub repository: String,
+}
+
+/// A job that ended: with an exit code, or why it has none.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JobEnded {
+    pub job: String,
+    #[serde(default)]
+    pub exit_code: Option<i32>,
+    #[serde(default)]
+    pub why: Option<String>,
+}
+
+/// One line it said.  A program older than this worker names no job.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct Said {
     pub state: Doing,
@@ -39,6 +58,10 @@ pub struct Said {
     pub jobs: u32,
     #[serde(default)]
     pub detail: Option<String>,
+    #[serde(default)]
+    pub started: Option<JobStarted>,
+    #[serde(default)]
+    pub ended: Option<JobEnded>,
 }
 
 /// What there is to hear.
@@ -217,7 +240,9 @@ mod tests {
             Heard::Said(Said {
                 state: Doing::Connecting,
                 jobs: 0,
-                detail: Some("installing".into())
+                detail: Some("installing".into()),
+                started: None,
+                ended: None,
             })
         );
         assert_eq!(
@@ -225,7 +250,9 @@ mod tests {
             Heard::Said(Said {
                 state: Doing::Running,
                 jobs: 2,
-                detail: None
+                detail: None,
+                started: None,
+                ended: None,
             })
         );
         assert_eq!(program.hear(LONG), Heard::Ended);

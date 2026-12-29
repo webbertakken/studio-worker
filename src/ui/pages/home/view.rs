@@ -246,6 +246,7 @@ pub fn kind_label(kind: TaskKind) -> &'static str {
         TaskKind::ModelConvert => "Model conversions",
         TaskKind::Sound => "Sound effects",
         TaskKind::Music => "Songs",
+        TaskKind::Tests => "Test runs",
     }
 }
 

@@ -189,7 +189,7 @@ src/
 │                     multipart.rs reads their form bodies.
 ├── wake_word/        Wake word training as a local job (docs/engines/wake-word.md).
 ├── lending/          Lend to Spinner (Windows): the keeper, the lender code, the calls to the
-│                     main, WSL (docs/runtime/lend-to-spinner.md).
+│                     main, WSL, the lent jobs on the Jobs page (docs/runtime/lend-to-spinner.md).
 ├── setup.rs          `setup`: the tray UI's login entry, start the tray UI, print guidance.
 ├── legacy_service.rs Removes the headless service older versions installed (tray UI start).
 ├── exe_watch.rs      Notices a replaced launch path so the tray UI restarts on the new binary.

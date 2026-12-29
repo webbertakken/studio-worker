@@ -30,6 +30,8 @@ pub enum Icon {
     Notes,
     /// A vector drawing: a curve through an anchor with its two handles.
     Curve,
+    /// A test run: a flask.
+    Flask,
     /// Done.
     Check,
     /// Failed.
@@ -37,7 +39,7 @@ pub enum Icon {
 }
 
 impl Icon {
-    pub const ALL: [Icon; 20] = [
+    pub const ALL: [Icon; 21] = [
         Icon::Home,
         Icon::Jobs,
         Icon::Models,
@@ -56,6 +58,7 @@ impl Icon {
         Icon::Burst,
         Icon::Notes,
         Icon::Curve,
+        Icon::Flask,
         Icon::Check,
         Icon::Cross,
     ];
@@ -75,6 +78,7 @@ impl Icon {
             TaskKind::ModelConvert => Icon::Models,
             TaskKind::Sound => Icon::Burst,
             TaskKind::Music => Icon::Notes,
+            TaskKind::Tests => Icon::Flask,
         }
     }
 }
@@ -286,6 +290,18 @@ pub fn shapes(icon: Icon, rect: Rect, colour: Color32) -> Vec<Shape> {
             dot(p(4.5, 8.5), 1.6),
             dot(p(19.5, 8.5), 1.6),
             circle(p(12.0, 8.5), 2.2),
+        ],
+        Icon::Flask => vec![
+            seg(p(8.0, 3.0), p(16.0, 3.0)),
+            path(vec![
+                p(9.5, 3.0),
+                p(9.5, 9.5),
+                p(4.0, 20.5),
+                p(20.0, 20.5),
+                p(14.5, 9.5),
+                p(14.5, 3.0),
+            ]),
+            seg(p(6.6, 15.0), p(17.4, 15.0)),
         ],
     }
 }
