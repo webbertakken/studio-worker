@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.4.79](https://github.com/webbertakken/studio-worker/compare/studio-worker-v0.4.78...studio-worker-v0.4.79) (2026-12-29)
+
+
+### Bug Fixes
+
+* a job after a song starts 10 seconds sooner ([#411](https://github.com/webbertakken/studio-worker/issues/411)) ([a22aa9a](https://github.com/webbertakken/studio-worker/commit/a22aa9acdf4436e478b1627ddbddf6787fbbaa90))
+* **ui:** move the Linux tray to ksni 0.4, zbus 6 ([#406](https://github.com/webbertakken/studio-worker/issues/406)) ([4bb514a](https://github.com/webbertakken/studio-worker/commit/4bb514aa111a604b03d23fa3404602d565c46b41))
+
 ## [0.4.78](https://github.com/webbertakken/studio-worker/compare/studio-worker-v0.4.77...studio-worker-v0.4.78) (2026-12-29)
 
 
