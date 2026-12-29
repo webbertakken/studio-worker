@@ -13,6 +13,7 @@
 pub mod api;
 pub mod provision;
 pub mod service;
+mod weights;
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -32,6 +33,7 @@ use crate::types::{ModelEngine, ModelSource, MusicParams, Task, TaskKind, TaskRe
 
 use self::api::{LaunchPlan, Layout};
 use self::service::{Launch, ServiceKey, WarmMusicService};
+use self::weights::WeightsSeen;
 
 pub(crate) const TRACE_TARGET: &str = "studio_worker::engine::acemusic";
 
@@ -171,6 +173,8 @@ pub struct AceMusicEngine {
     platform: Option<String>,
     /// `acemusic` once found, for the worker's lifetime.
     tool: Mutex<Option<PathBuf>>,
+    /// The weights as their last check left them; none before the first and after a failed song.
+    checked: Mutex<Option<WeightsSeen>>,
 }
 
 impl AceMusicEngine {
@@ -185,6 +189,7 @@ impl AceMusicEngine {
             service: None,
             platform: probe_platform(),
             tool: Mutex::new(None),
+            checked: Mutex::new(None),
         }
     }
 
@@ -205,6 +210,7 @@ impl AceMusicEngine {
             service: Some(service),
             platform,
             tool: Mutex::new(None),
+            checked: Mutex::new(None),
         }
     }
 
@@ -237,7 +243,7 @@ impl AceMusicEngine {
         ] {
             std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
         }
-        self.download(tool, model, &weights, &env)?;
+        self.check_weights(tool, model, &weights, &env)?;
         let started = Instant::now();
         info!(target: TRACE_TARGET, op = "setup", "preparing the Python environment");
         self.commands
@@ -310,8 +316,38 @@ impl AceMusicEngine {
         })
     }
 
-    /// The weights, by `acemusic download` (it checks sizes and sha256, resumes, and skips what
-    /// is there).  Offline with weights already there, the song goes on with them.
+    /// The weights, checked once: `acemusic download` hashes every byte of them, so a start that
+    /// finds the files its last check left does not ask again.  Offline with weights already
+    /// there, the song goes on with them.
+    fn check_weights(
+        &self,
+        tool: &Path,
+        model: &str,
+        weights: &Path,
+        env: &[(OsString, Option<OsString>)],
+    ) -> Result<()> {
+        let mut checked = self.checked.lock();
+        if checked.is_some() && *checked == WeightsSeen::read(weights).ok() {
+            info!(target: TRACE_TARGET, op = "download", model, "weights unchanged since their last check");
+            return Ok(());
+        }
+        *checked = None;
+        if let Err(error) = self.download(tool, model, weights, env) {
+            if !has_weights(weights) {
+                return Err(error);
+            }
+            warn!(target: TRACE_TARGET, op = "download", model, error = %format!("{error:#}"), "could not check the weights; using the ones already here");
+            return Ok(());
+        }
+        *checked = WeightsSeen::read(weights)
+            .inspect_err(|error| {
+                warn!(target: TRACE_TARGET, op = "download", model, %error, "could not read the weights folder; the next start checks it again");
+            })
+            .ok();
+        Ok(())
+    }
+
+    /// `acemusic download`: it checks sizes and sha256, resumes, and skips what is there.
     fn download(
         &self,
         tool: &Path,
@@ -323,36 +359,28 @@ impl AceMusicEngine {
         info!(target: TRACE_TARGET, op = "download", model, dest = %weights.display(), "checking the weights");
         let mut download_args = args(&["download", "--json", "--models"]);
         download_args.push(weights.as_os_str().to_owned());
-        match self
+        let stdout = self
             .commands
             .run(tool, &download_args, env, DOWNLOAD_TIMEOUT)
-        {
-            Ok(stdout) => {
-                let report: Value = serde_json::from_str(stdout.trim()).unwrap_or_default();
-                let folders = report
-                    .get("folders")
-                    .map(Value::to_string)
-                    .unwrap_or_default();
-                let bytes = report.get("bytes").and_then(|b| b.as_u64());
-                let downloaded = report.get("downloaded").and_then(|d| d.as_bool());
-                info!(
-                    target: TRACE_TARGET,
-                    op = "download",
-                    model,
-                    elapsed_ms = started.elapsed().as_millis() as u64,
-                    folders = %folders,
-                    bytes,
-                    downloaded,
-                    "weights ready"
-                );
-                Ok(())
-            }
-            Err(error) if has_weights(weights) => {
-                warn!(target: TRACE_TARGET, op = "download", model, error = %format!("{error:#}"), "could not check the weights; using the ones already here");
-                Ok(())
-            }
-            Err(error) => Err(error.context("downloading ACE Music's weights (acemusic download)")),
-        }
+            .context("downloading ACE Music's weights (acemusic download)")?;
+        let report: Value = serde_json::from_str(stdout.trim()).unwrap_or_default();
+        let folders = report
+            .get("folders")
+            .map(Value::to_string)
+            .unwrap_or_default();
+        let bytes = report.get("bytes").and_then(|b| b.as_u64());
+        let downloaded = report.get("downloaded").and_then(|d| d.as_bool());
+        info!(
+            target: TRACE_TARGET,
+            op = "download",
+            model,
+            elapsed_ms = started.elapsed().as_millis() as u64,
+            folders = %folders,
+            bytes,
+            downloaded,
+            "weights ready"
+        );
+        Ok(())
     }
 
     fn make(&self, model: &str, params: MusicParams, source: &ModelSource) -> Result<TaskResult> {
@@ -396,6 +424,9 @@ impl AceMusicEngine {
             &asked.ext,
         );
         let elapsed_ms = started.elapsed().as_millis() as u64;
+        if song.is_err() {
+            *self.checked.lock() = None;
+        }
         let song = song.inspect_err(|e| {
             warn!(target: TRACE_TARGET, op = "generate", model, elapsed_ms, error = %format!("{e:#}"), "song failed");
         })?;

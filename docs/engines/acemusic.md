@@ -138,6 +138,9 @@ ACE Music has no loop mode, so the engine makes one (`music::to_make`, `music::s
    1. `acemusic download --json --models <weights>`: the folders this machine's GPU loads (10.5 GB
       for a 24 GB card), sha256 checked, resumed, skipped when there. Offline with the weights
       already there, the song goes on with a warning.
+      It hashes every byte each time, 14 to 16 s for files that are all there, so the worker asks once
+      (`WeightsSeen`): a later start that finds the same files, sizes and times skips it. A changed
+      file, a failed song, a check that could not be done and a restarted worker each bring it back.
    2. `acemusic setup --quiet`: the Python environment (about 72 s the first time, instant after).
    3. The [launch plan](#memory).
    4. `acemusic serve --port <free loopback port> --models <weights> --out <songs>` plus the plan;
@@ -194,7 +197,8 @@ switches, held 13.5 GiB warm: hence the seed's cap. The seed's `vramGbEstimate` 
 | Song | Time |
 | --- | --- |
 | first song on this machine: program provisioned, weights checked, service cold (a new tier) | 235 s |
-| 60 s with lyrics, service cold (a known tier) | 95 s |
+| 60 s with lyrics, service cold (a known tier), weights checked | 95 s |
+| 20 s instrumental, service cold (a known tier), weights unchanged since their check | 68 s |
 | 30 s instrumental, score first, service warm | 14 to 16 s |
 | 45 s instrumental as flac, service warm | 26 s |
 | 60 s with lyrics, service warm | 26 s |
