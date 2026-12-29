@@ -11,6 +11,7 @@ on:
       - ".cargo/config.toml"
       - ".cargo/crate-age-exceptions"
       - "scripts/*crate-age.sh"
+      - "scripts/*audit-added.sh"
       - ".github/workflows/audit.yml"
   pull_request:
     branches: [main]
@@ -22,6 +23,7 @@ on:
       - ".cargo/config.toml"
       - ".cargo/crate-age-exceptions"
       - "scripts/*crate-age.sh"
+      - "scripts/*audit-added.sh"
       - ".github/workflows/audit.yml"
   schedule:
     # Weekly sweep so newly disclosed advisories are caught even when
@@ -47,7 +49,19 @@ jobs:
       # advisories are listed in `.cargo/audit.toml`, so this only
       # trips on something new that nobody has reviewed yet.
       - name: Scan dependencies for security advisories
+        if: github.event_name != 'pull_request'
         run: cargo audit --deny warnings
+
+      # A pull request answers for what it adds: a new advisory about a
+      # crate `main` has already turns `main` red, and holds up no other
+      # change (docs/operations/dependencies.md).
+      - name: Refuse a finding that the pull request adds
+        if: github.event_name == 'pull_request'
+        run: |
+          shellcheck scripts/audit-added.sh scripts/test-audit-added.sh
+          scripts/test-audit-added.sh
+          git fetch --no-tags --depth=1 origin "$GITHUB_BASE_REF"
+          scripts/audit-added.sh FETCH_HEAD
 
   deny:
     name: cargo deny (licences + supply chain)
