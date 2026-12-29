@@ -59,6 +59,8 @@ pub mod music;
 pub mod net;
 pub mod presence;
 pub mod process;
+#[cfg(target_os = "linux")]
+pub mod process_tree;
 pub mod release_origin;
 pub mod relocation;
 pub mod residency;

@@ -164,8 +164,16 @@ ACE Music has no loop mode, so the engine makes one (`music::to_make`, `music::s
   admission the same way ([warm models](../runtime/model-lifecycle.md#warm-models)): a music job
   while it is warm is admitted without a memory check; any other transient job or a load stops it
   first. A pause, the person coming back (only when idle) and the daemon stopping stop it too.
-- Stopping: `POST /api/shutdown`, up to 45 s for it to end (it pauses its song and ends its model
-  processes), then killed.
+- Stopping, on Linux: the service and every process it started are killed at once
+  (`process_tree::end`), and the stop waits until they are gone, 10 s at most, so admission measures
+  the device memory they held as free. A stop has nothing to keep: it waits for the song, which is
+  fetched and deleted by then. Asked to shut down, the service gives its language model twice 5 s
+  before it kills it, and used both every time: 11.4 s, against 0.7 to 1.1 s on an RTX 4090. The next
+  start is no slower: vLLM's compiled graphs are on disk.
+- Stopping elsewhere: `POST /api/shutdown`, up to 45 s for it to end, then killed. On Windows the
+  model processes share a Job Object that only the service holds.
+- The whole tree, never the service alone: vLLM's `EngineCore` can outlive its parents and keep its
+  device memory.
 - It stops `keepWarmSeconds` (600) after its last song, checked every 5 s; never during a song.
 - It never outlives the daemon: on Linux the child gets `PR_SET_PDEATHSIG`; its model processes
   watch their parent and end their process group when it goes (on Windows they share its Job
