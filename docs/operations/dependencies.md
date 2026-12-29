@@ -19,6 +19,15 @@ How a crate version gets into `Cargo.lock`, and how old it must be.
   `CARGO_RESOLVER_INCOMPATIBLE_PUBLISH_AGE=allow cargo update -p name --precise 1.2.3` takes it.
   The pull request shows both. The line goes once the version is old enough.
 
+## Advisories
+
+- **A pull request fails `cargo audit` for a finding it adds**, never for one `main` has already
+  ([`scripts/audit-added.sh`](../../scripts/audit-added.sh)). It names those as warnings.
+- An advisory comes out about code that `main` and the last release run already. Holding other changes or the next
+  release back protects nobody, and the fix itself is often too young to go in for three days.
+- **`main` answers for everything:** its audit, at each change of a dependency and every Monday, is red until each
+  finding is mended or accepted in `.cargo/audit.toml`. Renovate opens the pull request for a fix.
+
 ## Merging by itself
 
 - **Renovate merges its own pull requests, once every check passed** (`platformAutomerge` is off in `renovate.json`).
