@@ -8,7 +8,7 @@
 use std::fmt;
 use std::path::PathBuf;
 
-use chrono::{DateTime, NaiveDate, SecondsFormat, TimeDelta, Utc};
+use chrono::{DateTime, NaiveDate, NaiveDateTime, SecondsFormat, TimeDelta, Utc};
 use quick_xml::events::{BytesStart, Event as Xml};
 
 use super::wsl::QUESTION;
@@ -51,12 +51,15 @@ const MISHAPS: [(&str, &[u32]); 15] = [
 /// Who reports, in Windows' Application log, that a driver hung and was started again without a word
 /// in the System log: the graphics driver above all.  The code says which way it hung.
 const REPORTS: &str = "Windows Error Reporting";
+/// What such a report says first when no driver hung, but the hardware reported a fatal error.
+/// Windows sends one report again and again, so only its dump tells one error from the next.
+const HARDWARE_REPORT: &str = "code 0x124";
 /// Who writes that the screens went off or on, and why, and under which number.
 const SCREENS: (&str, u32) = ("Microsoft-Windows-Kernel-Power", 566);
 
 /// Raised with every change of what is looked for or told: the next look then goes back all of
 /// [`LOOK_BACK`] again.
-const LOOK: u32 = 4;
+const LOOK: u32 = 5;
 /// How far such a first look goes back.  Safe range 1..=30 days.
 const LOOK_BACK: TimeDelta = TimeDelta::days(30);
 /// How many events of one writer are read, the newest first: a failing part writes thousands.
@@ -420,6 +423,22 @@ impl Noted {
             "P1" if self.writer == REPORTS && is_hexadecimal(text) => {
                 self.codes.push(format!("code 0x{text}"));
             }
+            // Which way the error came (0 is the processor, 4 is PCIe, 7 is told at a start), and the
+            // two halves of what the processor said of it.
+            "P2" | "P4" | "P5" if self.is_hardware_report() && is_hexadecimal(text) => {
+                match (field, self.codes.last_mut()) {
+                    ("P2", _) => self.codes.push(format!("source 0x{text}")),
+                    ("P4", _) => self.codes.push(format!("status 0x{text}")),
+                    (_, Some(status)) => status.push_str(&format!(" and 0x{text}")),
+                    _ => {}
+                }
+            }
+            "AttachedFiles" if self.is_hardware_report() => {
+                self.codes.extend(dumped(text).map(|at| {
+                    let at = at.format("%Y-%m-%d %H:%M");
+                    format!("dumped at {at} by its own clock")
+                }));
+            }
             "Reason" | "NextSessionType" if (self.writer.as_str(), self.number) != SCREENS => {}
             _ if CODES.contains(&field) => {
                 let code = text.split(' ').next().filter(|code| is_code(code));
@@ -428,6 +447,14 @@ impl Noted {
             }
             _ => {}
         }
+    }
+
+    fn is_hardware_report(&self) -> bool {
+        self.writer == REPORTS
+            && self
+                .codes
+                .first()
+                .is_some_and(|code| code == HARDWARE_REPORT)
     }
 
     fn note_time(&mut self, what: &str, at: Option<DateTime<Utc>>) {
@@ -462,6 +489,14 @@ fn is_code(text: &str) -> bool {
         Some(digits) => u64::from_str_radix(digits, 16).is_ok(),
         None => text.parse::<u64>().is_ok() || text.parse::<bool>().is_ok(),
     }
+}
+
+/// When the dump among `files` was written, which Windows puts in its name: `WHEA-20261228-0410.dmp`.
+fn dumped(files: &str) -> Option<NaiveDateTime> {
+    const MOMENT: &str = "20261228-0410";
+    let (dump, _) = files.split_once(".dmp")?;
+    let moment = dump.get(dump.len().checked_sub(MOMENT.len())?..)?;
+    NaiveDateTime::parse_from_str(moment, "%Y%m%d-%H%M").ok()
 }
 
 /// A time as Windows counts it, in units of 100 ns since 1601.  Zero is none.
@@ -642,6 +677,56 @@ mod tests {
         assert_eq!(
             told(&[&program]),
             ["Windows Error Reporting 1001 at 2025-08-31T22:29:51Z"]
+        );
+    }
+
+    /// A fatal hardware error that Windows reports, with whatever `files` it attached.
+    fn hardware_report(at: &str, source: &str, files: &str) -> String {
+        format!("<Event><System><Provider Name='Windows Error Reporting'/><EventID>1001</EventID><TimeCreated SystemTime='{at}'/></System><EventData><Data Name='EventName'>LiveKernelEvent</Data><Data Name='P1'>124</Data><Data Name='P2'>{source}</Data><Data Name='P3'>ffff8507af98e010</Data><Data Name='P4'>be000000</Data><Data Name='P5'>800400</Data><Data Name='P6'>10_0_26300</Data><Data Name='AttachedFiles'>{files}</Data></EventData></Event>")
+    }
+
+    #[test]
+    fn a_report_of_a_hardware_error_says_which_way_it_came_and_when_it_was_dumped() {
+        let files = "\n\\\\?\\C:\\WINDOWS\\LiveKernelReports\\WHEA\\WHEA-20260912-1412.dmp\n\\\\?\\C:\\Users\\Someone\\WER-1-0.sysdata.xml";
+        let told_of = "code 0x124, source 0x0, status 0xbe000000 and 0x800400";
+        assert_eq!(
+            told(&[&hardware_report("2026-11-30T04:45:25Z", "0", files)]),
+            [format!(
+                "Windows Error Reporting 1001 at 2026-11-30T04:45:25Z: {told_of}, \
+                 dumped at 2026-09-12 14:12 by its own clock"
+            )]
+        );
+        for unknown in ["", "C:\\Users\\Someone\\é.dmp", "WHEA-20269912-1412.dmp"] {
+            assert_eq!(
+                told(&[&hardware_report("2026-11-30T04:45:25Z", "0", unknown)]),
+                [format!(
+                    "Windows Error Reporting 1001 at 2026-11-30T04:45:25Z: {told_of}"
+                )]
+            );
+        }
+    }
+
+    #[test]
+    fn a_hardware_error_that_is_reported_again_and_again_is_one_line() {
+        let report =
+            |at: &str, dump: &str| hardware_report(at, "7", &format!("C:\\WHEA\\WHEA-{dump}.dmp"));
+        let told_of = "code 0x124, source 0x7, status 0xbe000000 and 0x800400, dumped at";
+        assert_eq!(
+            told(&[
+                &report("2026-12-01T10:00:00Z", "20260912-1412"),
+                &report("2026-12-02T10:00:00Z", "20261228-0410"),
+                &report("2026-12-03T10:00:00Z", "20260912-1412"),
+            ]),
+            [
+                format!(
+                    "Windows Error Reporting 1001, 2 times from 2026-12-01T10:00:00Z to \
+                     2026-12-03T10:00:00Z: {told_of} 2026-09-12 14:12 by its own clock"
+                ),
+                format!(
+                    "Windows Error Reporting 1001 at 2026-12-02T10:00:00Z: {told_of} \
+                     2026-12-28 04:10 by its own clock"
+                ),
+            ]
         );
     }
 
