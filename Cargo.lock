@@ -6140,6 +6140,7 @@ dependencies = [
  "parakeet-rs",
  "parking_lot 0.13.0",
  "quick-xml 0.43.0",
+ "raw-window-handle",
  "rcgen",
  "reqwest",
  "rfd",

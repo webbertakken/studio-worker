@@ -14,6 +14,7 @@ pub mod app;
 pub mod app_icon;
 pub mod chrome;
 pub mod exit_log;
+pub mod first_frame;
 pub mod format;
 pub mod icons;
 pub mod log_view;
@@ -205,19 +206,14 @@ pub fn run(config_path: Option<&str>) -> Result<()> {
         "studio-worker",
         native_options,
         Box::new(move |cc| {
-            // eframe shows a window as soon as it has painted it once, and paints no minimised one.
-            // Windows alone minimises a window that was never shown; elsewhere `App` hides it right
-            // after that first frame.
-            #[cfg(windows)]
-            if let Some(window) = cc.winit_window().filter(|_| start_minimised) {
-                window.set_minimized(true);
-            }
+            let first_frame = start_minimised.then(|| first_frame::FirstFrame::unseen(cc));
             // Dark by default (project design rule); the operator's choice
             // from ui.toml otherwise.
             theme::apply(&cc.egui_ctx, app_theme);
             *repaint.lock() = Some(cc.egui_ctx.clone());
             actions.attach(cc.egui_ctx.clone());
             let mut app = app::App::with_notifier(deps, app::App::default_notifier_box());
+            app.first_frame = first_frame;
             // Best-effort tray: the window works without one.
             if let Some(tray) = tray_host::install(
                 cc.egui_ctx.clone(),

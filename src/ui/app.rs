@@ -20,6 +20,7 @@ use crate::{
 use super::{
     actions::ActionRunner,
     chrome,
+    first_frame::FirstFrame,
     meters::{self, watch::Watch},
     notifier::{decide, NotificationPrefs, Notifier, NotifyDecision},
     page::Page,
@@ -151,6 +152,8 @@ pub struct App {
     /// One-shot request to put the window out of the way on the first
     /// frame (config `start_minimised`, default true).
     start_minimised_pending: bool,
+    /// Keeps the first frame unseen when the window starts out of the way.
+    pub(super) first_frame: Option<FirstFrame>,
     /// The window was sent to a tray that was there, as far as was known.
     in_tray: bool,
 }
@@ -186,6 +189,7 @@ impl App {
             quitting: false,
             tray: None,
             start_minimised_pending,
+            first_frame: None,
             in_tray: false,
         }
     }
@@ -396,11 +400,16 @@ impl App {
                 visible,
                 "the start (config start_minimised)",
             );
-        } else if self.in_tray && !tray_shows {
-            // It turned out that this desktop shows no tray icon.
-            self.in_tray = false;
-            if visible == Some(false) {
-                self.tuck_away(ctx, tray_shows, visible, "no tray icon to open it with");
+        } else {
+            if let Some(first_frame) = self.first_frame.take_if(|f| f.is_over(visible)) {
+                first_frame.over();
+            }
+            if self.in_tray && !tray_shows {
+                // It turned out that this desktop shows no tray icon.
+                self.in_tray = false;
+                if visible == Some(false) {
+                    self.tuck_away(ctx, tray_shows, visible, "no tray icon to open it with");
+                }
             }
         }
 

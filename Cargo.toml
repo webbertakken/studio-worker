@@ -179,6 +179,8 @@ tray-icon = { version = "0.29", optional = true, default-features = false }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 ksni = { version = "0.4", optional = true }
+# Which X11 window is ours, to keep its first frame unseen (ui::first_frame).
+raw-window-handle = { version = "0.6", optional = true }
 # PR_SET_PDEATHSIG, so the warm image server stops with the daemon (engine::sd_server).
 libc = "0.2"
 # Signals to a process and to a group of them, without `unsafe` (process_tree).
@@ -265,6 +267,7 @@ ui = [
     # Per-OS tray backends (cargo activates the dep only on its target).
     "dep:tray-icon",
     "dep:ksni",
+    "dep:raw-window-handle",
 ]
 # Convenience bundles.  llama and whisper both statically link ggml.cpp,
 # which currently can't coexist in the same binary on Linux (duplicate
