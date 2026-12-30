@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.85](https://github.com/webbertakken/studio-worker/compare/studio-worker-v0.4.84...studio-worker-v0.4.85) (2026-12-30)
+
+
+### Features
+
+* tell how the processor may rest ([#435](https://github.com/webbertakken/studio-worker/issues/435)) ([bc7af83](https://github.com/webbertakken/studio-worker/commit/bc7af8337aad6b678ec6ffdddfc3c3aa8d548a4b))
+
 ## [0.4.84](https://github.com/webbertakken/studio-worker/compare/studio-worker-v0.4.83...studio-worker-v0.4.84) (2026-12-30)
 
 
