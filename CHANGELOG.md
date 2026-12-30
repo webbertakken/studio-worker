@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.4.86](https://github.com/webbertakken/studio-worker/compare/studio-worker-v0.4.85...studio-worker-v0.4.86) (2026-12-30)
+
+
+### Features
+
+* lend through the studio ([#438](https://github.com/webbertakken/studio-worker/issues/438)) ([3a50144](https://github.com/webbertakken/studio-worker/commit/3a50144ed0d8714e0eeca5d9299328b210bd5658))
+
+
+### Bug Fixes
+
+* start without a terminal or a window ([#436](https://github.com/webbertakken/studio-worker/issues/436)) ([224abfa](https://github.com/webbertakken/studio-worker/commit/224abfad9f1f448975c75c914290d813afb2f6a5))
+
 ## [0.4.85](https://github.com/webbertakken/studio-worker/compare/studio-worker-v0.4.84...studio-worker-v0.4.85) (2026-12-30)
 
 
