@@ -26,8 +26,26 @@ release_prs() { # open|merged -> number<TAB>merge commit<TAB>title, of this repo
       | @tsv'
 }
 
+workflows_at() { # commit or branch -> the id of its workflow files
+  gh api "repos/$GITHUB_REPOSITORY/contents/.github?ref=$1" --jq '.[] | select(.name == "workflows") | .sha'
+}
+
+# GitHub refuses a tag (403) at a commit with other workflow files than `main`, unless the token may write workflows.
+# A workflow change merged right behind a release would so hold this release, and every one after it.
+taggable() { # release commit -> itself, or the first commit after it that has the workflow files of `main`
+  local wanted later candidate workflows
+  wanted="$(workflows_at main)" || return 1
+  later="$(gh api "repos/$GITHUB_REPOSITORY/compare/$1...main" --jq '.commits[].sha')" || return 1
+  for candidate in "$1" $later; do
+    workflows="$(workflows_at "$candidate")" || return 1
+    [ "$workflows" != "$wanted" ] || { echo "$candidate"; return; }
+  done
+  echo "no commit since $1 has the workflow files of main" >&2
+  return 1
+}
+
 tag_merged() {
-  local number commit title tag merged
+  local number commit title tag merged tagged
   merged="$(release_prs merged)"
   while IFS=$'\t' read -r number commit title; do
     [ -n "$number" ] || continue
@@ -36,8 +54,10 @@ tag_merged() {
     if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" >/dev/null 2>&1; then
       echo "$tag exists already"
     else
-      gh api "repos/$GITHUB_REPOSITORY/git/refs" -f "ref=refs/tags/$tag" -f "sha=$commit" >/dev/null
-      echo "tagged $tag at $commit"
+      tagged="$(taggable "$commit")"
+      [ "$tagged" = "$commit" ] || echo "main has other workflow files than $commit, the merge of PR $number"
+      gh api "repos/$GITHUB_REPOSITORY/git/refs" -f "ref=refs/tags/$tag" -f "sha=$tagged" >/dev/null
+      echo "tagged $tag at $tagged"
     fi
     gh api -X DELETE "repos/$GITHUB_REPOSITORY/issues/$number/labels/${PENDING// /%20}" >/dev/null
     gh api "repos/$GITHUB_REPOSITORY/issues/$number/labels" -f "labels[]=$TAGGED" >/dev/null
