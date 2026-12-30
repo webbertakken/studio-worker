@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.83](https://github.com/webbertakken/studio-worker/compare/studio-worker-v0.4.82...studio-worker-v0.4.83) (2026-12-30)
+
+
+### Features
+
+* a judge hears sounds and songs ([#431](https://github.com/webbertakken/studio-worker/issues/431)) ([be9932c](https://github.com/webbertakken/studio-worker/commit/be9932c547ecefacfc0264fd3b44b186a031f986))
+
 ## [0.4.82](https://github.com/webbertakken/studio-worker/compare/studio-worker-v0.4.81...studio-worker-v0.4.82) (2026-12-30)
 
 
