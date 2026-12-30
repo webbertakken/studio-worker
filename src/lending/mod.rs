@@ -14,6 +14,7 @@ pub mod main_link;
 pub mod mishaps;
 pub mod program;
 pub mod readings;
+pub mod road;
 pub mod wire;
 pub mod wsl;
 
@@ -25,6 +26,7 @@ use parking_lot::{Condvar, Mutex};
 
 use crate::config::{Config, SharedConfig};
 use lender_code::{LenderCode, LenderCodeError};
+use road::RoadAccess;
 use wire::{LendingChange, LendingConfig, LendingPhase, LendingStatus};
 use wsl::Wsl;
 
@@ -112,6 +114,7 @@ impl Lending {
         LendingStatus {
             on,
             only_when_idle,
+            through_studio: main.as_ref().is_some_and(|main| main.through_studio),
             main: main.map(|main| main.name),
             phase: desk.phase,
             jobs: desk.jobs,
@@ -191,6 +194,11 @@ impl Lending {
             *cfg = next;
         }
         Ok(())
+    }
+
+    /// What opens the road through the studio for this computer.
+    fn road(&self) -> Option<RoadAccess> {
+        RoadAccess::of(&self.0.cfg.lock())
     }
 
     fn wishes(&self) -> u64 {

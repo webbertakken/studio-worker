@@ -23,6 +23,7 @@
 //! `LESSONS_LEARNED.md` for the history.
 
 pub mod fake_main;
+pub mod fake_studio;
 #[cfg(unix)]
 pub mod fake_wsl;
 

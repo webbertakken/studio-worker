@@ -6144,6 +6144,7 @@ dependencies = [
  "rcgen",
  "reqwest",
  "rfd",
+ "ring",
  "rustix 1.1.7",
  "rustls",
  "semver",

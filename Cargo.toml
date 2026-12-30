@@ -49,7 +49,7 @@ webpki-root-certs = "1.0"
 # Who built a release (src/release_origin.rs): the Sigstore signature beside it, checked against
 # keys that Sigstore renews over TUF.
 sigstore-verify = { version = "0.18", features = ["tuf"] }
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "signal"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "signal", "net", "io-util"] }
 hostname = "0.4"
 whoami = "2.1"
 sha2 = "0.11"
@@ -98,6 +98,8 @@ tokio-tungstenite = { version = "0.30", default-features = false, features = ["c
 parakeet-rs = { version = "=0.5.0", optional = true, default-features = false, features = ["load-dynamic", "api-24"] }
 # LAN streaming speech listener (sync, thread per session, like the local API).
 tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
+# HMAC of the lending pass (src/lending/road.rs): the crate that rustls below brings already.
+ring = { version = "0.17", default-features = false }
 # Direct rustls dep so we can call `crypto::ring::default_provider`.
 # rustls 0.23 stopped auto-picking a CryptoProvider from cargo
 # features; the first wss/https handshake panics without an explicit

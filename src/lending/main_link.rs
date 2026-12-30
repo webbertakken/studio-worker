@@ -20,6 +20,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
 use super::lender_code::LenderCode;
+use super::road::{Door, RoadAccess};
 use super::wire::Main;
 
 /// How long the main may take over one answer.  Safe range 5..=60 s.
@@ -73,8 +74,51 @@ pub enum MainError {
     Unwanted,
 }
 
+/// Ask the main something: over the home network, or by the road when it is in another house.
+/// `road` opens that one, and is there once the studio knows this computer.
+pub fn reach<T>(
+    main: &Main,
+    road: Option<RoadAccess>,
+    ask: impl FnOnce(&Main) -> Result<T, MainError>,
+) -> Result<T, MainError> {
+    if !main.through_studio {
+        return ask(main);
+    }
+    let door = door_of(road)?;
+    let there = Main {
+        address: door.address().to_string(),
+        ..main.clone()
+    };
+    said_by(&door, ask(&there))
+}
+
+fn door_of(road: Option<RoadAccess>) -> Result<Door, MainError> {
+    let access = road.ok_or_else(|| away("the studio has not let this computer in yet"))?;
+    Door::open(access).map_err(away)
+}
+
+/// An answer that came by the road: whoever could not be reached there knows best why.
+fn said_by<T>(door: &Door, answer: Result<T, MainError>) -> Result<T, MainError> {
+    answer.map_err(|error| match (error, door.refusal()) {
+        (MainError::Away(_), Some(why)) => MainError::Away(why),
+        (error, _) => error,
+    })
+}
+
 /// Trade `code` for a place among the main's lenders.
-pub fn join(code: &LenderCode, computer: &Computer) -> Result<Main, MainError> {
+pub fn join(
+    code: &LenderCode,
+    computer: &Computer,
+    road: Option<RoadAccess>,
+) -> Result<Main, MainError> {
+    if code.through_studio {
+        let door = door_of(road)?;
+        let main = said_by(&door, join_at(door.address(), code, computer))?;
+        return Ok(Main {
+            through_studio: true,
+            ..main
+        });
+    }
     let mut last = MainError::Away("the lender code names no address".into());
     for address in &code.addresses {
         match join_at(address, code, computer) {
@@ -119,6 +163,7 @@ fn join_at(address: &str, code: &LenderCode, computer: &Computer) -> Result<Main
         address: admitted.main.address.trim_end_matches('/').to_string(),
         token: admitted.token,
         ca: admitted.ca,
+        through_studio: false,
     };
     if !main.address.starts_with("https://") || main.token.is_empty() {
         return Err(nonsense());
@@ -382,7 +427,7 @@ mod tests {
     #[test]
     fn a_code_is_traded_for_a_place_at_the_main() {
         let spinner = FakeMain::start();
-        let main = join(&spinner.code(), &computer()).unwrap();
+        let main = join(&spinner.code(), &computer(), None).unwrap();
         assert_eq!(main, spinner.credential());
         let call = &spinner.calls()[0];
         assert_eq!(call.route, "POST /api/swarm/lenders");
@@ -404,7 +449,7 @@ mod tests {
             fingerprint: fingerprint_of(b"the real one"),
             ..impostor.code()
         };
-        let refused = join(&code, &computer()).unwrap_err();
+        let refused = join(&code, &computer(), None).unwrap_err();
         assert!(
             matches!(&refused, MainError::Refused(why) if why.contains("is not the Spinner")),
             "{refused:?}"
@@ -420,13 +465,13 @@ mod tests {
             addresses: vec![nobody.clone(), spinner.address()],
             ..spinner.code()
         };
-        assert!(join(&code, &computer()).is_ok());
+        assert!(join(&code, &computer(), None).is_ok());
 
         let alone = LenderCode {
             addresses: vec![nobody],
             ..code
         };
-        let away = join(&alone, &computer()).unwrap_err();
+        let away = join(&alone, &computer(), None).unwrap_err();
         assert!(
             matches!(&away, MainError::Away(why) if why.contains("cannot be reached")),
             "{away:?}"
@@ -444,7 +489,7 @@ mod tests {
             ),
         );
         assert_eq!(
-            join(&spinner.code(), &computer()),
+            join(&spinner.code(), &computer(), None),
             Err(MainError::Refused("The code has expired".into()))
         );
         for nonsense in [
@@ -453,7 +498,7 @@ mod tests {
             r#"{"token":"t","ca":"c","main":{"address":"https://main","name":"n"}}"#.to_string(),
         ] {
             spinner.answer("POST /api/swarm/lenders", Answer::json(200, &nonsense));
-            let refused = join(&spinner.code(), &computer()).unwrap_err();
+            let refused = join(&spinner.code(), &computer(), None).unwrap_err();
             assert!(matches!(refused, MainError::Refused(_)), "{refused:?}");
         }
     }

@@ -131,6 +131,19 @@ impl FakeMain {
         );
     }
 
+    /// Serve another image from now on.
+    pub fn serves_the_image(&self, image: &[u8]) {
+        let body = image.to_vec();
+        self.answer(
+            "GET /api/swarm/lending/image",
+            Answer {
+                status: 200,
+                body,
+                etag: Some("image-2".into()),
+            },
+        );
+    }
+
     /// Give `answer` to `route` (`GET /path`) from now on.
     pub fn answer(&self, route: &str, answer: Answer) {
         self.shared.answers.lock().insert(route.into(), answer);
@@ -155,18 +168,35 @@ impl FakeMain {
             addresses: vec![self.address()],
             secret: SECRET.into(),
             fingerprint: fingerprint_of(self.certificate.der()),
+            through_studio: false,
         }
     }
 
     /// The code as a person pastes it.
     pub fn pasted_code(&self) -> String {
-        use base64::Engine as _;
         let LenderCode {
             addresses,
             secret,
             fingerprint,
+            ..
         } = self.code();
-        let body = serde_json::json!({ "v": 1, "a": addresses, "s": secret, "f": fingerprint });
+        Self::pasted(&serde_json::json!({ "v": 1, "a": addresses, "s": secret, "f": fingerprint }))
+    }
+
+    /// The code for a computer in another house, which goes through this studio.
+    pub fn pasted_code_through(&self, studio: &str) -> String {
+        let LenderCode {
+            secret,
+            fingerprint,
+            ..
+        } = self.code();
+        Self::pasted(&serde_json::json!({
+            "v": 2, "w": "studio", "a": [studio], "s": secret, "f": fingerprint,
+        }))
+    }
+
+    fn pasted(body: &serde_json::Value) -> String {
+        use base64::Engine as _;
         let encoded = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(body.to_string());
         format!("{LENDER_CODE_PREFIX}{encoded}")
     }
@@ -174,6 +204,7 @@ impl FakeMain {
     /// What a computer that joined it holds.
     pub fn credential(&self) -> Main {
         Main {
+            through_studio: false,
             name: MAIN_NAME.into(),
             address: self.address(),
             token: TOKEN.into(),

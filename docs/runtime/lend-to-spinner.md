@@ -1,13 +1,14 @@
 # Lend to Spinner
 
-A computer can lend its processor to a Spinner on the same network, so that its long test runs run
-here instead.
+A computer can lend its processor to a Spinner, so that its long test runs run here instead.
+That Spinner is on the same network, or in another house and reached [through the studio](#through-the-studio).
 studio-worker is what starts and stops that on Windows: one switch, one code to paste, and it keeps
 itself up to date afterwards.
 
-Lent jobs never pass through the studio, nor through this worker's own job queue, its gate or its GPU.
+Lent jobs never pass through this worker's own job queue, its gate or its GPU, and are no jobs of the studio.
 They are [listed on the Jobs page](#on-the-jobs-page) all the same, for whoever sits at this computer.
-The studio hears two things of a computer that lends: its [mishaps](#mishaps), and how it does under a job
+The studio can read none of them, also where it is the way to the main.
+It hears two things of a computer that lends: its [mishaps](#mishaps), and how it does under a job
 ([readings](#readings)).
 
 ## Terms
@@ -16,7 +17,8 @@ The studio hears two things of a computer that lends: its [mishaps](#mishaps), a
 | --- | --- |
 | main | the Spinner this computer lends to |
 | lender | this computer, as the main knows it |
-| lender code | what the main hands out to let one lender in: `spinner-lend-` and 30 minutes to use it |
+| lender code | what the main hands out to let one lender in: `spinner-lend-`, and 30 minutes to use it, or 24 hours in another house |
+| road | the way to a main in another house: a connection of each computer, which the studio joins |
 | lender program | Spinner's own program, which takes the jobs and runs them, in a Linux environment |
 | environment | the WSL distribution `Spinner-Lender`, made from an image the main serves |
 | mishap | a hang, a crash or a hardware error that Windows wrote down in its System log |
@@ -98,12 +100,34 @@ What the main answered is kept in `config.toml` with this worker's other credent
 The token and the certificate are never in a log, nor in an answer of the local API.
 The code is kept in memory only, until it is used.
 
+## Through the studio
+
+A code for a computer in another house is `spinner-lend-` and the base64url of
+`{ "v": 2, "w": "studio", "a": [studio], "s": secret, "f": fingerprint }`.
+A worker of before this way calls it a code of a newer kind, and asks to be updated first.
+
+- The owner of the studio first allows it, on this computer's card there: **May lend to**.
+  Until then the card here says so, and it goes on by itself once it is allowed.
+- Every call this computer makes to the main goes by a **door** ([`src/lending/road.rs`](../../src/lending/road.rs)): a port of
+  its own loopback, each connection to which is a WebSocket to the studio
+  (`GET /graphics/api/workers/<id>/lending/lend`), which the studio joins with one of the main.
+- **What goes along is HTTPS between this computer and the main**, with the same certificate as on the home network.
+  The studio sees who calls, when, and how many bytes.
+- The door opens for one step (joining, the image, leaving) and closes after it.
+  The lender program opens one of its own, for it runs in the Linux environment: it hears `road` with its main.
+- What opens the road is the **pass**: the hexadecimal HMAC-SHA256 of `studio-worker lending pass v1` under the hexadecimal
+  SHA-256 of this worker's token in the studio. The token itself never enters the Linux environment.
+- The main asks the studio-worker beside it for a pass of its own: `GET /daemon/lending/pass` of the
+  [local API](../local-api.md) answers `{ studio, worker, pass }`, on every platform.
+- The studio holds what is on its way, so no more than 4 MB is, that the other end has not taken (default).
+- The card names the main and the way: `Ready for work from Desk, through the studio`.
+
 ## Running
 
 The keeper starts `wsl.exe -d Spinner-Lender --cd / --exec /usr/local/sbin/spinner-lend`, without a window, and speaks to
 it in lines of JSON.
 
-- It says `{"main":{"address","ca","token"}}` once, then `{"take":true}` or `{"take":false}` whenever that changes, and
+- It says `{"main":{"address","ca","token","road"?}}` once, then `{"take":true}` or `{"take":false}` whenever that changes, and
   `{"stop":true}` at the end.
 - It hears `{"state":"connecting"|"ready"|"running"|"refused","jobs":n,"detail"?,"started"?,"ended"?}`.
   `started` (`job`, `name`, `repository`) and `ended` (`job`, and `exitCode` or `why`) name the job that began or
@@ -294,6 +318,7 @@ A line names the main and never a token, a code or a certificate.
 | What | Where |
 | --- | --- |
 | a code, whole, broken and of another kind | `src/lending/lender_code.rs` |
+| the pass, and what the studio's refusals mean here | `src/lending/road.rs` |
 | the secret goes to the named certificate alone; the answers of a main | `src/lending/main_link.rs` |
 | what is listed of a lent job, and what of one that failed | `src/lending/lent_runs.rs` |
 | what WSL says, in UTF-8 and UTF-16 | `src/lending/wsl.rs` |

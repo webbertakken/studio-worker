@@ -52,7 +52,10 @@ pub fn ask_of(status: &LendingStatus) -> Option<Ask> {
 
 /// What lending does now, in one line, and its tone.
 pub fn state_line(status: &LendingStatus) -> (String, Tone) {
-    let main = status.main.as_deref().unwrap_or("the main");
+    let main = match (status.main.as_deref(), status.through_studio) {
+        (Some(main), true) => format!("{main}, through the studio"),
+        (main, _) => main.unwrap_or("the main").to_string(),
+    };
     let with = |text: &str, tone: Tone| match &status.detail {
         Some(detail) => (format!("{text}: {detail}"), tone),
         None => (text.to_string(), tone),
@@ -132,7 +135,7 @@ pub fn render(ui: &mut egui::Ui, status: &LendingStatus, card: &mut LendingCard)
         ui.add(
             egui::Label::new(widgets::muted(
                 ui,
-                "Long test runs of a Spinner on your network run on this computer's processor \
+                "Long test runs of a Spinner, on your network or through the studio, run on this computer's processor \
                  instead, in a Linux environment of their own that keeps up to 40 GB.  This \
                  computer does not go to sleep by itself while it lends, and tells the studio of \
                  hangs and hardware errors in Windows' log and how it does under a job.  Applied \
@@ -281,6 +284,21 @@ mod tests {
             detail: detail.map(String::from),
             ..LendingStatus::default()
         }
+    }
+
+    #[test]
+    fn a_main_in_another_house_is_named_with_the_way_to_it() {
+        let far = LendingStatus {
+            through_studio: true,
+            ..status(LendingPhase::Ready, None)
+        };
+        assert_eq!(
+            state_line(&far).0,
+            "Ready for work from Desk, through the studio"
+        );
+        // Nobody is named before this computer has joined.
+        let alone = LendingStatus { main: None, ..far };
+        assert_eq!(state_line(&alone).0, "Ready for work from the main");
     }
 
     #[test]
