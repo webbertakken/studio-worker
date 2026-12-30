@@ -163,6 +163,7 @@ impl ConvertEngine {
             capability: None,
             uv: self.uv.clone(),
             cuda: CudaSource::default(),
+            stop: Default::default(),
         };
         let environment = provisioner
             .ensure(&environment::ENVIRONMENT)

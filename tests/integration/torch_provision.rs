@@ -235,6 +235,7 @@ fn provisioner(f: &Fixture) -> Provisioner {
             redist_url: f.server.uri(),
             manifest_sha256: Some(f.manifest_sha.clone()),
         },
+        stop: Default::default(),
     }
 }
 

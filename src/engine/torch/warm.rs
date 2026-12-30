@@ -22,6 +22,8 @@ use super::runner::{self, FailureClass, Report, RunRequest, Story};
 use super::stream::{self, Ended, Pipe, Tail};
 
 const TRACE_TARGET: &str = "studio_worker::engine::torch::warm";
+/// How often a closing worker looks again for the runner of a hearing it waits for.
+const CLOSE_CHECK: Duration = Duration::from_millis(50);
 /// How often an idle runner is held against its time.
 const IDLE_CHECK: Duration = Duration::from_secs(5);
 
@@ -133,8 +135,8 @@ pub struct WarmRunner {
     model: Mutex<Option<String>>,
     /// The process of `running`, for the same reason.
     child: Mutex<Option<Arc<Mutex<Child>>>>,
-    /// The worker is closing: a hearing whose runner ends is not given another.
-    is_closing: AtomicBool,
+    /// The worker is closing: no runner is started any more.
+    is_closing: Arc<AtomicBool>,
 }
 
 impl WarmRunner {
@@ -160,9 +162,7 @@ impl WarmRunner {
         let was_warm = running.is_some();
         let first = self.ask(&mut running, &key, &launch, request, timeout, keep);
         match first {
-            Err(error @ TorchError::Runner { .. })
-                if was_warm && !self.is_closing.load(Ordering::SeqCst) =>
-            {
+            Err(error @ TorchError::Runner { .. }) if was_warm => {
                 tracing::warn!(
                     target: TRACE_TARGET,
                     op = "restart",
@@ -185,6 +185,11 @@ impl WarmRunner {
         timeout: Duration,
         keep: Duration,
     ) -> Result<Report, TorchError> {
+        if self.is_closing.load(Ordering::SeqCst) {
+            return Err(runner::not_started(std::io::Error::other(
+                "the worker is closing",
+            )));
+        }
         if running.is_none() {
             let command = runner::command(launch.provisioner, launch.environment)?;
             let serving = Serving::start(command).map_err(runner::not_started)?;
@@ -248,11 +253,21 @@ impl WarmRunner {
     /// still be downloading for a long time, and what it has is kept for the next.
     pub fn close(&self) -> bool {
         self.is_closing.store(true, Ordering::SeqCst);
-        if let Some(child) = self.child.lock().as_ref() {
-            // Already gone is fine: the hearing then ends by itself.
-            let _ = child.lock().kill();
+        loop {
+            if let Some(child) = self.child.lock().as_ref() {
+                // Already gone is fine: the hearing then ends by itself.
+                let _ = child.lock().kill();
+            }
+            // A hearing may start its runner just now: it is met the next time round.
+            if let Some(mut running) = self.running.try_lock_for(CLOSE_CHECK) {
+                return self.stop(&mut running, "shutdown");
+            }
         }
-        self.evict("shutdown")
+    }
+
+    /// Set once the worker closes, for what a hearing does before it has a runner.
+    pub fn closing(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.is_closing)
     }
 
     /// Stop it if it holds no hearing now; never waits.  Whether one was stopped.
@@ -344,6 +359,7 @@ exit 0
                     capability: Some(ComputeCapability { major: 8, minor: 9 }),
                     uv: UvSource::from_env(),
                     cuda: CudaSource::default(),
+                    stop: Arc::default(),
                 },
                 environment: Environment {
                     python,
@@ -507,6 +523,8 @@ exit 0
         assert!(started.elapsed() < LONG / 4);
         assert_eq!(bench.starts(), 1);
         assert!(!bench.warm.holds("judge"));
+        assert!(bench.run("judge", DONE, None).is_err());
+        assert_eq!(bench.starts(), 1, "nothing starts once it closes");
     }
 
     #[test]

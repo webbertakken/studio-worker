@@ -186,6 +186,7 @@ fn provision_system(
         capability: Some(capability),
         uv: UvSource::from_env(),
         cuda: CudaSource::default(),
+        stop: Default::default(),
     };
     let failed =
         |e: crate::engine::torch::error::TorchError| TrainingError::ProvisionFailed(e.to_string());

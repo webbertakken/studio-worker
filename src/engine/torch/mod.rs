@@ -294,6 +294,10 @@ impl TorchEngine {
             capability: Some(capability),
             uv: self.uv.clone(),
             cuda: self.cuda.clone(),
+            stop: settings
+                .keep_warm
+                .map(|_| warm::warm_runner().closing())
+                .unwrap_or_default(),
         };
         let output = work.path().join(format!("output.{}", inputs.output_ext));
         let report = chain::run(

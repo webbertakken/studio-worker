@@ -646,6 +646,7 @@ mod tests {
             capability: Some(ComputeCapability { major: 8, minor: 9 }),
             uv: UvSource::Binary("/nonexistent/uv".into()),
             cuda: CudaSource::default(),
+            stop: Default::default(),
         };
         let environment = Environment {
             dir: dir.path().join("env"),
