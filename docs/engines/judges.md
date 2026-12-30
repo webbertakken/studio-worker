@@ -121,8 +121,17 @@ On an RTX 4090 shared with other programs, on a busy machine, through `POST /jud
   machine into swap.
 - On a processor with four threads a sound takes the counting judge about 1.1 s, most of it Audiobox, and a song of
   three minutes 44 s. The engine runs on an NVIDIA card alone.
-- Very short sounds are handed over as they are. With a second of silence after them, or three times with gaps,
-  Qwen2.5-Omni ranked them worse (on the cases the benchmark keeps aside for such choices).
+- Very short sounds are handed over as they are.
+
+## The first hearing
+
+The first hearing on a machine builds the `listen` environment, then downloads the weights. It may break off anywhere:
+
+- **The line breaks.** The hearing fails and says at which step or file. The next one goes on: packages that came whole
+  are in `uv`'s cache, and a weights file goes on from its last byte. The weights count as there only once every file is
+  (`common.snapshot`, `needs`).
+- **The worker is closed.** The hearing ends with it. An environment counts as there only once it is whole, so the next
+  hearing builds on, and the weights go on as above.
 
 ## The warm judge
 
@@ -135,4 +144,5 @@ a hearing ([warm models](../runtime/model-lifecycle.md#warm-models)):
 - Bad input fails the job and keeps it. After any other failure it is stopped; one that was warm and turns out broken
   is replaced once, so a crash between two jobs costs no job.
 - It ends when its stdin closes or the worker is gone.
+- A worker that closes ends a hearing at once, whether it builds the environment, downloads or hears.
 - Target `studio_worker::engine::torch::warm`: `op` = `start`, `restart`, `ask`, `evict` (with `reason` and `held_s`).
