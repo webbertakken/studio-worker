@@ -248,6 +248,19 @@ In production (0.4.38, the same card, 37 studio pictures on 15 November 2026): t
 in 0.8 s, its first picture takes 10.8 s, every next one 0.92 to 1.35 s (median 0.99 s). The
 binary upload after each picture then takes about 1.2 s, more than the picture itself.
 
+Edits with the same model at about 1024×1024, 4 steps, one reference picture of that size, the same
+card shared with other programs, measured on 30 December 2026 in one evening's work:
+
+| Path | Pictures | Median | Fastest tenth |
+| --- | --- | --- | --- |
+| `sd-cli` per job | 123 | 18.1 s | 15.3 s |
+| warm server | 298 | 8.1 s | 5.5 s |
+
+- Sampling is most of what is left: the reference doubles what the model reads.
+- `sd-server` decides once, as it starts, whether its weights lie on the card or in RAM. Started with
+  6 GB free it kept them in RAM and gained nothing over `sd-cli`; admission (the model's
+  `vramGbEstimate` plus the margin) keeps it from starting so.
+
 ## Model options
 
 A job's `options` map (`engine::options`) becomes `sd-cli` flags. The worker checks each
@@ -273,10 +286,19 @@ load-time flags are never options.
 
 ## Warm server
 
-A job is warm-eligible when its model's `keepWarmSeconds` is above 0, it has no init image, no
-reference image, no mask, no LoRA and no option besides `steps`, `cfg_scale` and
-`sampling_method`, and `sd-server` stands beside the resolved `sd-cli` (the
-pinned release ships both). A warm-eligible job runs on the warm server; any other runs `sd-cli`.
+A warm-eligible job runs on the warm server; any other runs `sd-cli`. A job is warm-eligible when its
+model's `keepWarmSeconds` is above 0, `sd-server` stands beside the resolved `sd-cli` (the pinned
+release ships both) and nothing below holds:
+
+| Not eligible | Why |
+| --- | --- |
+| the model has a LoRA | `sd-cli` applies it by a prompt tag, which `sd-server` does not read |
+| an option besides `steps`, `cfg_scale` and `sampling_method` | the worker passes the others as `sd-cli` flags, and does not translate them into request fields |
+| a format besides PNG, JPEG and WebP | `sd-server` encodes no other |
+
+A reference image, an init image and a mask are eligible, used as `sd-cli` uses them: a reference goes
+before an init image, `denoise` counts for an init image only (0.75 when absent), and a mask without
+either is left out. The same job with the same seed gives the same pixels on both.
 
 - Start: `sd-server --listen-ip 127.0.0.1 --listen-port <port>` with the load-time arguments
   `sd-cli` would get (model files, `--diffusion-fa`, `--mmap`, `--offload-to-cpu`, `--max-vram`,
@@ -284,9 +306,13 @@ pinned release ships both). A warm-eligible job runs on the warm server; any oth
   `--sampling-method`). The port is a free loopback port; a failed start retries once on another.
 - Ready: `GET /v1/models` every 250 ms until `200`; the child exiting (its last stderr lines are
   the error) or 180 s passing fails the start.
-- Generate: `POST /v1/images/generations` with the prompt, `n` 1, `size`, `output_format` and the
-  per-job values in `<sd_cpp_extra_args>` (seed, negative prompt, steps, sampler, `txt_cfg`), resolved
-  exactly as for `sd-cli`; the answer's `data[0].b64_json` is the picture. 300 s at most.
+- Generate: `POST /sdcpp/v1/img_gen` with the prompt, size, seed, negative prompt, steps, sampler and
+  `txt_cfg`, resolved exactly as for `sd-cli`, and the pictures as base64: `ref_images`, or `init_image`
+  with `strength`, and `mask_image`. It answers a job id; `GET /sdcpp/v1/jobs/<id>` every 50 ms until
+  `completed`, whose `result.images[0].b64_json` is the picture. 300 s at most.
+- Not the other routes: `/v1/images/edits` uses the first reference as the init image as well, and
+  `/v1/images/generations` and `/sdapi/v1/*` read the sampler from a tag in the prompt and leave the
+  space before it in the prompt, which changes the picture.
 - One warm server at most; a job with another warm key (model, files, load flags) replaces it.
 - Admission, expiry and eviction: [warm models](../runtime/model-lifecycle.md#warm-models).
 - Logs: target `studio_worker::engine::sd_server`, `op` = `start` (model, port, elapsed_ms),

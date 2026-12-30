@@ -33,6 +33,7 @@
 
 use crate::engine::download::{self, TempFileGuard};
 use crate::engine::options::{ModelOptions, OptionRefusal};
+use crate::engine::sd_server::{EditBase, WarmEdit};
 use crate::engine::{sd_provision, sd_server};
 use crate::engine::{Engine, EngineCapabilities};
 use crate::job_input;
@@ -45,6 +46,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Instant;
 use tracing::{debug, info, warn};
+
+/// How far an init image is noised when the job does not say: `sd-cli`'s own default.
+const DEFAULT_STRENGTH: f32 = 0.75;
 
 const TRACE_TARGET: &str = "studio_worker::engine::sdcpp";
 
@@ -265,14 +269,16 @@ impl SdCppEngine {
                         model: model.to_string(),
                         load_args,
                     };
-                    let request = warm_request(&params, source, &options);
-                    match sd_server::warm_servers().generate(
-                        &sd_server_bin,
-                        key,
-                        &start_args,
-                        keep_warm,
-                        &request,
-                    ) {
+                    let made = warm_request(&params, source, &options).and_then(|request| {
+                        sd_server::warm_servers().generate(
+                            &sd_server_bin,
+                            key,
+                            &start_args,
+                            keep_warm,
+                            &request,
+                        )
+                    });
+                    match made {
                         Ok(bytes) => {
                             return Ok(TaskResult::Image {
                                 bytes,
@@ -786,9 +792,8 @@ fn build_sdcli_args(
         args.push("--init-img".into());
         args.push(init.into());
         // `--strength` only makes sense alongside an init image
-        // (sd-cli ignores it otherwise).  Default to 0.75 (sd-cli's
-        // own default) when the caller didn't pick a value.
-        let strength = params.denoise.unwrap_or(0.75);
+        // (sd-cli ignores it otherwise).
+        let strength = params.denoise.unwrap_or(DEFAULT_STRENGTH);
         args.push("--strength".into());
         args.push(strength.to_string().into());
         // Mask-guided inpaint: only valid with an init image.
@@ -899,8 +904,8 @@ fn warm_start_args(load_args: &[OsString], source: &ModelSource) -> Vec<OsString
 }
 
 /// How long a job's model may stay warm, when the job may run on a warm server
-/// (docs/engines/sdcpp.md#warm-server): the model sets `keepWarmSeconds`, the job has no init
-/// image, no reference image, no mask, no LoRA and no option `sd-server` has no field for, and its format is one `sd-server` encodes.
+/// (docs/engines/sdcpp.md#warm-server): the model sets `keepWarmSeconds` and no LoRA, the job sets
+/// no option passed as an `sd-cli` flag, and its format is one `sd-server` encodes.
 fn warm_keep(
     params: &ImageParams,
     source: &ModelSource,
@@ -908,11 +913,7 @@ fn warm_keep(
     options: &SdOptions,
 ) -> Option<std::time::Duration> {
     let seconds = source.cli_defaults.keep_warm_seconds.filter(|s| *s > 0)?;
-    let has_image = |url: &Option<String>| url.as_deref().is_some_and(|u| !u.is_empty());
-    if has_image(&params.init_image_url)
-        || has_image(&params.ref_image_url)
-        || has_image(&params.mask_url)
-        || has_loras
+    if has_loras
         || !options.flags.is_empty()
         || warm_output_format(&normalize_output_ext(&params.ext)).is_none()
     {
@@ -936,9 +937,9 @@ fn warm_request(
     params: &ImageParams,
     source: &ModelSource,
     options: &SdOptions,
-) -> sd_server::WarmRequest {
+) -> Result<sd_server::WarmRequest> {
     let resolved = resolve_image_args(params, source, options);
-    sd_server::WarmRequest {
+    Ok(sd_server::WarmRequest {
         prompt: params.prompt.clone(),
         negative_prompt: params.negative_prompt.clone().filter(|n| !n.is_empty()),
         width: resolved.width,
@@ -950,7 +951,32 @@ fn warm_request(
         output_format: warm_output_format(&normalize_output_ext(&params.ext))
             .unwrap_or("webp")
             .to_string(),
-    }
+        edit: warm_edit(params)?,
+    })
+}
+
+/// The pictures of a job, as `build_sdcli_args` uses them: a reference goes before an init image,
+/// and a mask needs one of the two.
+fn warm_edit(params: &ImageParams) -> Result<Option<WarmEdit>> {
+    let picture = |url: &Option<String>, role: &str| -> Result<Option<Vec<u8>>> {
+        url.as_deref()
+            .filter(|url| !url.is_empty())
+            .map(job_input::picture)
+            .transpose()
+            .with_context(|| format!("the {role} image cannot be used"))
+    };
+    let base = if let Some(reference) = picture(&params.ref_image_url, "ref")? {
+        EditBase::Reference(reference)
+    } else if let Some(init) = picture(&params.init_image_url, "init")? {
+        EditBase::Init {
+            picture: init,
+            strength: params.denoise.unwrap_or(DEFAULT_STRENGTH),
+        }
+    } else {
+        return Ok(None);
+    };
+    let mask = picture(&params.mask_url, "mask")?;
+    Ok(Some(WarmEdit { base, mask }))
 }
 
 /// Point the per-job `Command`'s dynamic linker at the shared library
@@ -1200,29 +1226,85 @@ mod tests {
     }
 
     #[test]
-    fn warm_keep_refuses_images_masks_loras_and_formats_sd_server_cannot_encode() {
+    fn warm_keep_takes_edits_and_refuses_loras_and_formats_sd_server_cannot_encode() {
         let source = warm_source(Some(300));
         let with = |edit: fn(&mut ImageParams)| {
             let mut params = plain_params();
             edit(&mut params);
             warm_keep(&params, &source, false, &SdOptions::default())
         };
-        assert_eq!(
-            with(|p| p.init_image_url = Some("https://x/i.webp".into())),
-            None
-        );
-        assert_eq!(
-            with(|p| p.ref_image_url = Some("https://x/r.webp".into())),
-            None
-        );
-        assert_eq!(with(|p| p.mask_url = Some("https://x/m.png".into())), None);
-        assert_eq!(with(|p| p.ext = "bmp".into()), None);
-        assert!(with(|p| p.init_image_url = Some(String::new())).is_some());
+        assert!(with(|p| p.init_image_url = Some(PICTURE.into())).is_some());
+        assert!(with(|p| p.ref_image_url = Some(PICTURE.into())).is_some());
+        assert!(with(|p| p.mask_url = Some(PICTURE.into())).is_some());
         assert!(with(|p| p.ext = "jpg".into()).is_some());
+        assert_eq!(with(|p| p.ext = "bmp".into()), None);
         assert_eq!(
             warm_keep(&plain_params(), &source, true, &SdOptions::default()),
             None
         );
+    }
+
+    /// Inline pictures, of the bytes 1 2 3 and 4 5 6.
+    const PICTURE: &str = "data:image/png;base64,AQID";
+    const MASK: &str = "data:image/png;base64,BAUG";
+
+    fn warm_edit_of(edit: fn(&mut ImageParams)) -> Option<WarmEdit> {
+        let mut params = plain_params();
+        edit(&mut params);
+        warm_edit(&params).unwrap()
+    }
+
+    #[test]
+    fn a_warm_edit_starts_from_the_reference_before_the_init_picture_like_sd_cli() {
+        assert_eq!(
+            warm_edit_of(|p| {
+                p.ref_image_url = Some(PICTURE.into());
+                p.init_image_url = Some(MASK.into());
+                p.mask_url = Some(MASK.into());
+            }),
+            Some(WarmEdit {
+                base: EditBase::Reference(vec![1, 2, 3]),
+                mask: Some(vec![4, 5, 6]),
+            })
+        );
+    }
+
+    #[test]
+    fn a_warm_init_picture_takes_the_jobs_strength_or_sd_clis_own() {
+        let strength = |edit: fn(&mut ImageParams)| match warm_edit_of(edit).unwrap().base {
+            EditBase::Init { strength, .. } => strength,
+            EditBase::Reference(_) => panic!("an init picture became a reference"),
+        };
+        assert_eq!(strength(|p| p.init_image_url = Some(PICTURE.into())), 0.75);
+        assert_eq!(
+            strength(|p| {
+                p.init_image_url = Some(PICTURE.into());
+                p.denoise = Some(0.4);
+            }),
+            0.4
+        );
+    }
+
+    #[test]
+    fn a_mask_without_a_picture_and_empty_addresses_make_no_warm_edit() {
+        assert_eq!(warm_edit_of(|_| {}), None);
+        assert_eq!(warm_edit_of(|p| p.mask_url = Some(MASK.into())), None);
+        assert_eq!(
+            warm_edit_of(|p| {
+                p.init_image_url = Some(String::new());
+                p.ref_image_url = Some(String::new());
+            }),
+            None
+        );
+    }
+
+    #[test]
+    fn a_warm_edit_names_the_picture_it_cannot_read() {
+        let mut params = plain_params();
+        params.ref_image_url = Some(PICTURE.into());
+        params.mask_url = Some("data:image/png;base64,%%%".into());
+        let error = format!("{:#}", warm_edit(&params).unwrap_err());
+        assert!(error.contains("the mask image cannot be used"), "{error}");
     }
 
     #[test]
@@ -1281,7 +1363,8 @@ mod tests {
         params.seed = Some(42);
         params.negative_prompt = Some(String::new());
         params.ext = "jpg".into();
-        let request = warm_request(&params, &source, &SdOptions::default());
+        params.ref_image_url = Some(PICTURE.into());
+        let request = warm_request(&params, &source, &SdOptions::default()).unwrap();
         let argv = args_to_strings(&build_sdcli_args(
             &params,
             &source,
@@ -1313,6 +1396,7 @@ mod tests {
         assert_eq!(request.negative_prompt, None);
         assert_eq!(request.output_format, "jpeg");
         assert_eq!(request.prompt, "a lighthouse");
+        assert_eq!(request.edit, warm_edit(&params).unwrap());
     }
 
     // -----------------------------------------------------------------
@@ -1433,7 +1517,7 @@ mod tests {
         assert_eq!(warm_keep(&plain_params(), &source, false, &flags), None);
         let overrides = parsed(serde_json::json!({ "steps": 12, "cfg_scale": 2.0 }));
         assert!(warm_keep(&plain_params(), &source, false, &overrides).is_some());
-        let request = warm_request(&plain_params(), &source, &overrides);
+        let request = warm_request(&plain_params(), &source, &overrides).unwrap();
         assert_eq!((request.steps, request.cfg_scale), (12, 2.0));
     }
 

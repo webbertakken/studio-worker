@@ -30,6 +30,8 @@ pub const WARM_START_TIMEOUT: Duration = Duration::from_secs(180);
 pub const WARM_REQUEST_TIMEOUT: Duration = Duration::from_secs(300);
 /// How often readiness is asked while a warm server starts; 100 to 1000 ms.
 const READY_POLL: Duration = Duration::from_millis(250);
+/// How often a picture in the making is asked after; 10 to 250 ms.
+const PICTURE_POLL: Duration = Duration::from_millis(50);
 /// How often an idle warm server is checked for expiry; 1 to 30 s.
 const IDLE_CHECK: Duration = Duration::from_secs(5);
 /// Output lines kept for the error of a server that dies while starting.
@@ -55,44 +57,71 @@ pub struct WarmRequest {
     pub seed: Option<u64>,
     /// `png`, `jpeg` or `webp`.
     pub output_format: String,
+    /// The pictures it is made from, when it is an edit.
+    pub edit: Option<WarmEdit>,
+}
+
+/// What an edit is made from: the bytes of PNG, JPEG or WebP files.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WarmEdit {
+    pub base: EditBase,
+    /// White marks what the model may change.
+    pub mask: Option<Vec<u8>>,
+}
+
+/// The picture an edit starts from.
+#[derive(Debug, Clone, PartialEq)]
+pub enum EditBase {
+    /// The model reads it beside the prompt (`sd-cli -r`).
+    Reference(Vec<u8>),
+    /// The model noises it by `strength` and paints over it (`sd-cli --init-img --strength`).
+    Init { picture: Vec<u8>, strength: f32 },
 }
 
 impl WarmRequest {
-    /// The `POST /v1/images/generations` body: the OpenAI fields, and the per-job values in
-    /// `<sd_cpp_extra_args>` inside the prompt.
+    /// The `POST /sdcpp/v1/img_gen` body.
     pub fn body(&self) -> Value {
-        let mut sample_params = json!({
-            "sample_steps": self.steps,
-            "guidance": { "txt_cfg": self.cfg_scale },
-        });
-        if let Some(method) = &self.sampling_method {
-            sample_params["sample_method"] = json!(method);
-        }
-        let mut extra = json!({
+        let encoded = |bytes: &[u8]| base64::engine::general_purpose::STANDARD.encode(bytes);
+        let mut body = json!({
+            "prompt": self.prompt,
             "width": self.width,
             "height": self.height,
             "seed": self.seed.map_or(json!(-1), |seed| json!(seed)),
-            "sample_params": sample_params,
-        });
-        if let Some(negative) = self.negative_prompt.as_deref().filter(|n| !n.is_empty()) {
-            extra["negative_prompt"] = json!(negative);
-        }
-        json!({
-            "prompt": format!("{} <sd_cpp_extra_args>{}</sd_cpp_extra_args>", self.prompt, extra),
-            "n": 1,
-            "size": format!("{}x{}", self.width, self.height),
+            "sample_params": {
+                "sample_steps": self.steps,
+                "guidance": { "txt_cfg": self.cfg_scale },
+            },
             "output_format": self.output_format,
             "output_compression": 90,
-        })
+        });
+        if let Some(method) = &self.sampling_method {
+            body["sample_params"]["sample_method"] = json!(method);
+        }
+        if let Some(negative) = self.negative_prompt.as_deref().filter(|n| !n.is_empty()) {
+            body["negative_prompt"] = json!(negative);
+        }
+        if let Some(edit) = &self.edit {
+            match &edit.base {
+                EditBase::Reference(picture) => body["ref_images"] = json!([encoded(picture)]),
+                EditBase::Init { picture, strength } => {
+                    body["init_image"] = json!(encoded(picture));
+                    body["strength"] = json!(strength);
+                }
+            }
+            if let Some(mask) = &edit.mask {
+                body["mask_image"] = json!(encoded(mask));
+            }
+        }
+        body
     }
 }
 
-/// The picture in a `/v1/images/generations` answer: `data[0].b64_json`, decoded.
+/// The picture of a completed job: `result.images[0].b64_json`, decoded.
 pub fn picture_of(answer: &Value) -> Result<Vec<u8>> {
     let encoded = answer
-        .pointer("/data/0/b64_json")
+        .pointer("/result/images/0/b64_json")
         .and_then(Value::as_str)
-        .ok_or_else(|| anyhow!("sd-server answered without data[0].b64_json"))?;
+        .ok_or_else(|| anyhow!("sd-server answered without result.images[0].b64_json"))?;
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(encoded)
         .context("sd-server answered a picture that is not base64")?;
@@ -123,7 +152,7 @@ pub trait ServerLauncher: Send + Sync {
 pub trait ServerClient: Send + Sync {
     /// Whether `GET /v1/models` answers `200`.
     fn ready(&self, port: u16) -> bool;
-    /// One picture: `POST /v1/images/generations`, decoded.
+    /// One picture: `body` posted as a job to `/sdcpp/v1/img_gen`, waited for and decoded.
     fn generate(&self, port: u16, body: &Value, timeout: Duration) -> Result<Vec<u8>>;
 }
 
@@ -477,24 +506,47 @@ impl ServerClient for HttpClient {
     }
 
     fn generate(&self, port: u16, body: &Value, timeout: Duration) -> Result<Vec<u8>> {
-        let response = self
-            .http
-            .post(format!("http://127.0.0.1:{port}/v1/images/generations"))
-            .timeout(timeout)
-            .json(body)
-            .send()
-            .context("sending the picture request to sd-server")?;
-        let status = response.status();
-        if !status.is_success() {
-            let text = response.text().unwrap_or_default();
-            bail!(
-                "sd-server answered {status}: {}",
-                text.chars().take(300).collect::<String>()
-            );
+        let started = Instant::now();
+        let left = || timeout.saturating_sub(started.elapsed());
+        let base = format!("http://127.0.0.1:{port}/sdcpp/v1");
+        let job = answer_of(
+            self.http
+                .post(format!("{base}/img_gen"))
+                .timeout(timeout)
+                .json(body),
+        )?;
+        let id = job["id"]
+            .as_str()
+            .ok_or_else(|| anyhow!("sd-server answered no job id"))?;
+        while !left().is_zero() {
+            let state = answer_of(self.http.get(format!("{base}/jobs/{id}")).timeout(left()))?;
+            match state["status"].as_str() {
+                Some("completed") => return picture_of(&state),
+                Some("queued" | "generating") => std::thread::sleep(PICTURE_POLL.min(left())),
+                _ => bail!(
+                    "sd-server made no picture: {}",
+                    opening_of(&state.to_string())
+                ),
+            }
         }
-        let answer: Value = response.json().context("sd-server answered no JSON")?;
-        picture_of(&answer)
+        bail!("sd-server made no picture within {} s", timeout.as_secs())
     }
+}
+
+/// The JSON a warm server answers `request` with; an error status is an error that quotes it.
+fn answer_of(request: reqwest::blocking::RequestBuilder) -> Result<Value> {
+    let response = request.send().context("asking sd-server for a picture")?;
+    let status = response.status();
+    if !status.is_success() {
+        let text = response.text().unwrap_or_default();
+        bail!("sd-server answered {status}: {}", opening_of(&text));
+    }
+    response.json().context("sd-server answered no JSON")
+}
+
+/// As much of an answer as an error quotes.
+fn opening_of(text: &str) -> String {
+    text.chars().take(300).collect()
 }
 
 /// Starts `sd-server` from one long-lived thread: on Linux the child gets `PR_SET_PDEATHSIG`,
@@ -766,6 +818,7 @@ mod tests {
             sampling_method: Some("euler".into()),
             seed: Some(7),
             output_format: "webp".into(),
+            edit: None,
         }
     }
 
@@ -922,21 +975,23 @@ mod tests {
     fn the_body_carries_every_per_job_value() {
         let mut request = request();
         request.negative_prompt = Some("blurry".into());
-        let body = request.body();
-        assert_eq!(body["n"], 1);
-        assert_eq!(body["size"], "512x512");
-        assert_eq!(body["output_format"], "webp");
-        let prompt = body["prompt"].as_str().unwrap();
-        let (text, rest) = prompt.split_once(" <sd_cpp_extra_args>").unwrap();
-        assert_eq!(text, "a lighthouse");
-        let extra: Value =
-            serde_json::from_str(rest.strip_suffix("</sd_cpp_extra_args>").unwrap()).unwrap();
-        assert_eq!(extra["seed"], 7);
-        assert_eq!(extra["width"], 512);
-        assert_eq!(extra["negative_prompt"], "blurry");
-        assert_eq!(extra["sample_params"]["sample_steps"], 4);
-        assert_eq!(extra["sample_params"]["sample_method"], "euler");
-        assert_eq!(extra["sample_params"]["guidance"]["txt_cfg"], 1.0);
+        assert_eq!(
+            request.body(),
+            json!({
+                "prompt": "a lighthouse",
+                "negative_prompt": "blurry",
+                "width": 512,
+                "height": 512,
+                "seed": 7,
+                "sample_params": {
+                    "sample_steps": 4,
+                    "sample_method": "euler",
+                    "guidance": { "txt_cfg": 1.0 },
+                },
+                "output_format": "webp",
+                "output_compression": 90,
+            })
+        );
     }
 
     #[test]
@@ -945,19 +1000,50 @@ mod tests {
         request.seed = None;
         request.negative_prompt = Some(String::new());
         request.sampling_method = None;
-        let prompt = request.body()["prompt"].as_str().unwrap().to_string();
-        assert!(prompt.contains("\"seed\":-1"), "{prompt}");
-        assert!(!prompt.contains("negative_prompt"), "{prompt}");
-        assert!(!prompt.contains("sample_method"), "{prompt}");
+        let body = request.body();
+        assert_eq!(body["seed"], -1);
+        assert_eq!(body.get("negative_prompt"), None);
+        assert_eq!(body["sample_params"].get("sample_method"), None);
+    }
+
+    #[test]
+    fn a_reference_stays_a_reference_and_brings_no_strength() {
+        let mut request = request();
+        request.edit = Some(WarmEdit {
+            base: EditBase::Reference(vec![1, 2, 3]),
+            mask: Some(vec![4, 5, 6]),
+        });
+        let body = request.body();
+        assert_eq!(body["ref_images"], json!(["AQID"]));
+        assert_eq!(body["mask_image"], "BAUG");
+        assert_eq!(body.get("init_image"), None);
+        assert_eq!(body.get("strength"), None);
+    }
+
+    #[test]
+    fn an_init_picture_brings_its_strength_and_no_mask_unless_there_is_one() {
+        let mut request = request();
+        request.edit = Some(WarmEdit {
+            base: EditBase::Init {
+                picture: vec![1, 2, 3],
+                strength: 0.5,
+            },
+            mask: None,
+        });
+        let body = request.body();
+        assert_eq!(body["init_image"], "AQID");
+        assert_eq!(body["strength"], 0.5);
+        assert_eq!(body.get("ref_images"), None);
+        assert_eq!(body.get("mask_image"), None);
     }
 
     #[test]
     fn decodes_the_picture_and_refuses_a_missing_or_broken_one() {
-        let ok = json!({ "data": [{ "b64_json": "AQID" }] });
-        assert_eq!(picture_of(&ok).unwrap(), vec![1, 2, 3]);
-        assert!(picture_of(&json!({ "data": [] })).is_err());
-        assert!(picture_of(&json!({ "data": [{ "b64_json": "%%%" }] })).is_err());
-        assert!(picture_of(&json!({ "data": [{ "b64_json": "" }] })).is_err());
+        let job = |encoded: &str| json!({ "result": { "images": [{ "b64_json": encoded }] } });
+        assert_eq!(picture_of(&job("AQID")).unwrap(), vec![1, 2, 3]);
+        assert!(picture_of(&json!({ "result": { "images": [] } })).is_err());
+        assert!(picture_of(&job("%%%")).is_err());
+        assert!(picture_of(&job("")).is_err());
     }
 
     #[test]
@@ -1020,28 +1106,90 @@ mod tests {
             assert!(!ready);
         }
 
-        #[tokio::test(flavor = "multi_thread")]
-        async fn generate_posts_the_body_and_decodes_the_picture() {
+        /// A server that takes one job and answers its state from `states`, in turn; the last one stays.
+        async fn server_with_job(states: Vec<Value>) -> MockServer {
             let server = MockServer::start().await;
             Mock::given(method("POST"))
-                .and(path("/v1/images/generations"))
-                .and(wiremock::matchers::body_partial_json(
-                    json!({ "n": 1, "size": "512x512" }),
-                ))
-                .respond_with(
-                    ResponseTemplate::new(200)
-                        .set_body_json(json!({ "data": [{ "b64_json": "AQID" }] })),
-                )
+                .and(path("/sdcpp/v1/img_gen"))
+                .and(wiremock::matchers::body_json(request().body()))
+                .respond_with(ResponseTemplate::new(202).set_body_json(json!({ "id": "job-1" })))
+                .expect(1)
                 .mount(&server)
                 .await;
-            let port = port_of(&server);
-            let bytes = tokio::task::spawn_blocking(move || {
-                HttpClient::new().generate(port, &request().body(), Duration::from_secs(5))
+            let last = states.len() - 1;
+            for (at, state) in states.into_iter().enumerate() {
+                let mock = Mock::given(method("GET"))
+                    .and(path("/sdcpp/v1/jobs/job-1"))
+                    .respond_with(ResponseTemplate::new(200).set_body_json(state));
+                if at == last {
+                    mock.mount(&server).await;
+                } else {
+                    mock.up_to_n_times(1).mount(&server).await;
+                }
+            }
+            server
+        }
+
+        async fn generate_on(server: &MockServer, timeout: Duration) -> Result<Vec<u8>> {
+            let port = port_of(server);
+            tokio::task::spawn_blocking(move || {
+                HttpClient::new().generate(port, &request().body(), timeout)
             })
             .await
             .unwrap()
-            .unwrap();
+        }
+
+        #[tokio::test(flavor = "multi_thread")]
+        async fn generate_posts_the_job_and_waits_for_its_picture() {
+            let server = server_with_job(vec![
+                json!({ "status": "queued" }),
+                json!({ "status": "generating" }),
+                json!({
+                    "status": "completed",
+                    "result": { "images": [{ "index": 0, "b64_json": "AQID" }] },
+                }),
+            ])
+            .await;
+            let bytes = generate_on(&server, Duration::from_secs(5)).await.unwrap();
             assert_eq!(bytes, vec![1, 2, 3]);
+        }
+
+        #[tokio::test(flavor = "multi_thread")]
+        async fn generate_names_why_a_job_failed() {
+            let server = server_with_job(vec![json!({
+                "status": "failed",
+                "error": { "code": "generation_failed", "message": "no results" },
+            })])
+            .await;
+            let error = generate_on(&server, Duration::from_secs(5))
+                .await
+                .unwrap_err();
+            assert!(format!("{error:#}").contains("no results"), "{error:#}");
+        }
+
+        #[tokio::test(flavor = "multi_thread")]
+        async fn generate_gives_a_job_up_after_its_time() {
+            let server = server_with_job(vec![json!({ "status": "generating" })]).await;
+            let error = generate_on(&server, Duration::from_millis(60))
+                .await
+                .unwrap_err();
+            assert!(
+                format!("{error:#}").contains("made no picture within"),
+                "{error:#}"
+            );
+        }
+
+        #[tokio::test(flavor = "multi_thread")]
+        async fn generate_refuses_an_answer_without_a_job_id() {
+            let server = MockServer::start().await;
+            Mock::given(method("POST"))
+                .respond_with(ResponseTemplate::new(202).set_body_json(json!({})))
+                .mount(&server)
+                .await;
+            let error = generate_on(&server, Duration::from_secs(5))
+                .await
+                .unwrap_err();
+            assert!(format!("{error:#}").contains("no job id"), "{error:#}");
         }
 
         #[tokio::test(flavor = "multi_thread")]
