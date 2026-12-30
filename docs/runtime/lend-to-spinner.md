@@ -197,12 +197,17 @@ Behind them stand the last 4 times that the screens went off or on (`Microsoft-W
 The reason is a number of Windows' [`POWER_MONITOR_REQUEST_REASON`](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/wdm/ne-wdm-power_monitor_request_reason):
 12 is that nobody was there, 31 and 32 are a key and the mouse. So a hang with the screens off can be told from one with them on.
 
+Each time the daemon starts, the studio is also told how the processor may rest (`Microsoft-Windows-Kernel-Processor-Power` 55),
+of every start of Windows in the last 30 days. The firmware decides that, so a change of its `C-States` is a new line.
+An `IdleStateCount` of 1 is a processor that halts and stays on, and more are ways to switch parts of it off.
+
 What the studio is told, and nothing else of an event:
 
 - who wrote it, its number and its time;
 - what `BugcheckCode`, `param1`, `ErrorSource`, `ErrorType`, `MCABank`, `MciStat`, `SleepInProgress`,
   `SystemSleepTransitionsToOn`, `LongPowerButtonPressDetected` and `WHEABootErrorCount` hold, if it is a number, or yes or no;
 - of the screens (566), what `Reason` and `NextSessionType` hold; of a driver that hung, its code (`P1`);
+- of the processor (55), what `IdleStateCount`, `NominalFrequency` and `MaximumPerformancePercent` hold;
 - when the power button was held (41), and when Windows was last alive (6008);
 - what NVIDIA's driver says of its card (`nvlddmkm`), without the path of the card;
 - of the newest 4 hardware errors that end a computer (`Microsoft-Windows-WHEA-Logger` 1, 18, 20 and 46), the record the

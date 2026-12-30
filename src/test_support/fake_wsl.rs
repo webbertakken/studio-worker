@@ -48,6 +48,7 @@ case "$name $1" in
       *' Application '*) cat "$own/application-log" 2>/dev/null ;;
       *'EventID=566'*) cat "$own/screens" 2>/dev/null ;;
       *"'Microsoft-Windows-Kernel-Power'"*) cat "$own/system-log" ;;
+      *"'Microsoft-Windows-Kernel-Processor-Power'"*) cat "$own/processor" 2>/dev/null ;;
       *"'Microsoft-Windows-Kernel-General'"*) cat "$own/last-start" ;;
       *'/q:*[System[TimeCreated['*) cat "$own/last-words" ;;
     esac
@@ -162,6 +163,16 @@ impl FakeWsl {
         for (name, text) in [("application-log", report), ("screens", screens)] {
             std::fs::write(self.folder().join(name), text).expect(name);
         }
+    }
+
+    /// Windows started at `at` and found so many ways for the processor to rest.
+    pub fn processor_may_rest(&self, at: &str, idle_states: u32) {
+        let processor = format!(
+            "<Event><System><Provider Name='Microsoft-Windows-Kernel-Processor-Power'/>\
+             <EventID>55</EventID><TimeCreated SystemTime='{at}'/></System><EventData>\
+             <Data Name='IdleStateCount'>{idle_states}</Data></EventData></Event>\n"
+        );
+        std::fs::write(self.folder().join("processor"), processor).expect("processor");
     }
 
     /// Nobody may read Windows' log.

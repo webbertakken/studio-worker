@@ -438,6 +438,26 @@ fn the_studio_is_told_once_of_each_time_this_computer_hung() {
 }
 
 #[test]
+fn the_studio_is_told_at_each_start_how_the_processor_may_rest() {
+    let mut scene = Scene::on(FakeWsl::ready());
+    let start = hours_ago(3);
+    scene.windows.processor_may_rest(&start, 3);
+    scene.join();
+    let processor = (
+        "info".to_string(),
+        format!("Microsoft-Windows-Kernel-Processor-Power 55 at {start}: IdleStateCount 3"),
+    );
+    scene.until("told the studio", |_| {
+        scene.daemon.told.lock().first() == Some(&processor)
+    });
+
+    scene.restart_the_daemon();
+    scene.until("told the studio again", |_| {
+        scene.daemon.told.lock().first() == Some(&processor)
+    });
+}
+
+#[test]
 fn a_worker_that_looks_for_more_tells_of_the_hangs_before_it_again() {
     let mut scene = Scene::on(FakeWsl::ready());
     let hang = hours_ago(3);

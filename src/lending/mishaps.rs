@@ -57,6 +57,10 @@ const HARDWARE_REPORT: &str = "code 0x124";
 /// Who writes that the screens went off or on, and why, and under which number.
 const SCREENS: (&str, u32) = ("Microsoft-Windows-Kernel-Power", 566);
 
+/// Who writes at each start, for each logical processor, how it may rest and how fast it may run.
+/// The firmware decides that, so a changed setting shows here.
+const PROCESSOR: (&str, &[u32]) = ("Microsoft-Windows-Kernel-Processor-Power", &[55]);
+
 /// Raised with every change of what is looked for or told: the next look then goes back all of
 /// [`LOOK_BACK`] again.
 const LOOK: u32 = 5;
@@ -84,7 +88,7 @@ const RECORD_LENGTH: usize = 16_000;
 const RECORD_LINE: usize = 3_800;
 
 /// The fields of an event that hold a code.  No other is read, but for the two times below.
-const CODES: [&str; 12] = [
+const CODES: [&str; 15] = [
     "BugcheckCode",
     // Whether it was falling asleep or waking up, and how often it had woken since it started.
     "SleepInProgress",
@@ -102,6 +106,11 @@ const CODES: [&str; 12] = [
     // was there, 31 and 32 are a key and the mouse), and what came of it.
     "Reason",
     "NextSessionType",
+    // In how many ways the processor may rest: 1 is that it halts and stays on. And its clock in
+    // MHz, with how far over that it may go.
+    "IdleStateCount",
+    "NominalFrequency",
+    "MaximumPerformancePercent",
 ];
 
 /// Windows' System and Application logs, which whoever is signed in may read.
@@ -200,6 +209,17 @@ pub fn tell_the_studio(lending: &Lending, log: &WindowsLog, tell: &dyn Fn(&str, 
         Ok(found) => found,
         Err(why) => return tell("warn", &format!("Windows' log could not be read: {why}")),
     };
+    match log.processor_since(earliest) {
+        Ok(starts) => {
+            for start in starts {
+                tell("info", &start.to_string());
+            }
+        }
+        Err(why) => tell(
+            "warn",
+            &format!("How the processor may rest could not be read: {why}"),
+        ),
+    }
     let Some(newest) = found.iter().map(|mishap| mishap.last).max() else {
         let since = moment(after);
         return tell(
@@ -250,6 +270,11 @@ impl WindowsLog {
         // The question is asked in milliseconds.
         found.retain(|event| event.last > after);
         Ok(found)
+    }
+
+    /// How the processor might rest at each start after `after`: one line for each setting it had.
+    pub fn processor_since(&self, after: DateTime<Utc>) -> Result<Vec<Mishap>, String> {
+        Ok(kinds(self.read(&[PROCESSOR], after)?))
     }
 
     /// What Windows wrote last before the start that noticed a hang at `noticed`.
@@ -657,6 +682,30 @@ mod tests {
         );
     }
 
+    /// One logical processor as a start of Windows found it.
+    fn processor(at: &str, number: u32, idle_states: u32) -> String {
+        format!("<Event><System><Provider Name='Microsoft-Windows-Kernel-Processor-Power'/><EventID>55</EventID><TimeCreated SystemTime='{at}'/></System><EventData><Data Name='Group'>0</Data><Data Name='Number'>{number}</Data><Data Name='IdleStateCount'>{idle_states}</Data><Data Name='IdleImplementation'>1</Data><Data Name='NominalFrequency'>3600</Data><Data Name='MaximumPerformancePercent'>100</Data><Data Name='MinimumPerformancePercent'>22</Data></EventData></Event>")
+    }
+
+    #[test]
+    fn a_processor_that_may_no_longer_sleep_deeply_is_a_line_of_its_own() {
+        assert_eq!(
+            told(&[
+                &processor("2026-12-28T21:31:50Z", 0, 3),
+                &processor("2026-12-28T21:31:50Z", 1, 3),
+                &processor("2026-12-30T00:17:25Z", 0, 3),
+                &processor("2026-12-30T17:24:17Z", 0, 1),
+            ]),
+            [
+                "Microsoft-Windows-Kernel-Processor-Power 55, 3 times from 2026-12-28T21:31:50Z to \
+                 2026-12-30T00:17:25Z: IdleStateCount 3, NominalFrequency 3600, \
+                 MaximumPerformancePercent 100",
+                "Microsoft-Windows-Kernel-Processor-Power 55 at 2026-12-30T17:24:17Z: \
+                 IdleStateCount 1, NominalFrequency 3600, MaximumPerformancePercent 100",
+            ]
+        );
+    }
+
     #[test]
     fn the_reason_of_any_other_event_is_not_told() {
         let other = screens("2026-12-28T00:59:24Z", "12").replace(">566<", ">109<");
@@ -868,6 +917,7 @@ mod tests {
         let since = starts[0].last;
         assert_eq!(log.read(&[("EventLog", &[6005])], since), Ok(Vec::new()));
         log.mishaps_after(long_ago).unwrap();
+        log.processor_since(long_ago).unwrap();
         let words = log.last_words(Utc::now()).unwrap();
         assert_eq!(words.events.len(), LAST_WORDS, "{words}");
         assert!(
