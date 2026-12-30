@@ -44,6 +44,15 @@ jobs:
             exit 1
           fi
           grep -q 'gh release create.* --verify-tag' "$release"
+          if [ "$(grep -c 'run: scripts/release/install-dist.sh' "$release")" != 2 ]; then
+            echo "::error::both 'Install dist' steps ask again: see docs/operations/release.md"
+            exit 1
+          fi
+
+      - name: A lost download of cargo-dist is asked for again
+        run: |
+          shellcheck scripts/release/install-dist.sh scripts/release/test-install-dist.sh
+          scripts/release/test-install-dist.sh
 
       - name: The CUDA build shares its files among machines
         run: |
@@ -55,10 +64,44 @@ jobs:
         run: |
           set -euo pipefail
           version="$(sed -n 's/^cargo-dist-version = "\(.*\)"/\1/p' Cargo.toml)"
-          curl --proto '=https' --tlsv1.2 -LsSf "https://github.com/axodotdev/cargo-dist/releases/download/v${version}/cargo-dist-installer.sh" | sh
+          export INSTALL_DIST="curl --proto '=https' --tlsv1.2 -LsSf https://github.com/axodotdev/cargo-dist/releases/download/v${version}/cargo-dist-installer.sh | sh"
+          scripts/release/install-dist.sh sh
 
       - name: Generate the installer
         run: dist build --artifacts=global --output-format=json > /dev/null
 
       - name: Patch and install every variant
         run: scripts/release/test-installer.sh --fake target/distrib
+
+  # `installer` covers Linux; release.yml builds on these only once a tag is there.
+  install-dist:
+    name: cargo-dist on ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-2022
+            shell: pwsh
+            command: irm "$RELEASES/v$VERSION/cargo-dist-installer.ps1" | iex
+          - runner: macos-15
+            shell: sh
+            command: curl --proto '=https' --tlsv1.2 -LsSf "$RELEASES/v$VERSION/cargo-dist-installer.sh" | sh
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install dist
+        shell: bash
+        env:
+          RELEASES: https://github.com/axodotdev/cargo-dist/releases/download
+          COMMAND: ${{ matrix.command }}
+        run: |
+          set -euo pipefail
+          version="$(sed -n 's/^cargo-dist-version = "\(.*\)"/\1/p' Cargo.toml)"
+          command="${COMMAND//\$RELEASES/$RELEASES}"
+          INSTALL_DIST="${command//\$VERSION/$version}" scripts/release/install-dist.sh ${{ matrix.shell }}
+
+      - name: The next step finds it
+        run: dist --version

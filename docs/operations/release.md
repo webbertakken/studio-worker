@@ -25,6 +25,10 @@ Nobody has to press anything between a merged fix and the machines that run it.
 | `build-global-artifacts` | the shell + PowerShell installers, `sha256.sum`, `source.tar.gz`; then the hand-written step below |
 | `host` | signs every `artifacts-*` file, has the new worker judge them, and creates the GitHub Release with all of them at once |
 
+`plan` and each `build-local-artifacts` job install cargo-dist through
+[`install-dist.sh`](../../scripts/release/install-dist.sh): five attempts, with a pause of 15 to 60 seconds
+between them, until `dist` runs. One lost download would cost the whole release.
+
 Every asset lands in one `gh release create`, so a release is never visible without its CUDA
 archive or its signature. A release that a worker would refuse is not made
 ([release origin](../runtime/release-origin.md#how-a-release-gets-its-signature)).
@@ -193,7 +197,7 @@ variant: `studio-worker 0.4.13 (cuda)`.
 ### After a cargo-dist upgrade
 
 `release.yml` is generated, and `allow-dirty = ["ci"]` lets it carry what cargo-dist cannot generate:
-the installer step, the signing steps, and one line `host`'s `Cleanup` adds. After `dist init` or `dist generate`:
+the installer step, the signing steps, the attempts at installing cargo-dist, and one line `host`'s `Cleanup` adds. After `dist init` or `dist generate`:
 
 1. temporarily remove `allow-dirty` (dist refuses to regenerate with it), regenerate, restore it;
 2. re-add the `studio-worker` step and its `${{ steps.studio-worker.outputs.paths }}` upload path
@@ -207,7 +211,9 @@ the installer step, the signing steps, and one line `host`'s `Cleanup` adds. Aft
    `RELEASE_COMMIT`: GitHub refuses a release whose target commit has other workflow files than `main`
    ([403](https://docs.github.com/en/rest/releases/releases#create-a-release)), which a workflow change
    merged during the build would cause, and `GITHUB_TOKEN` cannot be given that right;
-6. run `installer.yml` (it also checks the steps are present) and fix any anchor `patch-installer.sh`
+6. in both `Install dist` steps, hand the generated command to `scripts/release/install-dist.sh` as `INSTALL_DIST`,
+   with `shell: bash`;
+7. run `installer.yml` (it also checks the steps are present) and fix any anchor `patch-installer.sh`
    reports.
 
 ## Keys
