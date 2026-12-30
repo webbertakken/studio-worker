@@ -14,6 +14,7 @@ pub mod app;
 pub mod app_icon;
 pub mod chrome;
 pub mod exit_log;
+pub mod first_frame;
 pub mod format;
 pub mod icons;
 pub mod log_view;
@@ -27,6 +28,7 @@ pub mod single_instance;
 pub mod theme;
 pub mod tray;
 pub mod tray_host;
+pub mod tuck;
 pub mod widgets;
 
 use std::sync::{atomic::AtomicBool, Arc};
@@ -171,10 +173,10 @@ pub fn run(config_path: Option<&str>) -> Result<()> {
         meters: Watch::start(Machine::of_this_computer(), Timing::default()),
     };
 
-    // Start-minimised is requested by the App on its first frame via
-    // `ViewportCommand::Minimized` — egui 0.34's ViewportBuilder has
-    // no `with_minimized`.
+    let start_minimised = deps.start_minimised;
     let mut viewport = eframe::egui::ViewportBuilder::default()
+        // A window that starts out of the way takes no focus either.
+        .with_active(!start_minimised)
         .with_inner_size([1240.0, 820.0])
         .with_min_inner_size([960.0, 600.0])
         .with_title("studio-worker")
@@ -204,12 +206,14 @@ pub fn run(config_path: Option<&str>) -> Result<()> {
         "studio-worker",
         native_options,
         Box::new(move |cc| {
+            let first_frame = start_minimised.then(|| first_frame::FirstFrame::unseen(cc));
             // Dark by default (project design rule); the operator's choice
             // from ui.toml otherwise.
             theme::apply(&cc.egui_ctx, app_theme);
             *repaint.lock() = Some(cc.egui_ctx.clone());
             actions.attach(cc.egui_ctx.clone());
             let mut app = app::App::with_notifier(deps, app::App::default_notifier_box());
+            app.first_frame = first_frame;
             // Best-effort tray: the window works without one.
             if let Some(tray) = tray_host::install(
                 cc.egui_ctx.clone(),

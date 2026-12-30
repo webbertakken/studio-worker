@@ -5,7 +5,8 @@
 //! - macOS: `~/Library/LaunchAgents/gg.minis.studio-worker-ui.plist`
 //! - Windows: an `HKCU\…\CurrentVersion\Run` registry value
 //!   `studio-worker-ui` = `"<exe>" ui`.  This is the standard per-user
-//!   autostart mechanism — no console flash, no admin rights, no COM.
+//!   autostart mechanism: no admin rights, no COM.  `console` keeps a
+//!   terminal from opening beside it.
 //!
 //! Every state change emits a structured `tracing` event for its
 //! outcome so a failed toggle is never silently swallowed.  The

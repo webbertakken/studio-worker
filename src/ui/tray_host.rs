@@ -54,6 +54,23 @@ pub struct TrayHandle {
 }
 
 impl TrayHandle {
+    /// Whether the icon is there to open the window with, or may still come.
+    pub fn shows(&self) -> bool {
+        self.inner.shows()
+    }
+
+    /// A handle without a tray behind it, and since when the desktop shows none.
+    #[cfg(all(test, target_os = "linux"))]
+    pub fn for_tests() -> (Self, GoneSince) {
+        let gone_since = GoneSince::default();
+        let inner = Inner {
+            tx: tokio::sync::mpsc::unbounded_channel().0,
+            warned: false,
+            gone_since: gone_since.clone(),
+        };
+        (Self { inner }, gone_since)
+    }
+
     /// Push a new face to the OS tray.  Best-effort: any failure is
     /// logged once, never panics.
     pub fn set_face(&mut self, face: TrayFace) {
@@ -65,14 +82,30 @@ impl TrayHandle {
 // Linux backend — ksni (pure Rust, no GTK).
 // ---------------------------------------------------------------------------
 
+/// Since when the desktop shows no tray icons; `None` while it does.
+#[cfg(target_os = "linux")]
+pub type GoneSince = Arc<parking_lot::Mutex<Option<std::time::Instant>>>;
+
+/// How long a desktop may take to show its tray, at login or when it restarts, before the window
+/// goes to the taskbar instead.  Safe range 10..=120 s.
+#[cfg(target_os = "linux")]
+pub const TRAY_PATIENCE: std::time::Duration = std::time::Duration::from_secs(30);
+
 #[cfg(target_os = "linux")]
 struct Inner {
     tx: tokio::sync::mpsc::UnboundedSender<TrayFace>,
     warned: bool,
+    gone_since: GoneSince,
 }
 
 #[cfg(target_os = "linux")]
 impl Inner {
+    fn shows(&self) -> bool {
+        self.gone_since
+            .lock()
+            .is_none_or(|since| since.elapsed() < TRAY_PATIENCE)
+    }
+
     fn set_face(&mut self, face: TrayFace) {
         // The ksni service runs on the tokio runtime; forward the new
         // face to it.  A send error means the service never started
@@ -99,16 +132,14 @@ struct KsniTray {
     set_paused: SetPaused,
     quit: Arc<AtomicBool>,
     ctx: egui::Context,
+    gone_since: GoneSince,
 }
 
 #[cfg(target_os = "linux")]
 impl KsniTray {
     fn show_window(&self) {
         tracing::info!(target: TRACE_TARGET, "open window requested from tray");
-        self.ctx
-            .send_viewport_cmd(egui::ViewportCommand::Visible(true));
-        self.ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-        self.ctx.request_repaint();
+        super::raise_window(&self.ctx);
     }
 
     fn toggle_pause(&self) {
@@ -158,6 +189,24 @@ impl ksni::Tray for KsniTray {
             title: self.face.tooltip(),
             ..Default::default()
         }
+    }
+
+    fn tray_unavailable(&self, reason: ksni::Error) -> bool {
+        self.gone_since
+            .lock()
+            .get_or_insert_with(std::time::Instant::now);
+        tracing::warn!(
+            target: TRACE_TARGET,
+            op = "tray",
+            reason = %reason,
+            "the desktop shows no tray icons now; the icon comes when it does"
+        );
+        true
+    }
+
+    fn tray_available(&self) {
+        *self.gone_since.lock() = None;
+        tracing::info!(target: TRACE_TARGET, op = "tray", "the desktop shows the tray icon");
     }
 
     fn activate(&mut self, _x: i32, _y: i32, _xdg_token: Option<String>) {
@@ -222,7 +271,7 @@ const KSNI_CHECK_EVERY: std::time::Duration = std::time::Duration::from_secs(5);
 /// forwards variant updates to it.  The service is set up
 /// asynchronously; variant updates sent before it is ready are buffered
 /// and applied once it starts.  Returns `Some` immediately (the channel
-/// always exists); the icon itself appears only if a StatusNotifier host
+/// always exists); the icon itself appears as soon as a StatusNotifier host
 /// is present (KDE, GNOME-with-AppIndicator, etc.).
 #[cfg(target_os = "linux")]
 pub fn install(
@@ -235,6 +284,8 @@ pub fn install(
 ) -> Option<TrayHandle> {
     use ksni::TrayMethods;
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<TrayFace>();
+    let gone_since = GoneSince::default();
+    let gone = gone_since.clone();
     tokio.spawn(async move {
         let mut face = TrayFace::START;
         // Ends of the tray service in a row; 0 until the first start.
@@ -246,8 +297,10 @@ pub fn install(
                 set_paused: set_paused.clone(),
                 quit: quit.clone(),
                 ctx: ctx.clone(),
+                gone_since: gone.clone(),
             };
-            let handle = match tray.spawn().await {
+            // At login the desktop's tray may start after this one.
+            let handle = match tray.assume_sni_available(true).spawn().await {
                 Ok(h) => {
                     tracing::info!(target: TRACE_TARGET, op = "tray", losses, "linux tray (ksni) started");
                     h
@@ -259,6 +312,7 @@ pub fn install(
                         error = %e,
                         "linux tray (ksni) failed to start; running without a tray"
                     );
+                    gone.lock().get_or_insert_with(std::time::Instant::now);
                     return;
                 }
                 Err(e) => {
@@ -311,7 +365,11 @@ pub fn install(
         }
     });
     Some(TrayHandle {
-        inner: Inner { tx, warned: false },
+        inner: Inner {
+            tx,
+            warned: false,
+            gone_since,
+        },
     })
 }
 
@@ -329,6 +387,10 @@ struct Inner {
 
 #[cfg(not(target_os = "linux"))]
 impl Inner {
+    fn shows(&self) -> bool {
+        self.icon.is_some()
+    }
+
     fn set_face(&mut self, face: TrayFace) {
         self.show_join_line(face.join_line());
         let Some(icon) = self.icon.as_ref() else {
@@ -462,8 +524,7 @@ pub fn install(
         while let Ok(event) = rx.recv() {
             if event.id == open_id {
                 tracing::info!(target: TRACE_TARGET, "open window requested from tray menu");
-                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-                ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                super::raise_window(&ctx);
             } else if event.id == toggle_id {
                 let now_paused = !paused.load(Ordering::SeqCst);
                 tracing::info!(
@@ -510,6 +571,7 @@ mod tests {
                 set_paused: Arc::new(|_| {}),
                 quit: Arc::default(),
                 ctx: egui::Context::default(),
+                gone_since: GoneSince::default(),
             };
             match tray.menu().into_iter().next() {
                 Some(MenuItem::Standard(item)) => (item.label, item.enabled),

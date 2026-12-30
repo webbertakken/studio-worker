@@ -38,7 +38,7 @@ Inside `capabilities` on `hello` and every heartbeat (5 s):
 | `agentVersion` | the worker version |
 | `autoStart` | **Start with my machine** (false in a build without the tray UI) |
 | `autoUpdate` | always true: every worker [updates itself](daemon-and-tray.md#updates) |
-| `startMinimised` | **Start the window minimised** |
+| `startMinimised` | **Start in the system tray** |
 | `onlyWhenIdle` | **Only utilise when I'm not using this computer** |
 | `userPresence` | `idle` or `active`; absent while unknown |
 | `gpuHeldByOthers` | other work on this machine holds its GPU ([gpu slot](gpu-slot.md#saying-so-before-an-offer-comes)) |

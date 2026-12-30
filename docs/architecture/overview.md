@@ -657,7 +657,7 @@ never reads them in-process.
 | `vram_threshold_gb` | `12.0` | Max VRAM per claim |
 | `memory_max_gb` | `32` | Linux: memory ceiling of the worker and its jobs ([memory ceiling](../runtime/memory-ceiling.md)) |
 | `auto_start` | `true` | Tray UI starts at login (Start with my machine) |
-| `start_minimised` | `true` | Tray UI window starts minimised |
+| `start_minimised` | `true` | Tray UI window starts [in the system tray](../runtime/daemon-and-tray.md#out-of-the-way) |
 | `only_when_idle` | `false` | Experimental: take studio work only while the person is away |
 | `models_root` | `~/models` (resolved at load) | Where downloaded model files live |
 
@@ -735,7 +735,7 @@ on Jobs.
 | **Models** | GPU memory held (one bar segment per loaded model), then models kept in memory (in-process loader) and models loaded per job, in catalogue order: state, name and id, kind, engine, estimate, resident pin, exclusive group, since, error; one action (Load / Unload / Retry). |
 | **Worker** | State with **Pause / Resume**; registration (worker id, or Initialising / Pending with the code to compare + copy / Rejected with reason + **Reset registration**); studio connection, last heartbeat, API URL; GPU runtime, VRAM total / threshold, memory held; local API URL; tray UI and daemon versions, Sentry release, config path, **Check for updates** / **Install <version>**. |
 | **Logs** | Everything the daemon logs at info and up (level filter, search, follow, copy), from the daemon's worker log ring. |
-| **Config** | The operator-editable subset of `Config` in cards (Connection / Worker / Models / Start-up: Start with my machine, Start the window minimised, Only utilise when I'm not using this computer); Save sends it to the daemon (`PUT /daemon/config`), which validates, saves and applies it.  This window: theme (dark by default, light, follow system), reduce motion, notifications, stored at once in `<config dir>/ui.toml`. |
+| **Config** | The operator-editable subset of `Config` in cards (Connection / Worker / Models / Start-up: Start with my machine, Start in the system tray, Only utilise when I'm not using this computer); Save sends it to the daemon (`PUT /daemon/config`), which validates, saves and applies it.  This window: theme (dark by default, light, follow system), reduce motion, notifications, stored at once in `<config dir>/ui.toml`. |
 
 Both themes meet WCAG 2.2 AA contrast (tests in
 [`src/ui/theme.rs`](../../src/ui/theme.rs)); errors show where they
@@ -883,8 +883,9 @@ structured `tracing` event on target `studio_worker::autostart`.  Writes:
 - macOS: `~/Library/LaunchAgents/gg.minis.studio-worker-ui.plist`
 - Windows: an `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`
   registry value `studio-worker-ui` = `"<exe>" ui` (via `winreg`).
-  The standard per-user autostart mechanism: no console flash, no admin
-  rights, no COM.
+  The standard per-user autostart mechanism: no admin rights, no COM.
+  [No terminal](../runtime/daemon-and-tray.md#the-tray-ui-never-shows-a-terminal)
+  opens beside it.
 
 The tray UI starts the daemon itself when none runs; the daemon lock keeps
 it to one daemon per config directory.
