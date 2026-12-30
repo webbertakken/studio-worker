@@ -700,8 +700,12 @@ impl eframe::App for App {
 #[cfg(test)]
 mod tests {
     use super::super::meters::machine::Readings;
+    #[cfg(target_os = "linux")]
+    use super::super::tray_host::TRAY_PATIENCE;
     use super::*;
     use crate::{config::Config, daemon_link::Replica};
+    #[cfg(target_os = "linux")]
+    use std::time::Instant;
 
     fn mock_deps() -> AppDeps {
         let replica = Replica::default();
@@ -823,7 +827,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn the_window_starts_in_the_tray_and_moves_on_when_there_turns_out_to_be_none() {
-        let (tray, refused) = TrayHandle::for_tests();
+        let (tray, gone_since) = TrayHandle::for_tests();
         let mut app = App::new(mock_deps());
         app.attach_tray(tray);
         assert_eq!(
@@ -831,7 +835,13 @@ mod tests {
             [egui::ViewportCommand::Visible(false)]
         );
         assert_eq!(window_commands(&mut app, Some(false), false), []);
-        refused.store(true, Ordering::SeqCst);
+        *gone_since.lock() = Some(Instant::now());
+        assert_eq!(
+            window_commands(&mut app, Some(false), false),
+            [],
+            "the desktop may still be starting"
+        );
+        *gone_since.lock() = Instant::now().checked_sub(TRAY_PATIENCE);
         assert_eq!(
             window_commands(&mut app, Some(false), false),
             TO_THE_TASKBAR
@@ -842,11 +852,11 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn a_window_that_was_opened_meanwhile_stays_open_without_a_tray() {
-        let (tray, refused) = TrayHandle::for_tests();
+        let (tray, gone_since) = TrayHandle::for_tests();
         let mut app = App::new(mock_deps());
         app.attach_tray(tray);
         window_commands(&mut app, Some(true), false);
-        refused.store(true, Ordering::SeqCst);
+        *gone_since.lock() = Instant::now().checked_sub(TRAY_PATIENCE);
         assert_eq!(window_commands(&mut app, Some(true), false), []);
     }
 
