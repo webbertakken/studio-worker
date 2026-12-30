@@ -35,7 +35,10 @@ MAJOR = np.array([6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.
 MINOR = np.array([6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17])
 MAJOR_NAMES = ("C", "D♭", "D", "E♭", "E", "F", "F#", "G", "A♭", "A", "B♭", "B")
 MINOR_NAMES = ("C", "C#", "D", "E♭", "E", "F", "F#", "G", "G#", "A", "B♭", "B")
-NO_KEY = "none"
+# From this sureness on a tempo is named: how far what starts comes back a beat later, 1 for a metronome.
+TEMPO_SURE = 0.25
+# From this sureness on a key is named: how well its profile fits what sounds, 1 for a perfect fit.
+KEY_SURE = 0.6
 
 
 def _db(power):
@@ -124,10 +127,10 @@ def _spectra(mono, rate):
 
 
 def _tempo(spectra, frame_rate):
-    """Beats a minute: how often what starts comes back, near where people tap.  0 when nothing starts."""
+    """Beats a minute, how often what starts comes back, near where people tap; and how sure that is."""
     onsets = np.maximum(np.diff(np.log1p(100 * spectra), axis=0), 0).mean(axis=1)
     if len(onsets) < 4 * frame_rate or onsets.max() < 1e-6:
-        return 0.0
+        return 0.0, 0.0
     onsets = onsets - onsets.mean()
     size = 2 ** int(np.ceil(np.log2(2 * len(onsets))))
     back = np.fft.irfft(np.abs(np.fft.rfft(onsets, size)) ** 2)[: len(onsets)]
@@ -143,20 +146,24 @@ def _tempo(spectra, frame_rate):
     near = best * np.linspace(0.99, 1.01, 81)
     many = np.arange(1, max(2, int(min(len(back) / 2, 30 * frame_rate) / (60 * frame_rate / best))))
     fine = [np.interp(60 * frame_rate / bpm * many, at, back).sum() for bpm in near]
-    return round(float(near[int(np.argmax(fine))]), 1)
+    tempo = float(near[int(np.argmax(fine))])
+    beats = np.interp(60 * frame_rate / tempo * np.arange(1, 5), at, back)
+    return round(tempo, 1), float(beats.mean() / back[0])
 
 
 def _key(spectra, frequencies):
+    """The key whose profile fits what sounds best, and how well it fits."""
     heard = (frequencies > 60) & (frequencies < 2_000)
     pitches = np.round(69 + 12 * np.log2(frequencies[heard] / 440)).astype(int) % 12
     power = (spectra[:, heard].astype(np.float64) ** 2).sum(axis=0)
     chroma = np.sqrt(np.bincount(pitches, weights=power, minlength=12))
     if chroma.std() < 1e-9:
-        return NO_KEY
+        return None, 0.0
     fits = [(np.corrcoef(np.roll(profile, tonic), chroma)[0, 1], f"{names[tonic]} {mode}")
             for profile, names, mode in ((MAJOR, MAJOR_NAMES, "major"), (MINOR, MINOR_NAMES, "minor"))
             for tonic in range(12)]
-    return max(fits)[1]
+    sure, key = max(fits)
+    return key, float(sure)
 
 
 def measure(channels, rate, subject):
@@ -176,9 +183,11 @@ def measure(channels, rate, subject):
     if subject == "music":
         passages = _lufs(_means(weighted, rate, PASSAGE_SECONDS, PASSAGE_STEP))
         spectra, frequencies, frame_rate = _spectra(channels.mean(axis=1), rate)
+        tempo, tempo_sure = _tempo(spectra, frame_rate)
+        key, key_sure = _key(spectra, frequencies)
         music = {
-            "bpm": _tempo(spectra, frame_rate),
-            "key": _key(spectra, frequencies),
+            "bpm": tempo if tempo_sure >= TEMPO_SURE else None,
+            "key": key if key_sure >= KEY_SURE else None,
             "loudest": round(float(np.percentile(passages, 95)), 2),
             "softest": round(float(np.percentile(passages, 10)), 2),
             "seam": round(abs(last - first), 2),

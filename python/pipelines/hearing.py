@@ -31,14 +31,15 @@ def _answers(ears, wave, questions):
     return {q["id"]: ears.odds(memory, q["ask"]) for q in questions}, memory
 
 
-def _write_notes(ears, verdict, wave, task):
+def _write_notes(ears, verdict, wave, silence, task):
     memory = ears.hear(wave)
     describe = asking.DESCRIBE if task["subject"] == "sound" else asking.DESCRIBE_SONG
     heard = ears.say(memory, [describe])
-    weak = asking.weak_points(verdict["answers"], task["questions"])
-    change = ears.say(memory, [describe, heard, asking.change_request(task["brief"], weak, task["subject"])])
+    unmet = asking.worst(verdict["answers"], silence, task["questions"])
+    asked = [describe, heard, asking.change_request(task["brief"], unmet, task["subject"])]
+    direction = ears.choose(memory, asked, list(asking.DIRECTIONS))
     verdict["heard"] = asking.sentence(heard)
-    verdict["change"] = asking.sentence(change, 1)
+    verdict["change"] = asking.change(direction, ears.say(memory, asked, f"{direction}:"))
 
 
 def hold(judge, task, counting, ears, stage):
@@ -73,7 +74,7 @@ def hold(judge, task, counting, ears, stage):
         stage("notes")
         heard.sort(key=lambda v: -asking.fit(v["answers"], silence, questions))
         for verdict in heard[: task["notes"]]:
-            _write_notes(ears, verdict, waves[verdict["id"]], task)
+            _write_notes(ears, verdict, waves[verdict["id"]], silence, task)
     return {
         "judge": judge,
         "silence": silence,

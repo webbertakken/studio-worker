@@ -105,9 +105,10 @@ pub struct Measured {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct MeasuredMusic {
-    pub bpm: f64,
-    /// `A minor`, `B♭ major`.
-    pub key: String,
+    /// None when no beat is clear.
+    pub bpm: Option<f64>,
+    /// `A minor`, `B♭ major`; none when no key is clear.
+    pub key: Option<String>,
     /// LUFS of its loud and its soft passages, over windows of 3 s.
     pub loudest: f64,
     pub softest: f64,
@@ -366,8 +367,8 @@ fn synthetic_measures(bytes: &[u8], subject: JudgeSubject) -> Measured {
         ends_under: 60.0 * of("ends under"),
         high_under: Some(40.0 * of("high under")),
         music: (subject == JudgeSubject::Music).then(|| MeasuredMusic {
-            bpm: (60.0 + 100.0 * of("bpm")).round(),
-            key: "C major".into(),
+            bpm: Some((60.0 + 100.0 * of("bpm")).round()),
+            key: Some("C major".into()),
             loudest: -12.0,
             softest: -24.0,
             seam: 6.0 * of("seam"),

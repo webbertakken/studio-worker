@@ -41,18 +41,27 @@ class Fit(unittest.TestCase):
 
 
 class Notes(unittest.TestCase):
-    def test_names_the_weak_points_worst_first(self):
-        self.assertEqual(
-            asking.weak_points({"dry": 0.5, "voice": 0.9}, QUESTIONS),
-            [("Is there a voice?", "no"), ("Is it dry?", "yes")],
-        )
-        self.assertEqual(asking.weak_points({"dry": 0.9, "voice": 0.1}, QUESTIONS), [])
+    SILENCE = {"dry": 0.0, "voice": 0.0}
 
-    def test_the_request_holds_the_brief_and_the_weak_points(self):
-        text = asking.change_request("A card on felt.", [("Is it dry?", "yes")], "sound")
+    def test_names_the_question_met_worst(self):
+        self.assertEqual(asking.worst({"dry": 0.5, "voice": 0.9}, self.SILENCE, QUESTIONS)["id"], "voice")
+        self.assertEqual(asking.worst({"dry": 0.5, "voice": 0.1}, self.SILENCE, QUESTIONS)["id"], "dry")
+        self.assertEqual(asking.worst({"dry": 0.5, "voice": 0.9}, {"dry": 0, "voice": 0.7}, QUESTIONS)["id"], "dry")
+        self.assertIsNone(asking.worst({"dry": 1, "voice": 1}, {"dry": 1, "voice": 1}, QUESTIONS))
+
+    def test_the_request_holds_the_brief_the_question_and_the_directions(self):
+        text = asking.change_request("A card on felt.", QUESTIONS[1], "sound")
         self.assertIn("A card on felt.", text)
-        self.assertIn("- Is it dry? It should be yes.", text)
-        self.assertNotIn("falls short", asking.change_request("A card.", [], "music"))
+        self.assertIn("This should not be heard: Is there a voice?", text)
+        self.assertIn("- tail:", text)
+        self.assertIn("not heard clearly enough: Is it dry?", asking.change_request("A card.", QUESTIONS[0], "sound"))
+        self.assertNotIn("heard", asking.change_request("A card.", None, "music"))
+
+    def test_a_change_is_a_direction_and_an_instruction_and_never_loudness(self):
+        self.assertEqual(asking.change("tail", " Let it ring shorter. And more."), "tail: Let it ring shorter.")
+        self.assertEqual(asking.change("attack", "Make it louder."), "attack")
+        self.assertEqual(asking.change("nothing", "It is fine."), "nothing")
+        self.assertEqual(asking.change("room", ""), "room")
 
     def test_keeps_the_first_sentences(self):
         self.assertEqual(asking.sentence('"A knock.\n It ends. Then more."'), "A knock. It ends.")

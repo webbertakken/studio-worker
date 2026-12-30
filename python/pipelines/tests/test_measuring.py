@@ -76,7 +76,8 @@ class Facts(unittest.TestCase):
         self.assertEqual(said["loudness"], measuring.FLOOR_DB)
         self.assertEqual(said["peak"], measuring.FLOOR_DB)
         self.assertEqual(said["endsUnder"], 0)
-        self.assertEqual(said["music"]["bpm"], 0)
+        self.assertIsNone(said["music"]["bpm"])
+        self.assertIsNone(said["music"]["key"])
 
 
 def clicks(bpm, seconds):
@@ -104,6 +105,11 @@ class Music(unittest.TestCase):
         self.assertEqual(measured(chords(c_major), "music")["music"]["key"], "C major")
         self.assertEqual(measured(chords(a_minor), "music")["music"]["key"], "A minor")
         self.assertEqual(measured(chords(b_flat), "music")["music"]["key"], "B♭ major")
+
+    def test_names_no_tempo_without_a_beat_and_no_key_in_noise(self):
+        self.assertIsNone(measured(tone(20, 220), "music")["music"]["bpm"])
+        noise = measured(np.random.default_rng(2).normal(0, 0.1, 20 * RATE), "music")["music"]
+        self.assertEqual((noise["bpm"], noise["key"]), (None, None))
 
     def test_loud_and_soft_passages(self):
         said = measured(np.concatenate([tone(20, gain=0.01), tone(20, gain=0.1)]), "music")["music"]
