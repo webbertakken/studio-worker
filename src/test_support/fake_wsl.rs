@@ -45,6 +45,8 @@ case "$name $1" in
     [ -e "$own/log-fails" ] && { echo 'Access is denied.' >&2; exit 5; }
     echo '<Events>'
     case "$*" in
+      *' Application '*) cat "$own/application-log" 2>/dev/null ;;
+      *'EventID=566'*) cat "$own/screens" 2>/dev/null ;;
       *"'Microsoft-Windows-Kernel-Power'"*) cat "$own/system-log" ;;
       *"'Microsoft-Windows-Kernel-General'"*) cat "$own/last-start" ;;
       *'/q:*[System[TimeCreated['*) cat "$own/last-words" ;;
@@ -142,6 +144,22 @@ impl FakeWsl {
             ("last-start", start),
             ("last-words", words),
         ] {
+            std::fs::write(self.folder().join(name), text).expect(name);
+        }
+    }
+
+    /// A driver was started again at `at`, and the screens went off at that moment.
+    pub fn a_driver_hung(&self, at: &str) {
+        let event = |writer: &str, number: u32, field: &str, code: &str| {
+            format!(
+                "<Event><System><Provider Name='{writer}'/><EventID>{number}</EventID>\
+                 <TimeCreated SystemTime='{at}'/></System><EventData><Data Name='{field}'>{code}\
+                 </Data></EventData></Event>\n"
+            )
+        };
+        let report = event("Windows Error Reporting", 1001, "P1", "141");
+        let screens = event("Microsoft-Windows-Kernel-Power", 566, "Reason", "12");
+        for (name, text) in [("application-log", report), ("screens", screens)] {
             std::fs::write(self.folder().join(name), text).expect(name);
         }
     }

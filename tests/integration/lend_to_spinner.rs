@@ -400,6 +400,22 @@ fn hang_at(at: &str) -> [(String, String); 2] {
 }
 
 #[test]
+fn the_studio_is_told_of_a_driver_that_hung_and_of_the_screens_before_a_hang() {
+    let scene = Scene::on(FakeWsl::ready());
+    let (screens_off, hung) = (hours_ago(3), hours_ago(1));
+    scene.windows.a_driver_hung(&screens_off);
+    scene.windows.hung_before(&hung);
+    scene.join();
+    let [hang, (level, words)] = hang_at(&hung);
+    let report = format!("Windows Error Reporting 1001 at {screens_off}: code 0x141");
+    let words = format!("{words}. Its screens changed last: at {screens_off} (Reason 12)");
+    assert_eq!(
+        scene.told(),
+        [("warn".into(), report), hang, (level, words)]
+    );
+}
+
+#[test]
 fn the_studio_is_told_once_of_each_time_this_computer_hung() {
     let mut scene = Scene::on(FakeWsl::ready());
     let (long_ago, first, second) = (hours_ago(24 * 31), hours_ago(3), hours_ago(1));

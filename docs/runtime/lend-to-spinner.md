@@ -166,7 +166,7 @@ Windows writes it down at its next start, so the worker reads that and tells the
 The card says that it does.
 
 - It looks once each time the daemon starts, and only on a computer that lends and has joined a main.
-- It asks `wevtutil`, which reads the System log for whoever is signed in and needs no administrator.
+- It asks `wevtutil`, which reads the System and the Application log for whoever is signed in and needs no administrator.
 - It tells each mishap once: `mishaps_told` in `config.toml` is the time of the last one. The first look goes back 30 days.
 - A version that looks for more, or tells more, looks back 30 days once more: `mishaps_look` is the look that was told.
 - The same mishap over and over is one line, with how often and from when to when.
@@ -180,6 +180,7 @@ The card says that it does.
 | `Microsoft-Windows-WHEA-Logger` | 1, 17, 18, 19, 20, 46, 47 | the processor, the memory or a PCIe device reported an error |
 | `Display` | 4101 | the graphics driver hung and was started again |
 | `nvlddmkm` | 13, 14, 153 | NVIDIA's driver reported an error of the graphics card, or started it again |
+| `Windows Error Reporting`, of a `LiveKernelEvent` alone | 1001 | a driver hung and was started again, the graphics driver above all; the code says how |
 | `volmgr` | 46, 161 | Windows crashed, and could not write down why |
 | `disk` | 7, 11, 51, 153, 154, 157 | a disk has a bad block, reported an error, did not answer in time, or was gone |
 | `storahci`, `stornvme`, `iaStorA`, `iaStorAC`, `iaStorAVC`, `iaStorVD`, `secnvme` | 11, 129 | the same, told by the driver of the disk: Windows' own, Intel's and Samsung's |
@@ -187,12 +188,16 @@ The card says that it does.
 No line of a disk is no proof of a good one: a disk that is gone takes the log with it.
 So of each hang the studio is also told the last 8 things Windows wrote before it, whatever they are.
 They say whether the computer slept (`Microsoft-Windows-Kernel-Power` 42), and how long it could still write.
+Behind them stand the last 4 times that the screens went off or on (`Microsoft-Windows-Kernel-Power` 566), and why.
+The reason is a number of Windows' [`POWER_MONITOR_REQUEST_REASON`](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/wdm/ne-wdm-power_monitor_request_reason):
+12 is that nobody was there, 31 and 32 are a key and the mouse. So a hang with the screens off can be told from one with them on.
 
 What the studio is told, and nothing else of an event:
 
 - who wrote it, its number and its time;
 - what `BugcheckCode`, `param1`, `ErrorSource`, `ErrorType`, `MCABank`, `MciStat`, `SleepInProgress`,
   `SystemSleepTransitionsToOn`, `LongPowerButtonPressDetected` and `WHEABootErrorCount` hold, if it is a number, or yes or no;
+- of the screens (566), what `Reason` and `NextSessionType` hold; of a driver that hung, its code (`P1`);
 - when the power button was held (41), and when Windows was last alive (6008);
 - what NVIDIA's driver says of its card (`nvlddmkm`), without the path of the card;
 - of the newest 4 hardware errors that end a computer (`Microsoft-Windows-WHEA-Logger` 1, 18, 20 and 46), the record the
@@ -204,7 +209,7 @@ It is a line of the worker's log with the category `mishap`, which goes the way 
 
 ```text
 Microsoft-Windows-Kernel-Power 41 at 2026-01-31T02:05:12Z: BugcheckCode 0, SleepInProgress 0, power button at 2026-01-31T02:04:50Z
-Before it started at 2026-01-31T02:05:10Z, Windows wrote last: Service Control Manager 7040 at 2026-01-31T01:12:40Z, Microsoft-Windows-Kernel-Power 42 at 2026-01-31T01:30:02Z
+Before it started at 2026-01-31T02:05:10Z, Windows wrote last: Service Control Manager 7040 at 2026-01-31T01:12:40Z, Microsoft-Windows-Kernel-Power 42 at 2026-01-31T01:30:02Z. Its screens changed last: at 2026-01-31T01:12:38Z (Reason 12, NextSessionType 0)
 ```
 
 ## Readings
@@ -263,6 +268,7 @@ A line names the main and never a token, a code or a certificate.
 | `LOOK_BACK`: how far the first look for mishaps goes back | 30 days | 1 - 30 days |
 | `MOST`: events read of one writer, the newest first | 500 | 100 - 5000 |
 | `LAST_WORDS`: events told from before a hang | 8 | 3 - 20 |
+| `LAST_CHANGES`: changes of the screens told from before a hang | 4 | 1 - 10 |
 | `MOST_HANGS`: hangs whose last words are told, the newest first | 10 | 1 - 20 |
 | `MOST_RECORDS`: hardware errors whose record is told, the newest first | 4 | 1 - 10 |
 | `RECORD_LENGTH`: digits told of one record | 16,000 | 4,000 - 64,000 |

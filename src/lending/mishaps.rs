@@ -48,9 +48,15 @@ const MISHAPS: [(&str, &[u32]); 15] = [
     ("secnvme", &[11, 129]),
 ];
 
+/// Who reports, in Windows' Application log, that a driver hung and was started again without a word
+/// in the System log: the graphics driver above all.  The code says which way it hung.
+const REPORTS: &str = "Windows Error Reporting";
+/// Who writes that the screens went off or on, and why, and under which number.
+const SCREENS: (&str, u32) = ("Microsoft-Windows-Kernel-Power", 566);
+
 /// Raised with every change of what is looked for or told: the next look then goes back all of
 /// [`LOOK_BACK`] again.
-const LOOK: u32 = 3;
+const LOOK: u32 = 4;
 /// How far such a first look goes back.  Safe range 1..=30 days.
 const LOOK_BACK: TimeDelta = TimeDelta::days(30);
 /// How many events of one writer are read, the newest first: a failing part writes thousands.
@@ -58,6 +64,8 @@ const LOOK_BACK: TimeDelta = TimeDelta::days(30);
 const MOST: usize = 500;
 /// How many of the events before a hang are told.  Safe range 3..=20.
 const LAST_WORDS: usize = 8;
+/// How many changes of the screens before a hang are told.  Safe range 1..=10.
+const LAST_CHANGES: usize = 4;
 /// Of how many hangs the last words are told, the newest first.  Safe range 1..=20.
 const MOST_HANGS: usize = 10;
 
@@ -73,7 +81,7 @@ const RECORD_LENGTH: usize = 16_000;
 const RECORD_LINE: usize = 3_800;
 
 /// The fields of an event that hold a code.  No other is read, but for the two times below.
-const CODES: [&str; 10] = [
+const CODES: [&str; 12] = [
     "BugcheckCode",
     // Whether it was falling asleep or waking up, and how often it had woken since it started.
     "SleepInProgress",
@@ -87,9 +95,13 @@ const CODES: [&str; 10] = [
     "MciStat",
     // The code of a blue screen, with its parameters behind it.
     "param1",
+    // Why the screens went off or on (Windows' `POWER_MONITOR_REQUEST_REASON`: 12 is that nobody
+    // was there, 31 and 32 are a key and the mouse), and what came of it.
+    "Reason",
+    "NextSessionType",
 ];
 
-/// Windows' System log, which whoever is signed in may read.
+/// Windows' System and Application logs, which whoever is signed in may read.
 #[derive(Debug, Clone)]
 pub struct WindowsLog {
     wevtutil: PathBuf,
@@ -134,6 +146,8 @@ pub struct LastWords {
     start: DateTime<Utc>,
     /// The newest first.
     events: Vec<Mishap>,
+    /// When the screens went off or on before it, the newest first.
+    screens: Vec<Mishap>,
 }
 
 impl fmt::Display for LastWords {
@@ -156,7 +170,17 @@ impl fmt::Display for LastWords {
         write!(
             f,
             "Before it started at {start}, Windows wrote last: {words}"
-        )
+        )?;
+        if self.screens.is_empty() {
+            return Ok(());
+        }
+        let changes: Vec<_> = self
+            .screens
+            .iter()
+            .rev()
+            .map(|change| format!("at {} ({})", moment(change.last), change.codes.join(", ")))
+            .collect();
+        write!(f, ". Its screens changed last: {}", changes.join(", "))
     }
 }
 
@@ -216,7 +240,13 @@ impl WindowsLog {
 
     /// Every mishap after `after`, each by itself.
     pub fn mishaps_after(&self, after: DateTime<Utc>) -> Result<Vec<Mishap>, String> {
-        self.read(&MISHAPS, after)
+        let mut found = self.read(&MISHAPS, after)?;
+        let reported = question(REPORTS, &[1001], after);
+        let reports = format!("*[System[{reported}] and EventData[Data='LiveKernelEvent']]");
+        found.extend(self.ask("Application", MOST, &reports)?);
+        // The question is asked in milliseconds.
+        found.retain(|event| event.last > after);
+        Ok(found)
     }
 
     /// What Windows wrote last before the start that noticed a hang at `noticed`.
@@ -237,7 +267,19 @@ impl WindowsLog {
         if events.is_empty() {
             return Err("the log begins there".into());
         }
-        Ok(LastWords { start, events })
+        let (writer, number) = SCREENS;
+        let screens = self.newest(
+            LAST_CHANGES,
+            &format!(
+                "Provider[@Name='{writer}'] and (EventID={number}) and TimeCreated[@SystemTime<'{}']",
+                question_moment(start)
+            ),
+        )?;
+        Ok(LastWords {
+            start,
+            events,
+            screens,
+        })
     }
 
     fn read(&self, sought: &[(&str, &[u32])], after: DateTime<Utc>) -> Result<Vec<Mishap>, String> {
@@ -250,13 +292,17 @@ impl WindowsLog {
         Ok(found)
     }
 
-    /// The newest `most` events that fit `question`, the newest first.
+    /// The newest `most` events of the System log that fit `question`, the newest first.
     fn newest(&self, most: usize, question: &str) -> Result<Vec<Mishap>, String> {
+        self.ask("System", most, &format!("*[System[{question}]]"))
+    }
+
+    fn ask(&self, log: &str, most: usize, question: &str) -> Result<Vec<Mishap>, String> {
         let mut command = crate::process::command(&self.wevtutil);
         command
-            .args(["qe", "System", "/rd:true", "/f:xml", "/e:Events"])
+            .args(["qe", log, "/rd:true", "/f:xml", "/e:Events"])
             .arg(format!("/c:{most}"))
-            .arg(format!("/q:*[System[{question}]]"));
+            .arg(format!("/q:{question}"));
         events_in(&run(command, QUESTION)?)
     }
 }
@@ -371,6 +417,10 @@ impl Noted {
             "" if self.writer == NVIDIA && !text.is_empty() && !text.starts_with('\\') => {
                 self.codes.push(one_line(text));
             }
+            "P1" if self.writer == REPORTS && is_hexadecimal(text) => {
+                self.codes.push(format!("code 0x{text}"));
+            }
+            "Reason" | "NextSessionType" if (self.writer.as_str(), self.number) != SCREENS => {}
             _ if CODES.contains(&field) => {
                 let code = text.split(' ').next().filter(|code| is_code(code));
                 self.codes
@@ -538,12 +588,60 @@ mod tests {
         let words = LastWords {
             start: at("2026-12-26T02:05:10Z"),
             events: events_in(&xml).unwrap(),
+            screens: Vec::new(),
         };
         assert_eq!(
             words.to_string(),
             "Before it started at 2026-12-26T02:05:10Z, Windows wrote last: \
              Microsoft-Windows-WER-SystemErrorReporting 1001 at 2026-12-24T10:00:00Z, \
              Microsoft-Windows-Kernel-Power 42 at 2026-12-26T01:02:03Z"
+        );
+    }
+
+    fn screens(at: &str, reason: &str) -> String {
+        format!("<Event><System><Provider Name='Microsoft-Windows-Kernel-Power'/><EventID>566</EventID><TimeCreated SystemTime='{at}'/></System><EventData><Data Name='BootId'>47</Data><Data Name='Reason'>{reason}</Data><Data Name='PreviousSessionType'>1</Data><Data Name='NextSessionType'>0</Data><Data Name='MonitorReason'>{reason}</Data></EventData></Event>")
+    }
+
+    #[test]
+    fn the_last_words_say_when_the_screens_changed_and_why() {
+        let changes = [
+            screens("2026-12-28T00:59:24Z", "12"),
+            screens("2026-12-27T23:59:02Z", "32"),
+        ];
+        let words = LastWords {
+            start: at("2026-12-28T03:09:50Z"),
+            events: events_in(&format!("<Events>{BLUE_SCREEN}</Events>")).unwrap(),
+            screens: events_in(&format!("<Events>{}</Events>", changes.concat())).unwrap(),
+        };
+        assert_eq!(
+            words.to_string(),
+            "Before it started at 2026-12-28T03:09:50Z, Windows wrote last: \
+             Microsoft-Windows-WER-SystemErrorReporting 1001 at 2026-12-24T10:00:00Z. \
+             Its screens changed last: at 2026-12-27T23:59:02Z (Reason 32, NextSessionType 0), \
+             at 2026-12-28T00:59:24Z (Reason 12, NextSessionType 0)"
+        );
+    }
+
+    #[test]
+    fn the_reason_of_any_other_event_is_not_told() {
+        let other = screens("2026-12-28T00:59:24Z", "12").replace(">566<", ">109<");
+        assert_eq!(
+            told(&[&other]),
+            ["Microsoft-Windows-Kernel-Power 109 at 2026-12-28T00:59:24Z"]
+        );
+    }
+
+    #[test]
+    fn a_part_that_hung_and_was_started_again_tells_its_code_alone() {
+        let report = "<Event><System><Provider Name='Windows Error Reporting' Guid='{0ead09bd-2157-539a-8d6d-c87f95b64d70}'/><EventID>1001</EventID><TimeCreated SystemTime='2025-08-31T22:29:51.0375554Z'/></System><EventData><Data Name='Bucket'></Data><Data Name='BucketType'>0</Data><Data Name='EventName'>LiveKernelEvent</Data><Data Name='CabId'>0</Data><Data Name='P1'>1b8</Data><Data Name='P2'>ffff8507af98e010</Data><Data Name='AttachedFiles'>C:\\Users\\Someone\\WATCHDOG.dmp</Data></EventData></Event>";
+        assert_eq!(
+            told(&[report]),
+            ["Windows Error Reporting 1001 at 2025-08-31T22:29:51Z: code 0x1b8"]
+        );
+        let program = report.replace(">1b8<", ">someone.exe<");
+        assert_eq!(
+            told(&[&program]),
+            ["Windows Error Reporting 1001 at 2025-08-31T22:29:51Z"]
         );
     }
 
