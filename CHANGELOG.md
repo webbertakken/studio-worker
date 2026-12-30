@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.81](https://github.com/webbertakken/studio-worker/compare/studio-worker-v0.4.80...studio-worker-v0.4.81) (2026-12-30)
+
+
+### Features
+
+* a warm server makes pictures from pictures ([#427](https://github.com/webbertakken/studio-worker/issues/427)) ([53fa7a1](https://github.com/webbertakken/studio-worker/commit/53fa7a150c3fbd5a92a69c780aed0ed6d66a9c12))
+
 ## [0.4.80](https://github.com/webbertakken/studio-worker/compare/studio-worker-v0.4.79...studio-worker-v0.4.80) (2026-12-30)
 
 
