@@ -333,17 +333,16 @@ pub fn reconcile(ceiling: MemoryCeiling) {
             return;
         }
         let [high, max] = ceiling.properties();
-        let out = crate::process::command("systemctl")
-            .args([
-                "--user",
-                "set-property",
-                "--runtime",
-                SCOPE_UNIT,
-                &high,
-                &max,
-            ])
-            .output();
-        match out {
+        let mut systemctl = crate::process::command("systemctl");
+        systemctl.args([
+            "--user",
+            "set-property",
+            "--runtime",
+            SCOPE_UNIT,
+            &high,
+            &max,
+        ]);
+        match crate::process::output(systemctl, crate::process::QUESTION) {
             Ok(o) if o.status.success() => tracing::info!(
                 target: TRACE_TARGET,
                 op = "memory_ceiling",
@@ -380,18 +379,17 @@ pub fn launch_ceiling(ceiling: MemoryCeiling) -> Option<MemoryCeiling> {
     #[cfg(target_os = "linux")]
     {
         let [_, max] = ceiling.properties();
-        let probe = crate::process::command("systemd-run")
-            .args([
-                "--user",
-                "--scope",
-                "--quiet",
-                "--collect",
-                "-p",
-                &max,
-                "true",
-            ])
-            .output();
-        match probe {
+        let mut probe = crate::process::command("systemd-run");
+        probe.args([
+            "--user",
+            "--scope",
+            "--quiet",
+            "--collect",
+            "-p",
+            &max,
+            "true",
+        ]);
+        match crate::process::output(probe, crate::process::QUESTION) {
             Ok(o) if o.status.success() => {
                 tracing::debug!(
                     target: TRACE_TARGET,
@@ -434,10 +432,10 @@ pub fn launch_ceiling(ceiling: MemoryCeiling) -> Option<MemoryCeiling> {
 pub fn scope_active() -> bool {
     #[cfg(target_os = "linux")]
     {
-        crate::process::command("systemctl")
-            .args(["--user", "is-active", "--quiet", SCOPE_UNIT])
-            .status()
-            .is_ok_and(|s| s.success())
+        let mut systemctl = crate::process::command("systemctl");
+        systemctl.args(["--user", "is-active", "--quiet", SCOPE_UNIT]);
+        crate::process::output(systemctl, crate::process::QUESTION)
+            .is_ok_and(|said| said.status.success())
     }
     #[cfg(not(target_os = "linux"))]
     false

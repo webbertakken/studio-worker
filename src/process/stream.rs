@@ -1,11 +1,13 @@
 //! Run a child process with its output streamed line by line as it happens, its last lines kept,
-//! and a time limit.  Provisioning steps and the runner both run through here.
+//! and a time limit.  Every engine that starts a program for a job runs it through here.
 
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Read};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
+
+use super::{ended_within, kill};
 
 /// Last lines kept for an error message.  Safe range 10..=200.
 pub const TAIL_LINES: usize = 40;
@@ -15,7 +17,7 @@ pub const FIRST_ERROR_LINES: usize = 12;
 /// How long the pipes may stay open after the child exits (a grandchild holding them).
 const DRAIN_GRACE: Duration = Duration::from_secs(5);
 /// How often the child is checked while it prints nothing.
-pub(super) const POLL: Duration = Duration::from_millis(200);
+pub(crate) const POLL: Duration = Duration::from_millis(200);
 
 /// Which pipe a line came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -43,7 +45,7 @@ pub enum Ended {
 /// The first [`FIRST_ERROR_LINES`] lines that name an error, and the last [`TAIL_LINES`] lines of
 /// both pipes, in the order they arrived.
 #[derive(Debug, Default)]
-pub(super) struct Tail {
+pub(crate) struct Tail {
     first_errors: Vec<String>,
     last: VecDeque<String>,
 }
@@ -56,7 +58,7 @@ fn names_an_error(line: &str) -> bool {
 }
 
 impl Tail {
-    pub(super) fn push(&mut self, line: &str) {
+    pub(crate) fn push(&mut self, line: &str) {
         if self.first_errors.len() < FIRST_ERROR_LINES && names_an_error(line) {
             self.first_errors.push(line.to_string());
         }
@@ -66,7 +68,7 @@ impl Tail {
         self.last.push_back(line.to_string());
     }
 
-    pub(super) fn text(&self) -> String {
+    pub(crate) fn text(&self) -> String {
         let last = self.last.iter().cloned().collect::<Vec<_>>().join("\n");
         let earlier: Vec<&String> = self
             .first_errors
@@ -81,28 +83,29 @@ impl Tail {
     }
 }
 
-/// Read `pipe` into `sender` line by line.  A carriage return ends a line too (progress bars).
-fn forward(pipe: impl Read, which: Pipe, sender: mpsc::Sender<(Pipe, String)>) {
+/// Hand every line `pipe` says to `on_line`, blank ones apart, until the pipe closes or `on_line`
+/// answers false.  A carriage return ends a line too (progress bars).  Bytes that are no UTF-8 are
+/// replaced: a reader that stops at one closes the pipe, which ends the program at its next word.
+pub fn each_line(pipe: impl Read, mut on_line: impl FnMut(&str) -> bool) {
     let mut reader = BufReader::new(pipe);
     let mut buffer = Vec::new();
-    loop {
-        buffer.clear();
-        match reader.read_until(b'\n', &mut buffer) {
-            Ok(0) | Err(_) => return,
-            Ok(_) => {
-                let text = String::from_utf8_lossy(&buffer);
-                for line in text.split(['\n', '\r']).filter(|l| !l.trim().is_empty()) {
-                    if sender.send((which, line.to_string())).is_err() {
-                        return;
-                    }
-                }
-            }
+    while matches!(reader.read_until(b'\n', &mut buffer), Ok(read) if read > 0) {
+        let text = String::from_utf8_lossy(&buffer);
+        let mut lines = text.split(['\n', '\r']).filter(|l| !l.trim().is_empty());
+        if !lines.all(&mut on_line) {
+            return;
         }
+        buffer.clear();
     }
 }
 
+/// Read `pipe` into `sender` line by line.
+fn forward(pipe: impl Read, which: Pipe, sender: mpsc::Sender<(Pipe, String)>) {
+    each_line(pipe, |line| sender.send((which, line.to_string())).is_ok());
+}
+
 /// Start `command`: the child, and its lines as they arrive.
-pub(super) fn spawn(
+pub(crate) fn spawn(
     mut command: Command,
 ) -> std::io::Result<(Child, mpsc::Receiver<(Pipe, String)>)> {
     command.stdout(Stdio::piped()).stderr(Stdio::piped());
@@ -148,10 +151,15 @@ pub fn run_until(
                 on_line(pipe, &line);
                 false
             }
+            Err(mpsc::RecvTimeoutError::Disconnected) if exited.is_some() => break,
+            // Both pipes closed: it has ended, or is about to.
             Err(mpsc::RecvTimeoutError::Disconnected) => {
-                if exited.is_none() {
-                    exited = Some((child.wait()?, Instant::now()));
-                }
+                let left = timeout.saturating_sub(started.elapsed());
+                let Some(status) = ended_within(&mut child, left) else {
+                    kill(&mut child);
+                    return Ok(Ended::TimedOut { tail: tail.text() });
+                };
+                exited = Some((status, Instant::now()));
                 break;
             }
             Err(mpsc::RecvTimeoutError::Timeout) => true,
@@ -166,14 +174,11 @@ pub fn run_until(
             Some((_, at)) if quiet && at.elapsed() > DRAIN_GRACE => break,
             Some(_) => {}
             None if started.elapsed() > timeout => {
-                // Already gone is fine: the kill only has to make sure it is.
-                let _ = child.kill();
-                let _ = child.wait();
+                kill(&mut child);
                 return Ok(Ended::TimedOut { tail: tail.text() });
             }
             None if stop() => {
-                let _ = child.kill();
-                let _ = child.wait();
+                kill(&mut child);
                 return Ok(Ended::Stopped { tail: tail.text() });
             }
             None => {}
@@ -233,6 +238,30 @@ mod tests {
         assert_eq!(stdout, ["one", "three", "four"]);
         assert!(lines.contains(&(Pipe::Stderr, "two".into())));
         assert!(tail.contains("four"));
+    }
+
+    #[test]
+    fn an_odd_byte_costs_neither_the_lines_behind_it_nor_the_program() {
+        let mut lines = Vec::new();
+        let odd = sh("printf 'one\\n\\377two\\n'; sleep 0.1; echo three; sleep 0.1; echo four");
+        let ended = run(odd, Duration::from_secs(10), |_, line| {
+            lines.push(line.to_string())
+        });
+        let Ended::Exited { status, .. } = ended.unwrap() else {
+            panic!("expected an exit")
+        };
+        assert!(status.success(), "{status}");
+        assert_eq!(lines, ["one", "\u{FFFD}two", "three", "four"]);
+    }
+
+    #[test]
+    fn a_reader_that_heard_enough_reads_no_further() {
+        let mut heard = Vec::new();
+        each_line("one\rtwo\n\nthree\nfour\n".as_bytes(), |line| {
+            heard.push(line.to_string());
+            line != "three"
+        });
+        assert_eq!(heard, ["one", "two", "three"]);
     }
 
     #[test]

@@ -101,9 +101,9 @@ pub fn probe_gpu() -> (bool, Option<String>) {
             let linux_x86_64 = cfg!(all(target_os = "linux", target_arch = "x86_64"));
             let nvidia_smi = linux_x86_64
                 .then(|| {
-                    crate::process::command("nvidia-smi")
-                        .args(["--query-gpu=compute_cap", "--format=csv,noheader"])
-                        .output()
+                    let mut smi = crate::process::command("nvidia-smi");
+                    smi.args(["--query-gpu=compute_cap", "--format=csv,noheader"]);
+                    crate::process::output(smi, crate::process::QUESTION)
                         .ok()
                         .filter(|output| output.status.success())
                         .map(|output| String::from_utf8_lossy(&output.stdout).into_owned())

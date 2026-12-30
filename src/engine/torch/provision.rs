@@ -13,8 +13,8 @@ use super::error::TorchError;
 use super::layout::Layout;
 use super::platform::ComputeCapability;
 use super::recipe::{target_name, BuildHow, Recipe, Source, SourceHome};
-use super::stream::{self, Ended};
 use super::TRACE_TARGET;
+use crate::process::stream::{self, Ended};
 
 /// The `uv` the engine provisions.  Latest on 2026-10-20.
 pub const UV_VERSION: &str = "0.13.3";
@@ -589,12 +589,9 @@ impl Provisioner {
 
     /// The commit a checkout is at.
     fn head(&self, dir: &Path) -> Option<String> {
-        let output = crate::process::command("git")
-            .arg("-C")
-            .arg(dir)
-            .args(["rev-parse", "HEAD"])
-            .output()
-            .ok()?;
+        let mut git = crate::process::command("git");
+        git.arg("-C").arg(dir).args(["rev-parse", "HEAD"]);
+        let output = crate::process::output(git, crate::process::QUESTION).ok()?;
         output
             .status
             .success()

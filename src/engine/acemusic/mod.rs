@@ -87,10 +87,10 @@ pub fn probe_platform() -> Option<String> {
     PROBED
         .get_or_init(|| {
             let (os, arch) = (std::env::consts::OS, std::env::consts::ARCH);
+            let mut smi = crate::process::command("nvidia-smi");
+            smi.args(["--query-gpu=name", "--format=csv,noheader"]);
             let nvidia = os != "macos"
-                && crate::process::command("nvidia-smi")
-                    .args(["--query-gpu=name", "--format=csv,noheader"])
-                    .output()
+                && crate::process::output(smi, crate::process::QUESTION)
                     .is_ok_and(|output| output.status.success() && !output.stdout.is_empty());
             let refusal = platform_refusal(os, arch, nvidia);
             match &refusal {
@@ -128,7 +128,7 @@ impl Commands for Process {
         env: &[(OsString, Option<OsString>)],
         timeout: Duration,
     ) -> Result<String> {
-        use crate::engine::torch::stream::{self, Ended, Pipe};
+        use crate::process::stream::{self, Ended, Pipe};
         let command = service::command(
             tool,
             &Launch {
@@ -251,7 +251,7 @@ impl AceMusicEngine {
             .context("preparing ACE Music's Python environment (acemusic setup)")?;
         info!(target: TRACE_TARGET, op = "setup", elapsed_ms = started.elapsed().as_millis() as u64, "Python environment ready");
 
-        let (free, total) = (self.memory.free_gib(), self.memory.total_gib());
+        let (free, total) = (self.memory.free_gib()?, self.memory.total_gib());
         let simulate = LaunchPlan::simulate(free, cap_gib);
         let tier = match simulate {
             Some(gib) => {

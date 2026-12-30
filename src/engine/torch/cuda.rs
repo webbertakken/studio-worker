@@ -190,13 +190,13 @@ pub(super) fn link_or_move(from: &Path, to: &Path) -> std::io::Result<()> {
 
 /// `tar -xJf <archive> -C <into> --strip-components=1`.
 pub(super) fn extract(archive: &Path, into: &Path) -> Result<(), String> {
-    let output = crate::process::command("tar")
-        .arg("-xJf")
+    let mut tar = crate::process::command("tar");
+    tar.arg("-xJf")
         .arg(archive)
         .arg("-C")
         .arg(into)
-        .arg("--strip-components=1")
-        .output()
+        .arg("--strip-components=1");
+    let output = crate::process::output(tar, super::provision::STEP_TIMEOUT)
         .map_err(|e| format!("running tar: {e}"))?;
     if output.status.success() {
         Ok(())

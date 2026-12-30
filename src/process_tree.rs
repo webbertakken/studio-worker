@@ -85,8 +85,7 @@ pub fn end(child: &mut Child, patience: Duration) -> Vec<i32> {
     let tree = descendants(child.id() as i32, &running());
     let groups = led_groups(&tree);
     // The program first, so that it starts none of the others again.
-    let _ = child.kill();
-    let _ = child.wait();
+    crate::process::kill(child);
     // A signal fails only for one that has ended already; one that stays is answered below.
     for group in groups.iter().filter_map(|group| Pid::from_raw(*group)) {
         let _ = kill_process_group(group, Signal::KILL);
@@ -232,8 +231,7 @@ mod tests {
 
         assert!(all_ended(&tree), "{tree:?}");
         assert!(bystander.try_wait().unwrap().is_none());
-        bystander.kill().unwrap();
-        bystander.wait().unwrap();
+        crate::process::kill(&mut bystander).unwrap();
     }
 
     #[test]
@@ -250,7 +248,7 @@ mod tests {
     #[test]
     fn a_program_that_has_ended_already_is_no_trouble() {
         let mut child = crate::process::command("true").spawn().unwrap();
-        child.wait().unwrap();
+        crate::process::ended_within(&mut child, PATIENCE).unwrap();
         assert_eq!(end(&mut child, PATIENCE), [0; 0]);
     }
 }

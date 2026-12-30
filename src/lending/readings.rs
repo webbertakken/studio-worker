@@ -3,7 +3,6 @@
 //!
 //! Rule: docs/runtime/lend-to-spinner.md, "Readings".
 
-use std::io::{BufRead as _, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -14,6 +13,7 @@ use std::time::Duration;
 use super::keeper::TellStudio;
 use super::wsl::QUESTION;
 use super::TRACE_TARGET;
+use crate::process::stream::each_line;
 use crate::process::{one_line, run};
 
 /// How many readings one PowerShell takes, 5 s apart: starting it costs more than a reading does,
@@ -116,16 +116,11 @@ impl Readings {
         let said = child.stdout.take().expect("stdout is piped");
         let (heard, lines) = mpsc::channel();
         std::thread::spawn(move || {
-            for line in BufReader::new(said).lines().map_while(Result::ok) {
-                if heard.send(line).is_err() {
-                    break;
-                }
-            }
+            each_line(said, |line| heard.send(line.to_string()).is_ok());
         });
         let mut taken = 0;
         let end = loop {
             match lines.recv_timeout(silence) {
-                Ok(line) if line.trim().is_empty() => {}
                 Ok(line) => {
                     taken += 1;
                     (self.tell)("info", &one_line(&line));
@@ -137,9 +132,7 @@ impl Readings {
                 }
             }
         };
-        // One that has ended meanwhile cannot be killed, and needs no killing.
-        let _ = child.kill();
-        let _ = child.wait();
+        crate::process::kill(&mut child);
         end
     }
 }

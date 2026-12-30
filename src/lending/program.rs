@@ -172,9 +172,7 @@ impl LenderProgram {
     }
 
     fn kill(&mut self) {
-        // One that has ended meanwhile cannot be killed, and needs no killing.
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        crate::process::kill(&mut self.child);
     }
 }
 

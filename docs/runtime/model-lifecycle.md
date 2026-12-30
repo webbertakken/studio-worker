@@ -108,7 +108,10 @@ Every catalogue model has exactly one state. Only the worker changes it.
 ## Admission
 
 - Needed: the catalogue model's `vram_gb_estimate`.
-- Free: the device's free memory as probed now (`sys.rs`), minus a safety margin.
+- Free: the device's free memory as probed now (`admission.rs`), minus a safety margin.
+- A device that does not answer within 10 s (`PROBE_PATIENCE`) is refused everything, with `the GPU does
+  not answer: nvidia-smi said nothing for 10 s` as the reason: its driver hangs, and so would the job.
+  The studio gives the job to another worker, with no attempt counted.
 - A transient job whose engine keeps its weights in host memory (`offloadToCpu` without `mmap`)
   must also fit in the host memory available: see
   [memory ceiling](memory-ceiling.md#admission-of-host-memory).

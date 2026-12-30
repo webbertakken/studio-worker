@@ -94,7 +94,7 @@ pub fn probe_commit(sd_cli: &Path) -> Option<String> {
     if let Some((var, dir)) = library_path_env(sd_cli) {
         command.env(var, dir);
     }
-    let output = command.output().ok()?;
+    let output = crate::process::output(command, crate::process::QUESTION).ok()?;
     let text = format!(
         "{}{}",
         String::from_utf8_lossy(&output.stdout),

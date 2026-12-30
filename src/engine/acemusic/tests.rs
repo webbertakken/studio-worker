@@ -7,6 +7,7 @@ use serde_json::json;
 
 use super::service::{EnvChanges, ServiceClient, ServiceLauncher, ServiceProcess, Timings};
 use super::*;
+use crate::admission::NoAnswer;
 use crate::types::ModelCliDefaults;
 
 const MODEL: &str = "ace-music-v1-flash";
@@ -63,12 +64,12 @@ impl Commands for FakeCommands {
 }
 
 struct Memory {
-    free: Option<f32>,
+    free: Result<Option<f32>, NoAnswer>,
     total: Option<f32>,
 }
 
 impl MemoryProbe for Memory {
-    fn free_gib(&self) -> Option<f32> {
+    fn free_gib(&self) -> Result<Option<f32>, NoAnswer> {
         self.free
     }
     fn total_gib(&self) -> Option<f32> {
@@ -195,7 +196,7 @@ fn rig_with(free: Option<f32>, platform: Option<String>) -> Rig {
         }),
         Box::new(FakeCommands(Arc::clone(&ran))),
         Box::new(Memory {
-            free,
+            free: Ok(free),
             total: Some(24.0),
         }),
         warm,

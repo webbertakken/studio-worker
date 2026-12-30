@@ -19,7 +19,7 @@ use parking_lot::Mutex;
 use super::error::TorchError;
 use super::provision::{Environment, Provisioner};
 use super::runner::{self, FailureClass, Report, RunRequest, Story};
-use super::stream::{self, Ended, Pipe, Tail};
+use crate::process::stream::{self, Ended, Pipe, Tail};
 
 const TRACE_TARGET: &str = "studio_worker::engine::torch::warm";
 /// How often a closing worker looks again for the runner of a hearing it waits for.
@@ -92,7 +92,13 @@ impl Serving {
                 return Err(TorchError::Timeout(timeout));
             }
         }
-        let status = self.child.lock().wait().map_err(runner::not_started)?;
+        // Its pipes closed: it has ended, or is about to.
+        let left = timeout.saturating_sub(started.elapsed());
+        let status = crate::process::ended_within(&mut self.child.lock(), left);
+        let Some(status) = status else {
+            self.stop();
+            return Err(TorchError::Timeout(timeout));
+        };
         let ended = Ended::Exited {
             status,
             tail: self.tail.text(),
@@ -106,10 +112,7 @@ impl Serving {
     }
 
     fn stop(&mut self) {
-        // Already gone is fine: the kill only has to make sure it is.
-        let mut child = self.child.lock();
-        let _ = child.kill();
-        let _ = child.wait();
+        crate::process::kill(&mut self.child.lock());
     }
 }
 

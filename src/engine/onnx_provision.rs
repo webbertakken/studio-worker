@@ -292,7 +292,9 @@ fn linker_cache(run: impl Fn(&str) -> std::io::Result<String>) -> Result<String,
 
 #[cfg_attr(coverage_nightly, coverage(off))]
 fn run_ldconfig(program: &str) -> std::io::Result<String> {
-    let output = crate::process::command(program).arg("-p").output()?;
+    let mut ldconfig = crate::process::command(program);
+    ldconfig.arg("-p");
+    let output = crate::process::output(ldconfig, crate::process::QUESTION)?;
     if !output.status.success() {
         return Err(std::io::Error::other(format!(
             "exited with {}",

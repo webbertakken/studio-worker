@@ -11,7 +11,7 @@ use super::error::ConvertError;
 use super::job::RunRequest;
 use super::TRACE_TARGET;
 use crate::engine::torch::provision::{Environment, Provisioner};
-use crate::engine::torch::stream::{self, Ended, Pipe};
+use crate::process::stream::{self, Ended, Pipe};
 
 /// The converter's Python files, embedded so a worker carries the version it was built with.
 pub const FILES: [(&str, &str); 8] = [

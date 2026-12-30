@@ -6,11 +6,18 @@
 //! therefore built here: [`command`] for a helper the worker waits on, [`detached`] for a process
 //! that outlives the worker. `clippy.toml` refuses `std::process::Command::new` anywhere else.
 //! Rule: docs/runtime/daemon-and-tray.md, "Child processes never show a window".
+//!
+//! A program stuck in a GPU driver never ends, and takes no signal either. So the worker waits for
+//! none without a limit: [`output`] and [`run`] take a patience, and [`kill`] goes on without a
+//! program that does not go. `clippy.toml` refuses `Command::output` and `Command::status`.
+//! Rule: docs/runtime/daemon-and-tray.md, "A program that hangs never holds the worker".
+
+pub mod stream;
 
 use std::ffi::OsStr;
 use std::io::Read;
 use std::path::Path;
-use std::process::{Child, Command, ExitStatus, Stdio};
+use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -20,6 +27,14 @@ pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 pub const DETACHED_PROCESS: u32 = 0x0000_0008;
 /// `CREATE_NEW_PROCESS_GROUP`: the child leaves the parent's group, so it outlives it.
 pub const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+
+/// How long a program that answers one question (`nvidia-smi`, `systemctl`, a `--version`) may take.
+/// A machine that is still starting is slow; a hung driver never answers.  Safe range 10..=120 s.
+pub const QUESTION: Duration = Duration::from_secs(60);
+/// How long a killed program may take to be gone.  Safe range 1..=30 s.
+const KILL_GRACE: Duration = Duration::from_secs(5);
+/// How often a program that is about to end is looked at.
+const POLL: Duration = Duration::from_millis(10);
 
 /// How a child relates to the worker.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -57,62 +72,117 @@ pub fn reap_in_background(
     mut child: Child,
     on_exit: impl FnOnce(std::io::Result<ExitStatus>) + Send + 'static,
 ) {
+    #[allow(clippy::disallowed_methods)] // It waits on a thread of its own, which holds up nobody.
     std::thread::spawn(move || on_exit(child.wait()));
 }
 
 /// Run `command` to its end and answer what it said.  An error says what it said, or how it
 /// ended when it said nothing.
-pub fn run(mut command: Command, patience: Duration) -> Result<String, String> {
-    let name = Path::new(command.get_program())
+pub fn run(command: Command, patience: Duration) -> Result<String, String> {
+    let name = name_of(&command);
+    let child = start(command).map_err(|e| format!("{name} cannot be started: {e}"))?;
+    let Output {
+        status,
+        stdout,
+        stderr,
+    } = finish(child, &name, patience).map_err(|e| e.to_string())?;
+    let words = text_of(&stdout) + &text_of(&stderr);
+    if status.success() {
+        Ok(words)
+    } else if words.trim().is_empty() {
+        Err(format!("{name}: {status}"))
+    } else {
+        Err(one_line(&words))
+    }
+}
+
+/// Run `command` to its end and answer its output, as `Command::output` does.  One that has not
+/// ended within `patience` is killed, and the error is `TimedOut`.
+pub fn output(command: Command, patience: Duration) -> std::io::Result<Output> {
+    let name = name_of(&command);
+    finish(start(command)?, &name, patience)
+}
+
+fn name_of(command: &Command) -> String {
+    Path::new(command.get_program())
         .file_stem()
         .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    let mut child = command
+        .unwrap_or_default()
+}
+
+fn start(mut command: Command) -> std::io::Result<Child> {
+    command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|e| format!("{name} cannot be started: {e}"))?;
-    let (said, heard) = mpsc::channel();
-    listen(child.stdout.take(), said.clone());
-    listen(child.stderr.take(), said);
+}
+
+fn finish(mut child: Child, name: &str, patience: Duration) -> std::io::Result<Output> {
     let until = Instant::now() + patience;
-    let mut words = String::new();
+    let left = || until.saturating_duration_since(Instant::now());
+    let (stdout, stderr) = (listen(child.stdout.take()), listen(child.stderr.take()));
+    let said = stdout
+        .recv_timeout(left())
+        .and_then(|stdout| Ok((stdout, stderr.recv_timeout(left())?)));
     // Both ends of it closed: it has ended, or is about to.
-    while let Some(left) = until.checked_duration_since(Instant::now()) {
-        match heard.recv_timeout(left) {
-            Ok(bytes) => words.push_str(&text_of(&bytes)),
-            Err(mpsc::RecvTimeoutError::Disconnected) => {
-                return match child.wait() {
-                    Ok(status) if status.success() => Ok(words),
-                    Ok(status) if words.trim().is_empty() => Err(format!("{name}: {status}")),
-                    Ok(_) => Err(one_line(&words)),
-                    Err(e) => Err(format!("{name}: {e}")),
-                }
-            }
-            Err(mpsc::RecvTimeoutError::Timeout) => break,
+    if let Ok((stdout, stderr)) = said {
+        if let Some(status) = ended_within(&mut child, left()) {
+            return Ok(Output {
+                status,
+                stdout,
+                stderr,
+            });
         }
     }
-    give_up(&mut child);
-    Err(format!(
-        "{name} did not end within {} s",
-        patience.as_secs()
+    kill(&mut child);
+    Err(std::io::Error::new(
+        std::io::ErrorKind::TimedOut,
+        format!("{name} did not end within {} s", patience.as_secs()),
     ))
 }
 
-fn listen(pipe: Option<impl Read + Send + 'static>, said: mpsc::Sender<Vec<u8>>) {
-    let Some(mut pipe) = pipe else { return };
+/// Everything `pipe` says, once it closes.
+fn listen(pipe: Option<impl Read + Send + 'static>) -> mpsc::Receiver<Vec<u8>> {
+    let (said, heard) = mpsc::channel();
     std::thread::spawn(move || {
         let mut bytes = Vec::new();
-        let _ = pipe.read_to_end(&mut bytes);
+        if let Some(mut pipe) = pipe {
+            let _ = pipe.read_to_end(&mut bytes);
+        }
         let _ = said.send(bytes);
     });
+    heard
 }
 
-fn give_up(child: &mut Child) {
+/// Kill `child` and answer how it ended.  `None` for one that is not gone after [`KILL_GRACE`]: it is
+/// stuck in the system, such as in a GPU driver, and the worker goes on without it.
+pub fn kill(child: &mut Child) -> Option<ExitStatus> {
     // One that has ended meanwhile cannot be killed, and needs no killing.
     let _ = child.kill();
-    let _ = child.wait();
+    let ended = ended_within(child, KILL_GRACE);
+    if ended.is_none() {
+        tracing::warn!(
+            target: "studio_worker::process",
+            op = "kill",
+            pid = child.id(),
+            grace_s = KILL_GRACE.as_secs(),
+            "a killed program is not gone: it is stuck in the system; going on without it"
+        );
+    }
+    ended
+}
+
+/// How `child` ended, if it does within `patience`.
+pub fn ended_within(child: &mut Child, patience: Duration) -> Option<ExitStatus> {
+    let until = Instant::now() + patience;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return Some(status),
+            Ok(None) if Instant::now() < until => std::thread::sleep(POLL),
+            _ => return None,
+        }
+    }
 }
 
 /// What a program wrote: UTF-8, or the UTF-16 of an old `wsl`.
@@ -192,9 +262,9 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_helper_runs_and_reports_its_output() {
-        let output = command("sh").args(["-c", "echo hidden"]).output().unwrap();
+        let output = output(shell("echo hidden"), PATIENCE).unwrap();
         assert!(output.status.success());
-        assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "hidden");
+        assert_eq!(output.stdout, b"hidden\n");
     }
 
     #[cfg(unix)]
@@ -215,10 +285,9 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_detached_process_leads_its_own_group() {
-        let output = detached("sh")
-            .args(["-c", "ps -o pgid= -p $$; echo $$"])
-            .output()
-            .unwrap();
+        let mut leader = detached("sh");
+        leader.args(["-c", "ps -o pgid= -p $$; echo $$"]);
+        let output = output(leader, PATIENCE).unwrap();
         let text = String::from_utf8_lossy(&output.stdout);
         let mut lines = text.lines().map(str::trim);
         let group = lines.next().unwrap();
@@ -283,6 +352,68 @@ mod tests {
             run(shell("exit 4"), PATIENCE),
             Err("sh: exit status: 4".into())
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn output_keeps_both_pipes_apart_and_how_it_ended() {
+        let output = output(shell("echo fine; echo odd >&2; exit 4"), PATIENCE).unwrap();
+        assert_eq!(output.stdout, b"fine\n");
+        assert_eq!(output.stderr, b"odd\n");
+        assert_eq!(output.status.code(), Some(4));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn output_reads_nothing_from_the_worker_s_own_input() {
+        let output = output(shell("cat; echo ended"), PATIENCE).unwrap();
+        assert_eq!(output.stdout, b"ended\n");
+    }
+
+    #[test]
+    fn output_says_that_a_program_is_not_there() {
+        let missing = output(command("no-such-program-of-windows"), PATIENCE).unwrap_err();
+        assert_eq!(missing.kind(), std::io::ErrorKind::NotFound);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_program_past_its_patience_is_killed_and_named() {
+        let dir = tempfile::tempdir().unwrap();
+        let own = dir.path().join("pid");
+        let script = format!("echo $$ > {}; exec sleep 30", own.display());
+        let started = Instant::now();
+        let late = output(shell(&script), Duration::from_millis(500)).unwrap_err();
+        assert_eq!(late.kind(), std::io::ErrorKind::TimedOut);
+        assert!(
+            late.to_string().starts_with("sh did not end within"),
+            "{late}"
+        );
+        assert!(started.elapsed() < Duration::from_secs(20));
+        let pid = std::fs::read_to_string(own).unwrap();
+        assert!(
+            !Path::new(&format!("/proc/{}", pid.trim())).exists(),
+            "it still runs"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_program_that_does_not_go_is_waited_for_no_longer_than_asked() {
+        let mut child = command("sleep").arg("30").spawn().unwrap();
+        let started = Instant::now();
+        assert!(ended_within(&mut child, Duration::from_millis(50)).is_none());
+        assert!(started.elapsed() < Duration::from_secs(20));
+        let status = kill(&mut child).expect("it goes at once");
+        assert!(!status.success());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_program_that_ended_before_the_kill_keeps_its_own_end() {
+        let mut child = shell("exit 3").spawn().unwrap();
+        ended_within(&mut child, PATIENCE).expect("it ends by itself");
+        assert_eq!(kill(&mut child).and_then(|status| status.code()), Some(3));
     }
 
     #[cfg(unix)]

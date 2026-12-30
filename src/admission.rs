@@ -5,6 +5,9 @@
 //! Free memory is probed on the first GPU (where the engines place
 //! models), not summed across GPUs: a model must fit on one device.
 
+use std::process::Command;
+use std::time::Duration;
+
 use crate::memory_ceiling::Limit;
 use crate::types::ModelSource;
 
@@ -21,11 +24,22 @@ pub const ADMISSION_MARGIN_GIB: f32 = 1.0;
 /// A floor, not a forecast; the memory ceiling bounds the rest.  Safe range 2.0..=8.0.
 pub const HOST_RAM_MARGIN_GIB: f32 = 4.0;
 
+/// How long `nvidia-smi` may take to say how much memory is free.  It answers in 10 to 100 ms, and a
+/// job offer waits for it.  Safe range 3..=30 s.
+const PROBE_PATIENCE: Duration = Duration::from_secs(10);
+
 const GIB: f64 = 1024.0 * 1024.0 * 1024.0;
+
+/// The device did not say how much of its memory is free within [`PROBE_PATIENCE`]: its driver
+/// hangs, and so would a job.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("the GPU does not answer: nvidia-smi said nothing for {} s", PROBE_PATIENCE.as_secs())]
+pub struct NoAnswer;
 
 /// Reads the device's and the host's memory.  `SystemProbe` in production; faked in tests.
 pub trait MemoryProbe {
-    fn free_gib(&self) -> Option<f32>;
+    /// `Ok(None)` on a machine that has nothing to ask.
+    fn free_gib(&self) -> Result<Option<f32>, NoAnswer>;
     fn total_gib(&self) -> Option<f32>;
     /// Host memory a job may still take: `MemAvailable`, capped by the memory ceiling's headroom.
     fn host_available_gib(&self) -> Option<f32>;
@@ -35,6 +49,8 @@ pub trait MemoryProbe {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MemoryKind {
     Device,
+    /// The device's, which nobody can tell: see [`NoAnswer`].
+    DeviceNoAnswer,
     Host,
 }
 
@@ -130,6 +146,8 @@ pub enum FreeMemory {
     Accounted { total_gib: f32, loaded_gib: f32 },
     /// Neither probe nor total: nothing can be admitted safely.
     Unknown,
+    /// The device does not answer: nothing runs on it now.
+    NoAnswer,
 }
 
 impl FreeMemory {
@@ -140,7 +158,7 @@ impl FreeMemory {
                 total_gib,
                 loaded_gib,
             } => (total_gib - loaded_gib).max(0.0),
-            Self::Unknown => 0.0,
+            Self::Unknown | Self::NoAnswer => 0.0,
         }
     }
 }
@@ -159,6 +177,7 @@ impl std::fmt::Display for Refused {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let (memory, free) = match self.memory {
             MemoryKind::Device => ("device", "free"),
+            MemoryKind::DeviceNoAnswer => return NoAnswer.fmt(f),
             MemoryKind::Host => ("host", "available"),
         };
         write!(
@@ -175,8 +194,10 @@ impl std::error::Error for Refused {}
 /// Measure free memory now, falling back to accounting when the device
 /// cannot be probed.  `loaded_gib` is the sum of loaded estimates.
 pub fn free_now(probe: &dyn MemoryProbe, loaded_gib: f32) -> FreeMemory {
-    if let Some(gib) = probe.free_gib() {
-        return FreeMemory::Probed { gib };
+    match probe.free_gib() {
+        Ok(Some(gib)) => return FreeMemory::Probed { gib },
+        Ok(None) => {}
+        Err(NoAnswer) => return FreeMemory::NoAnswer,
     }
     match probe.total_gib() {
         Some(total_gib) => {
@@ -206,11 +227,16 @@ pub fn free_now(probe: &dyn MemoryProbe, loaded_gib: f32) -> FreeMemory {
 /// Admit `needed_gib` if it fits in `free` minus the reserve.
 pub fn admit(needed_gib: f32, free: &FreeMemory) -> Result<(), Refused> {
     let free_gib = free.gib();
-    if *free != FreeMemory::Unknown && needed_gib <= free_gib - ADMISSION_MARGIN_GIB {
+    let (is_known, memory) = match free {
+        FreeMemory::Probed { .. } | FreeMemory::Accounted { .. } => (true, MemoryKind::Device),
+        FreeMemory::Unknown => (false, MemoryKind::Device),
+        FreeMemory::NoAnswer => (false, MemoryKind::DeviceNoAnswer),
+    };
+    if is_known && needed_gib <= free_gib - ADMISSION_MARGIN_GIB {
         Ok(())
     } else {
         Err(Refused {
-            memory: MemoryKind::Device,
+            memory,
             needed_gib,
             free_gib,
             margin_gib: ADMISSION_MARGIN_GIB,
@@ -223,6 +249,18 @@ pub fn admit(needed_gib: f32, free: &FreeMemory) -> Result<(), Refused> {
 pub fn first_gpu_free_gib(stdout: &str) -> Option<f32> {
     let mib: f32 = stdout.lines().next()?.trim().parse().ok()?;
     Some(mib / 1024.0)
+}
+
+/// What `smi`, asked for the free memory, says within `patience`.  `Ok(None)` where there is no
+/// NVIDIA card or driver to ask.
+fn free_gib_by(smi: Command, patience: Duration) -> Result<Option<f32>, NoAnswer> {
+    match crate::process::output(smi, patience) {
+        Ok(said) if said.status.success() => {
+            Ok(first_gpu_free_gib(&String::from_utf8_lossy(&said.stdout)))
+        }
+        Err(late) if late.kind() == std::io::ErrorKind::TimedOut => Err(NoAnswer),
+        Ok(_) | Err(_) => Ok(None),
+    }
 }
 
 /// AMD DRM sysfs: free = `mem_info_vram_total` - `mem_info_vram_used`.
@@ -240,20 +278,17 @@ impl MemoryProbe for SystemProbe {
     // Host-dependent IO (CI has no GPU); the parsers it delegates to are
     // unit-tested above.
     #[cfg_attr(coverage_nightly, coverage(off))]
-    fn free_gib(&self) -> Option<f32> {
-        let smi = crate::process::command("nvidia-smi")
-            .args(["--query-gpu=memory.free", "--format=csv,noheader,nounits"])
-            .output()
-            .ok()
-            .filter(|o| o.status.success())
-            .and_then(|o| first_gpu_free_gib(&String::from_utf8_lossy(&o.stdout)));
-        smi.or_else(|| {
+    fn free_gib(&self) -> Result<Option<f32>, NoAnswer> {
+        let mut smi = crate::process::command("nvidia-smi");
+        smi.args(["--query-gpu=memory.free", "--format=csv,noheader,nounits"]);
+        let by_amd = || {
             let dev = std::path::Path::new("/sys/class/drm/card0/device");
             amd_free_gib(
                 &std::fs::read_to_string(dev.join("mem_info_vram_total")).ok()?,
                 &std::fs::read_to_string(dev.join("mem_info_vram_used")).ok()?,
             )
-        })
+        };
+        Ok(free_gib_by(smi, PROBE_PATIENCE)?.or_else(by_amd))
     }
 
     #[cfg_attr(coverage_nightly, coverage(off))]
@@ -281,8 +316,8 @@ mod tests {
     }
 
     impl MemoryProbe for FakeProbe {
-        fn free_gib(&self) -> Option<f32> {
-            self.free
+        fn free_gib(&self) -> Result<Option<f32>, NoAnswer> {
+            Ok(self.free)
         }
         fn total_gib(&self) -> Option<f32> {
             self.total
@@ -290,6 +325,55 @@ mod tests {
         fn host_available_gib(&self) -> Option<f32> {
             None
         }
+    }
+
+    #[cfg(unix)]
+    fn smi(script: &str) -> Command {
+        let mut command = crate::process::command("sh");
+        command.args(["-c", script]);
+        command
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_card_says_what_is_free() {
+        let patience = Duration::from_secs(60);
+        assert_eq!(free_gib_by(smi("echo 2048"), patience), Ok(Some(2.0)));
+        assert_eq!(free_gib_by(smi("exit 9"), patience), Ok(None));
+        let absent = crate::process::command("no-such-nvidia-smi");
+        assert_eq!(free_gib_by(absent, patience), Ok(None));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_driver_that_hangs_is_no_card_without_a_probe() {
+        let hung = free_gib_by(smi("exec sleep 30"), Duration::from_millis(50));
+        assert_eq!(hung, Err(NoAnswer));
+    }
+
+    #[test]
+    fn a_device_that_does_not_answer_gets_no_job() {
+        struct Hung;
+        impl MemoryProbe for Hung {
+            fn free_gib(&self) -> Result<Option<f32>, NoAnswer> {
+                Err(NoAnswer)
+            }
+            fn total_gib(&self) -> Option<f32> {
+                panic!("a hung device is asked nothing more")
+            }
+            fn host_available_gib(&self) -> Option<f32> {
+                None
+            }
+        }
+        let free = free_now(&Hung, 0.0);
+        assert_eq!(free, FreeMemory::NoAnswer);
+        assert_eq!(free.gib(), 0.0);
+        let refused = admit(0.0, &free).unwrap_err();
+        assert_eq!(refused.memory, MemoryKind::DeviceNoAnswer);
+        assert_eq!(
+            refused.to_string(),
+            "the GPU does not answer: nvidia-smi said nothing for 10 s"
+        );
     }
 
     fn source(offload: Option<bool>, mmap: Option<bool>, bytes: &[Option<u64>]) -> ModelSource {

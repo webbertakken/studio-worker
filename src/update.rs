@@ -9,6 +9,7 @@
 //!
 //! All side-effecting bits (HTTP, filesystem writes, process spawn) flow
 //! through testable helpers; see `apply_with` for the seam.
+use crate::process::stream::{self, Ended};
 use crate::release_origin::ProvenRelease;
 use crate::types::GithubRelease;
 use crate::variant::{self, Variant};
@@ -310,6 +311,10 @@ pub trait UpdateRunner {
 /// UI restarts itself on the new binary (`docs/runtime/daemon-and-tray.md#install`).
 pub const INSTALLER_UPDATE_ENV: &str = "STUDIO_WORKER_UPDATE";
 
+/// The longest the installer may take before it is killed: it downloads the release, and the updater
+/// holds the job slot meanwhile.  Safe range 20..=44 minutes.
+const INSTALL_TIMEOUT: Duration = Duration::from_secs(40 * 60);
+
 pub struct RealRunner;
 
 impl UpdateRunner for RealRunner {
@@ -345,35 +350,45 @@ impl UpdateRunner for RealRunner {
     }
 
     fn run_installer(&self, installer_path: &Path, variant: Variant) -> Result<()> {
-        if cfg!(target_os = "windows") {
-            let status = crate::process::command("powershell")
-                .env(variant::INSTALLER_ENV, variant.as_str())
-                .env(INSTALLER_UPDATE_ENV, "1")
-                .args([
-                    "-NoProfile",
-                    "-ExecutionPolicy",
-                    "Bypass",
-                    "-File",
-                    installer_path
-                        .to_str()
-                        .ok_or_else(|| anyhow!("installer path not UTF-8"))?,
-                ])
-                .status()?;
-            if !status.success() {
-                bail!("installer exited with {status}");
-            }
+        let mut command = if cfg!(target_os = "windows") {
+            let mut powershell = crate::process::command("powershell");
+            powershell
+                .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
+                .arg(installer_path);
+            powershell
         } else {
-            let status = crate::process::command("sh")
-                .env(variant::INSTALLER_ENV, variant.as_str())
-                .env(INSTALLER_UPDATE_ENV, "1")
-                .arg(installer_path)
-                .status()?;
-            if !status.success() {
-                bail!("installer exited with {status}");
-            }
-        }
-        Ok(())
+            let mut sh = crate::process::command("sh");
+            sh.arg(installer_path);
+            sh
+        };
+        command
+            .env(variant::INSTALLER_ENV, variant.as_str())
+            .env(INSTALLER_UPDATE_ENV, "1");
+        run_to_its_end(command, INSTALL_TIMEOUT)
     }
+}
+
+/// Run the installer, its words in the worker's log.  An error says how it ended and the last thing it
+/// said.
+fn run_to_its_end(installer: std::process::Command, timeout: Duration) -> Result<()> {
+    let ended = stream::run(installer, timeout, |_, line| {
+        info!(target: TRACE_TARGET, op = "installer", "{line}");
+    })
+    .context("starting the installer")?;
+    let (how, tail) = match ended {
+        Ended::Exited { status, .. } if status.success() => return Ok(()),
+        Ended::Exited { status, tail } => {
+            (format!("exited with {}", stream::describe(&status)), tail)
+        }
+        Ended::TimedOut { tail } | Ended::Stopped { tail } => (
+            format!("did not end within {} min, killed", timeout.as_secs() / 60),
+            tail,
+        ),
+    };
+    bail!(
+        "installer {how}: {}",
+        tail.lines().last().unwrap_or("it said nothing")
+    )
 }
 
 /// Hosts an installer (or its checksum) may be fetched from.  The
@@ -1280,6 +1295,30 @@ mod tests {
         assert!(
             err.contains("installer exited"),
             "a failed installer must surface a clear error, got: {err}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_installer_says_how_it_ended_and_its_last_words() {
+        let installer = |script: &str| {
+            let mut sh = crate::process::command("sh");
+            sh.args(["-c", script]);
+            sh
+        };
+        let failed = installer("echo downloading; echo 'curl: (28) timed out' >&2; exit 3");
+        let why = run_to_its_end(failed, INSTALL_TIMEOUT).unwrap_err();
+        assert!(
+            why.to_string()
+                .starts_with("installer exited with exit 3: "),
+            "{why}"
+        );
+
+        let hung = installer("echo downloading; exec sleep 30");
+        let why = run_to_its_end(hung, Duration::from_millis(300)).unwrap_err();
+        assert_eq!(
+            why.to_string(),
+            "installer did not end within 0 min, killed: downloading"
         );
     }
 

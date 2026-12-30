@@ -721,7 +721,7 @@ fn loaded_gib(catalog: &[CatalogModel], entries: &MutexGuard<'_, HashMap<String,
 /// Credit memory a swap will free to the measured free memory.
 fn credit(free: FreeMemory, freed_gib: f32) -> FreeMemory {
     match free {
-        FreeMemory::Unknown => FreeMemory::Unknown,
+        FreeMemory::Unknown | FreeMemory::NoAnswer => free,
         other if freed_gib == 0.0 => other,
         other => FreeMemory::Probed {
             gib: other.gib() + freed_gib,
@@ -1253,8 +1253,8 @@ mod tests {
     struct FullProbe;
 
     impl crate::admission::MemoryProbe for FullProbe {
-        fn free_gib(&self) -> Option<f32> {
-            Some(0.1)
+        fn free_gib(&self) -> Result<Option<f32>, admission::NoAnswer> {
+            Ok(Some(0.1))
         }
         fn total_gib(&self) -> Option<f32> {
             Some(24.0)
@@ -1332,8 +1332,8 @@ mod tests {
     struct HostProbe(Option<f32>);
 
     impl crate::admission::MemoryProbe for HostProbe {
-        fn free_gib(&self) -> Option<f32> {
-            Some(20.0)
+        fn free_gib(&self) -> Result<Option<f32>, admission::NoAnswer> {
+            Ok(Some(20.0))
         }
         fn total_gib(&self) -> Option<f32> {
             Some(24.0)
@@ -1455,8 +1455,8 @@ mod tests {
     struct NoProbe;
 
     impl crate::admission::MemoryProbe for NoProbe {
-        fn free_gib(&self) -> Option<f32> {
-            None
+        fn free_gib(&self) -> Result<Option<f32>, admission::NoAnswer> {
+            Ok(None)
         }
         fn total_gib(&self) -> Option<f32> {
             None
@@ -1466,12 +1466,50 @@ mod tests {
         }
     }
 
+    /// A device whose driver hangs.
+    struct HungProbe;
+
+    impl crate::admission::MemoryProbe for HungProbe {
+        fn free_gib(&self) -> Result<Option<f32>, admission::NoAnswer> {
+            Err(admission::NoAnswer)
+        }
+        fn total_gib(&self) -> Option<f32> {
+            Some(24.0)
+        }
+        fn host_available_gib(&self) -> Option<f32> {
+            None
+        }
+    }
+
+    #[test]
+    fn a_device_that_does_not_answer_gets_neither_a_job_nor_a_model() {
+        let dir = tempfile::tempdir().unwrap();
+        let catalog = Catalog {
+            models: vec![model("a", 1.0, None)],
+            ..Default::default()
+        };
+        let host = ModelHost::new(
+            Arc::new(Mutex::new(catalog)),
+            FakeRuntime::open(),
+            Arc::new(HungProbe),
+            Residency::load_for_serving(Some(dir.path().join("residency.json"))),
+        );
+        let refused = host
+            .admit_transient("any", MemoryNeed::device(4.0))
+            .unwrap_err();
+        assert_eq!(refused.memory, admission::MemoryKind::DeviceNoAnswer);
+        let Err(HostError::Refused(refused)) = host.load("a") else {
+            panic!("the load was not refused")
+        };
+        assert_eq!(refused.memory, admission::MemoryKind::DeviceNoAnswer);
+    }
+
     /// A device whose free memory cannot be read, only its total.
     struct TotalOnlyProbe(f32);
 
     impl crate::admission::MemoryProbe for TotalOnlyProbe {
-        fn free_gib(&self) -> Option<f32> {
-            None
+        fn free_gib(&self) -> Result<Option<f32>, admission::NoAnswer> {
+            Ok(None)
         }
         fn total_gib(&self) -> Option<f32> {
             Some(self.0)

@@ -287,9 +287,9 @@ mod platform {
 
     pub async fn idle_time() -> Result<Duration, ProbeError> {
         tokio::task::spawn_blocking(|| {
-            let out = crate::process::command("ioreg")
-                .args(["-c", "IOHIDSystem", "-r", "-d", "1", "-k", "HIDIdleTime"])
-                .output()
+            let mut ioreg = crate::process::command("ioreg");
+            ioreg.args(["-c", "IOHIDSystem", "-r", "-d", "1", "-k", "HIDIdleTime"]);
+            let out = crate::process::output(ioreg, crate::process::QUESTION)
                 .map_err(|e| ProbeError::failed("ioreg", e))?;
             if !out.status.success() {
                 return Err(ProbeError::failed("ioreg", out.status));

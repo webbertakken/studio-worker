@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use super::error::TrainingError;
 use super::TRACE_TARGET;
-use crate::engine::torch::stream::{self, Ended, Pipe};
+use crate::process::stream::{self, Ended, Pipe};
 
 /// Where a training is: a stage, or the worker's own steps around them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

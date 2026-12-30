@@ -1171,8 +1171,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
             Proc.marked(&ticket) == Some(true)
         });
-        child.kill().unwrap();
-        child.wait().unwrap();
+        crate::process::kill(&mut child).unwrap();
         assert!(seen, "a process carrying the mark keeps the lease");
     }
 }

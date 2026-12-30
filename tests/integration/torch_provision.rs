@@ -32,16 +32,21 @@ fn leak(text: String) -> &'static str {
 }
 
 fn run(dir: &Path, program: &str, args: &[&str]) {
-    let status = studio_worker::process::command(program)
+    said(dir, program, args);
+}
+
+fn said(dir: &Path, program: &str, args: &[&str]) -> String {
+    let mut command = studio_worker::process::command(program);
+    command
         .args(args)
         .current_dir(dir)
         .env("GIT_AUTHOR_NAME", "t")
         .env("GIT_AUTHOR_EMAIL", "t@example.invalid")
         .env("GIT_COMMITTER_NAME", "t")
-        .env("GIT_COMMITTER_EMAIL", "t@example.invalid")
-        .status()
-        .unwrap();
-    assert!(status.success(), "{program} {args:?}");
+        .env("GIT_COMMITTER_EMAIL", "t@example.invalid");
+    let output = studio_worker::process::output(command, studio_worker::process::QUESTION).unwrap();
+    assert!(output.status.success(), "{program} {args:?}");
+    String::from_utf8(output.stdout).unwrap()
 }
 
 fn sha256(bytes: &[u8]) -> String {
@@ -163,15 +168,7 @@ fn fixture() -> Fixture {
         .unwrap();
     run(&repo, "git", &["add", "."]);
     run(&repo, "git", &["commit", "--quiet", "-m", "one"]);
-    let rev = String::from_utf8(
-        studio_worker::process::command("git")
-            .args(["rev-parse", "HEAD"])
-            .current_dir(&repo)
-            .output()
-            .unwrap()
-            .stdout,
-    )
-    .unwrap();
+    let rev = said(&repo, "git", &["rev-parse", "HEAD"]);
 
     Fixture {
         _server_runtime: runtime,

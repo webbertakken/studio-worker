@@ -192,10 +192,11 @@ fn provision_system(
         |e: crate::engine::torch::error::TorchError| TrainingError::ProvisionFailed(e.to_string());
     let environment = provisioner.ensure(&ENVIRONMENT).map_err(failed)?;
     let uv = provisioner.ensure_uv().map_err(failed)?;
-    let freeze = crate::process::command(&uv)
+    let mut listing = crate::process::command(&uv);
+    listing
         .args(["pip", "freeze", "--python"])
-        .arg(&environment.python)
-        .output()
+        .arg(&environment.python);
+    let freeze = crate::process::output(listing, crate::process::QUESTION)
         .ok()
         .filter(|o| o.status.success())
         .map(|o| {
@@ -219,12 +220,12 @@ fn provision_system(
 
 #[cfg_attr(coverage_nightly, coverage(off))]
 fn describe_system_gpu() -> Option<String> {
-    crate::process::command("nvidia-smi")
-        .args([
-            "--query-gpu=name,driver_version,memory.total",
-            "--format=csv,noheader",
-        ])
-        .output()
+    let mut smi = crate::process::command("nvidia-smi");
+    smi.args([
+        "--query-gpu=name,driver_version,memory.total",
+        "--format=csv,noheader",
+    ]);
+    crate::process::output(smi, crate::process::QUESTION)
         .ok()
         .filter(|o| o.status.success())
         .map(|o| {

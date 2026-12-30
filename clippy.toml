@@ -1,5 +1,12 @@
 # A console child of the windowless daemon or tray opens a console window on Windows: every child
 # process is built by `crate::process` (CREATE_NO_WINDOW).
+#
+# A program stuck in a GPU driver never ends, and takes no signal: whoever waits for one without a limit
+# waits for good, with the job slot or the offer loop in hand.
 disallowed-methods = [
   { path = "std::process::Command::new", reason = "use crate::process::command or crate::process::detached, which never open a console window on Windows" },
+  { path = "std::process::Command::output", reason = "use crate::process::output, which waits no longer than its patience" },
+  { path = "std::process::Command::status", reason = "use crate::process::output, which waits no longer than its patience" },
+  { path = "std::process::Child::wait", reason = "use crate::process::ended_within or crate::process::kill, which wait no longer than their patience" },
+  { path = "std::process::Child::wait_with_output", reason = "use crate::process::output, which waits no longer than its patience" },
 ]

@@ -62,7 +62,7 @@ struct Process;
 impl Runner for Process {
     #[cfg_attr(coverage_nightly, coverage(off))]
     fn run(&self, tool: &Path, args: &[OsString], timeout: Duration) -> Result<()> {
-        use crate::engine::torch::stream::{self, Ended};
+        use crate::process::stream::{self, Ended};
         let mut command = crate::process::command(tool);
         command.args(args);
         if let Some(dir) = tool.parent() {
