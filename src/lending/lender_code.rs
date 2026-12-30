@@ -47,6 +47,8 @@ impl std::fmt::Debug for LenderCode {
 /// The version of a code for the home network, and of one for the way through the studio.
 const HOME: u64 = 1;
 const STUDIO: u64 = 2;
+/// Where a developer's own studio may be, without HTTPS.
+const LOOPBACK: [&str; 2] = ["http://127.0.0.1:", "http://localhost:"];
 
 #[derive(Deserialize)]
 struct Body {
@@ -83,10 +85,9 @@ impl LenderCode {
         };
         let Body { w, a, s, f } =
             serde_json::from_value(json).map_err(|_| LenderCodeError::Garbled)?;
-        // A developer's own studio is on the loopback, without HTTPS.
         let is_address = |address: &String| {
             address.starts_with("https://")
-                || (through_studio && address.starts_with("http://127.0.0.1:"))
+                || (through_studio && LOOPBACK.iter().any(|own| address.starts_with(own)))
         };
         let whole = !a.is_empty()
             && a.iter().all(is_address)
@@ -161,6 +162,8 @@ mod tests {
         assert_eq!(code.addresses, ["https://studio.takken.io"]);
         assert!(!LenderCode::parse(&code_of(body())).unwrap().through_studio);
         assert!(at("http://127.0.0.1:5400").is_ok());
+        assert!(at("http://localhost:5400").is_ok());
+        assert!(at("http://localhost.example.com:80").is_err());
         assert_eq!(at("http://studio.takken.io"), Err(LenderCodeError::Garbled));
     }
 
