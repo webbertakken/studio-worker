@@ -11,4 +11,5 @@ uv run --no-project --python 3.12 \
   --with protobuf==7.36.2 \
   -- python -m unittest discover -s python/convert/tests -t python -v
 uv run --no-project --python 3.12 \
+  --with numpy==2.5.5 \
   -- python -m unittest discover -s python/pipelines/tests -t python -v

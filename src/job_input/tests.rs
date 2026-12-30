@@ -9,7 +9,8 @@ use std::sync::mpsc;
 
 use super::*;
 use crate::types::{
-    AudioSttParams, ImageParams, LlmParams, MeshParams, SoundParams, SvgParams, VideoParams,
+    AudioJudgeParams, AudioSttParams, ImageParams, JudgeAnswer, JudgeQuestion, JudgeSubject,
+    JudgeTake, LlmParams, MeshParams, SoundParams, SvgParams, VideoParams,
 };
 
 const PNG: &[u8] = &[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3];
@@ -231,6 +232,70 @@ fn a_sound_names_an_input_only_when_it_varies_one() {
     assert_eq!(named[0].name, "the start sound");
     assert_eq!(named[0].media, Media::Audio);
     assert_eq!(named[0].max_bytes, MAX_INIT_SOUND_BYTES);
+}
+
+fn hearing(urls: &[&str]) -> Task {
+    Task::AudioJudge(AudioJudgeParams {
+        subject: JudgeSubject::Sound,
+        brief: "a knock".into(),
+        questions: vec![JudgeQuestion {
+            id: "dry".into(),
+            ask: "Is it dry?".into(),
+            wants: JudgeAnswer::Yes,
+        }],
+        captions: vec![],
+        takes: urls
+            .iter()
+            .enumerate()
+            .map(|(index, url)| JudgeTake {
+                id: format!("t{index}"),
+                url: (*url).into(),
+                unread: None,
+            })
+            .collect(),
+        notes: 0,
+    })
+}
+
+#[test]
+fn a_take_that_cannot_be_had_fails_alone() {
+    let server = Server::answering(vec![
+        ok(b"RIFF"),
+        b"HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n".to_vec(),
+        ok(b"OggS"),
+    ]);
+    let studio = |path: &str| format!("{}/{path}", server.origin);
+    let inline_take = "data:audio/wav;base64,UklGRg==";
+    let task = hearing(&[
+        &studio("a"),
+        &studio("b"),
+        "file:///etc/hostname",
+        inline_take,
+        &studio("c"),
+    ]);
+    let Task::AudioJudge(heard) = bring_in(task, server.credential()).unwrap() else {
+        panic!("another kind")
+    };
+    let takes: Vec<(bool, Option<&str>)> = heard
+        .takes
+        .iter()
+        .map(|t| (t.url.starts_with("data:audio/"), t.unread.as_deref()))
+        .collect();
+    let not_allowed = JobInputError::NotAllowed {
+        input: "take \"t2\"".into(),
+    }
+    .to_string();
+    assert_eq!(
+        takes,
+        [
+            (true, None),
+            (false, Some("take \"t1\" could not be fetched")),
+            (false, Some(not_allowed.as_str())),
+            (true, None),
+            (true, None),
+        ]
+    );
+    assert_eq!(heard.takes[3].url, inline_take);
 }
 
 #[test]

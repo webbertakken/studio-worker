@@ -32,13 +32,16 @@ pub enum TaskKind {
     /// A song made from a description and lyrics (see `docs/engines/acemusic.md`).  Offered by the
     /// studio only to a worker whose operator switched a music model on.
     Music,
+    /// Hearing takes of a sound or a song and saying how well each fits its brief (see
+    /// `docs/engines/torch.md`).
+    AudioJudge,
     /// A test run lent to a Spinner (see `docs/runtime/lend-to-spinner.md`).  Never offered by the
     /// studio, and no engine of this worker runs it.
     Tests,
 }
 
 impl TaskKind {
-    pub const ALL: [TaskKind; 13] = [
+    pub const ALL: [TaskKind; 14] = [
         TaskKind::Image,
         TaskKind::Llm,
         TaskKind::AudioStt,
@@ -51,11 +54,12 @@ impl TaskKind {
         TaskKind::ModelConvert,
         TaskKind::Sound,
         TaskKind::Music,
+        TaskKind::AudioJudge,
         TaskKind::Tests,
     ];
 
     /// The kinds the studio offers as jobs: every kind but the local-only ones.
-    pub const STUDIO: [TaskKind; 10] = [
+    pub const STUDIO: [TaskKind; 11] = [
         TaskKind::Image,
         TaskKind::Llm,
         TaskKind::AudioStt,
@@ -66,6 +70,7 @@ impl TaskKind {
         TaskKind::ModelConvert,
         TaskKind::Sound,
         TaskKind::Music,
+        TaskKind::AudioJudge,
     ];
 
     /// Whether the kind is offered only once the operator has switched one of its models on (in
@@ -88,6 +93,7 @@ impl TaskKind {
             TaskKind::ModelConvert => "model_convert",
             TaskKind::Sound => "sound",
             TaskKind::Music => "music",
+            TaskKind::AudioJudge => "audio_judge",
             TaskKind::Tests => "tests",
         }
     }
@@ -509,6 +515,88 @@ fn default_convert_references() -> u32 {
     20
 }
 
+/// What a hearing hears.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum JudgeSubject {
+    Sound,
+    Music,
+}
+
+impl JudgeSubject {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            JudgeSubject::Sound => "sound",
+            JudgeSubject::Music => "music",
+        }
+    }
+
+    /// Its takes, in the plural.
+    pub fn plural(self) -> &'static str {
+        match self {
+            JudgeSubject::Sound => "sounds",
+            JudgeSubject::Music => "songs",
+        }
+    }
+}
+
+/// The answer a question wants.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum JudgeAnswer {
+    Yes,
+    No,
+}
+
+impl JudgeAnswer {
+    /// How likely this answer is when "yes" has the probability `yes`.
+    pub fn probability(self, yes: f64) -> f64 {
+        match self {
+            JudgeAnswer::Yes => yes,
+            JudgeAnswer::No => 1.0 - yes,
+        }
+    }
+}
+
+/// One thing to listen for, answered by yes or no.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JudgeQuestion {
+    pub id: String,
+    pub ask: String,
+    pub wants: JudgeAnswer,
+}
+
+/// One take a judge hears.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JudgeTake {
+    pub id: String,
+    /// Address of the take (`docs/runtime/job-inputs.md`): WAV, FLAC, MP3 or OGG.
+    pub url: String,
+    /// Why this worker could not bring the take in: it fails alone.  Never on the wire.
+    #[serde(skip)]
+    pub unread: Option<String>,
+}
+
+/// A hearing: takes of a sound or a song, what they are for, and what to listen for
+/// (`docs/engines/torch.md`; limits: `crate::audio_judge::check`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AudioJudgeParams {
+    pub subject: JudgeSubject,
+    /// What the takes are for, in words.
+    pub brief: String,
+    pub questions: Vec<JudgeQuestion>,
+    /// Sentences that describe the wanted sound, for the likeness of sound and words.
+    #[serde(default)]
+    pub captions: Vec<String>,
+    pub takes: Vec<JudgeTake>,
+    /// For how many of the best takes the judge writes notes.
+    #[serde(default)]
+    pub notes: u32,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Task {
@@ -522,6 +610,7 @@ pub enum Task {
     ModelConvert(ModelConvertParams),
     Sound(SoundParams),
     Music(MusicParams),
+    AudioJudge(AudioJudgeParams),
 }
 
 impl Task {
@@ -537,6 +626,7 @@ impl Task {
             Task::ModelConvert(_) => TaskKind::ModelConvert,
             Task::Sound(_) => TaskKind::Sound,
             Task::Music(_) => TaskKind::Music,
+            Task::AudioJudge(_) => TaskKind::AudioJudge,
         }
     }
 }
@@ -577,6 +667,8 @@ pub enum TaskResult {
         ext: String,
         meta: serde_json::Value,
     },
+    /// What a judge says of the takes it heard: a `crate::audio_judge::Hearing`.
+    AudioJudge { json: serde_json::Value },
 }
 
 impl TaskResult {
@@ -592,6 +684,7 @@ impl TaskResult {
             TaskResult::ModelConvert { .. } => TaskKind::ModelConvert,
             TaskResult::Sound { .. } => TaskKind::Sound,
             TaskResult::Music { .. } => TaskKind::Music,
+            TaskResult::AudioJudge { .. } => TaskKind::AudioJudge,
         }
     }
 }

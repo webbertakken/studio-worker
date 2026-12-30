@@ -58,6 +58,8 @@ pub enum TorchError {
     /// The runner said it was done, but its output is not a passive SVG drawing.
     #[error("the runner's output is not a passive SVG: {0}")]
     InvalidSvg(String),
+    #[error("the judge's answer cannot be used: {0}")]
+    InvalidHearing(String),
     /// The runner said it was done, but its output is not the picture asked for.
     #[error("the runner's output is not the picture asked for: {0}")]
     InvalidImage(String),

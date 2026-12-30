@@ -177,3 +177,13 @@ def export_voxel_mesh(request, mesh, attr_layout, grid_size=None, voxel_size=Non
         glb.apply_transform(transform)
     glb.export(request["output"], extension_webp=True)
     return len(glb.faces)
+
+
+_KEPT = {}
+
+
+def kept(name, make):
+    """What `make` built under `name`: once, for every job this process runs."""
+    if name not in _KEPT:
+        _KEPT[name] = make()
+    return _KEPT[name]
