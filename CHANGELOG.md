@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.4.80](https://github.com/webbertakken/studio-worker/compare/studio-worker-v0.4.79...studio-worker-v0.4.80) (2026-12-30)
+
+
+### Features
+
+* a lender tells if its screens were off ([#424](https://github.com/webbertakken/studio-worker/issues/424)) ([1b630bb](https://github.com/webbertakken/studio-worker/commit/1b630bb541caaf0cd60fe5e10dea4e0070c528fe))
+
+
+### Bug Fixes
+
+* a hardware error's record arrives whole ([#421](https://github.com/webbertakken/studio-worker/issues/421)) ([f5bd325](https://github.com/webbertakken/studio-worker/commit/f5bd3256643618c75438bcc4fe61917ae8144f0b))
+* **deps:** drop memoffset 0.5.6 with the GTK stack ([#422](https://github.com/webbertakken/studio-worker/issues/422)) ([abbe971](https://github.com/webbertakken/studio-worker/commit/abbe9717484144a39cc70f687d8c3b64f9256d17))
+
 ## [0.4.79](https://github.com/webbertakken/studio-worker/compare/studio-worker-v0.4.78...studio-worker-v0.4.79) (2026-12-29)
 
 
