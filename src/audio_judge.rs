@@ -1,5 +1,5 @@
 //! A hearing: one judge hears takes of a sound or a song and says how well each fits its brief
-//! (`docs/engines/torch.md`, "The audio_judge kind"; the studio's `audio-judges.md` is the
+//! (`docs/engines/judges.md`, "The job"; the studio's `audio-judges.md` is the
 //! contract).
 //!
 //! [`check`] refuses what no judge can hear, [`Hearing`] is the answer every engine gives, and
@@ -80,7 +80,7 @@ pub struct Heard {
     pub change: Option<String>,
 }
 
-/// What is measured of a take, on the file as it came (`docs/engines/torch.md`, "What is
+/// What is measured of a take, on the file as it came (`docs/engines/judges.md`, "What is
 /// measured").  Every level is in dB.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

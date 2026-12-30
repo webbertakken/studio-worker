@@ -120,8 +120,9 @@ A transient image job whose model sets `keepWarmSeconds` (see
 [model source](model-source.md#keep-warm)) leaves its model loaded in a warm server, so the next
 job for the same model skips the load ([sd-cpp warm server](../engines/sdcpp.md#warm-server)). A
 song does the same in the warm music service ([acemusic](../engines/acemusic.md#the-warm-service)),
-which every rule below covers alike, except that a failure there fails the song: there is no
-per-job fallback.
+and a hearing in the warm judge ([judges](../engines/judges.md#the-warm-judge)).  Every rule below
+covers them alike, except that a failure there fails the song or the hearing: there is no per-job
+fallback.
 
 - A warm model is neither loaded (it has no lane and no lifecycle state) nor gone: it holds device
   memory until it expires, is replaced or is evicted.

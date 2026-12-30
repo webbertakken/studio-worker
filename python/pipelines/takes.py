@@ -1,5 +1,5 @@
 """The takes of a hearing, made ready for a judge: read, cut to where they sound, at one loudness, and
-in the form a judge hears a very short sound best (docs/engines/torch.md, "What a judge is handed")."""
+in the form a judge hears a very short sound best (docs/engines/judges.md, "What a judge is handed")."""
 
 import numpy as np
 

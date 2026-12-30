@@ -220,8 +220,8 @@ src/
 │   ├── candle_image.rs (feature `image-candle`) candle-transformers SD pipeline.
 │   ├── video.rs      (feature `video`) animated-GIF video stand-in (no ffmpeg).
 │   ├── tts.rs        (feature `tts`) pure-Rust formant-synth TTS stand-in.
-│   └── torch/        PyTorch models in a child process per job (mesh: image to 3D, svg, image);
-│                     provisions uv, CUDA, environments and weights under models_root;
+│   └── torch/        PyTorch models in a child process per job (mesh: image to 3D, svg, image,
+│                     audio_judge); warm.rs keeps a judge loaded between hearings; provisions uv, CUDA, environments and weights under models_root;
 │                     chain.rs runs a job of several stages (shape, refine, texture).
 │
 ├── ws/               Replaces the four old polling loops with one WS session.
@@ -342,7 +342,7 @@ Each `register-request` carries a full
 - `gpuHeldByOthers` (other work holds the machine's gpu slot; see [gpu slot](../runtime/gpu-slot.md); always `false`
   here, a session's `hello` and heartbeats say it)
 - `supportedModels` (flat list across all task kinds)
-- `taskKinds` (image / llm / audio_stt / audio_tts / video / mesh / svg / model_convert / sound / music): only
+- `taskKinds` (image / llm / audio_stt / audio_tts / video / mesh / svg / model_convert / sound / music / audio_judge): only
   the kinds the studio offers (`TaskKind::STUDIO`), less a kind behind the operator's switch (`sound`,
   `music`) while none of its models is switched on; switched-on model ids of those kinds are added to
   the model lists
@@ -482,6 +482,8 @@ pub trait Engine: Send + Sync {
 - `Video { bytes, ext }` (animated webp from synthetic, gif from the `video` feature)
 - `Mesh { bytes, ext }` (glb: a cube from synthetic, a model from the `torch` engine)
 - `Svg { bytes, ext }` (svg: a square from synthetic, a drawing from the `torch` engine)
+- `AudioJudge { json }` (what a judge says of the takes it heard: made up from their bytes by synthetic, heard by the
+  `torch` engine)
 - `Sound { bytes, ext }` (wav: a tone from synthetic, a sound effect from the `sa3` engine)
 - `Music { bytes, ext, meta }` (wav: a chord from synthetic; mp3, flac or wav: a song from the
   `acemusic` engine, its plan in `meta`, uploaded as `generationMeta`)
@@ -517,7 +519,8 @@ Built-in:
   dive in [`docs/engines/acemusic.md`](../engines/acemusic.md).
 - **`torch`** — PyTorch models with custom CUDA extensions, one child process per job:
   image to 3D (`mesh`) with Pixal3D, TRELLIS.2 and Hunyuan3D 2.1, image to SVG (`svg`) with
-  Unlimited-SVG, and pictures (`image`) with Ideogram 4.6 dev.  Advertised on Linux x86_64
+  Unlimited-SVG, pictures (`image`) with Ideogram 4.6 dev, and hearings (`audio_judge`,
+  [`docs/engines/judges.md`](../engines/judges.md)).  Advertised on Linux x86_64
   with an NVIDIA GPU of compute capability 8.0 or more.  Deep dive in
   [`docs/engines/torch.md`](../engines/torch.md).
 

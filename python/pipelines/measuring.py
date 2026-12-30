@@ -1,4 +1,4 @@
-"""What is measured of a take, on the file as it came (docs/engines/torch.md, "What is measured").  numpy
+"""What is measured of a take, on the file as it came (docs/engines/judges.md, "What is measured").  numpy
 alone, so it is tested without a judge."""
 
 import numpy as np

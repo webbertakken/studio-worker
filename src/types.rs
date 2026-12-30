@@ -33,7 +33,7 @@ pub enum TaskKind {
     /// studio only to a worker whose operator switched a music model on.
     Music,
     /// Hearing takes of a sound or a song and saying how well each fits its brief (see
-    /// `docs/engines/torch.md`).
+    /// `docs/engines/judges.md`).
     AudioJudge,
     /// A test run lent to a Spinner (see `docs/runtime/lend-to-spinner.md`).  Never offered by the
     /// studio, and no engine of this worker runs it.
@@ -580,7 +580,7 @@ pub struct JudgeTake {
 }
 
 /// A hearing: takes of a sound or a song, what they are for, and what to listen for
-/// (`docs/engines/torch.md`; limits: `crate::audio_judge::check`).
+/// (`docs/engines/judges.md`; limits: `crate::audio_judge::check`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AudioJudgeParams {

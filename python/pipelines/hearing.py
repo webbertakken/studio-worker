@@ -1,4 +1,4 @@
-"""One hearing, the same for every judge (docs/engines/torch.md, "The audio_judge kind"): the takes read and
+"""One hearing, the same for every judge (docs/engines/judges.md, "The job"): the takes read and
 levelled once, the counting models, the questions asked of each take and of silence, the notes.  A judge
 is a pipeline that adds its ears."""
 
@@ -12,7 +12,7 @@ MEASURE = "takes"
 EARS_RATE = 16_000
 # A judge hears at most this much of a song.
 MOST_SECONDS = 290
-# How a very short sound is handed over (docs/engines/torch.md, "Very short sounds").
+# How a very short sound is handed over (docs/engines/judges.md, "What a judge is handed").
 SHORT_FORM = "plain"
 
 

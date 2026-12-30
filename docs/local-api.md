@@ -41,6 +41,7 @@ itself a client of this API (see [daemon control](#daemon-control)).
 | POST   | `/tokenize`     | yes  | `{content, model?, add_special?}` (llama-server shape) | `{tokens: [...]}` from a loaded chat model |
 | POST   | `/mesh`         | yes  | a picture (raw, multipart or JSON) + `model?`, `seed?` | a 3D model, `model/gltf-binary` ([mesh](#mesh)) |
 | POST   | `/sound`        | yes  | `{prompt, seconds?, seed?, loop?, initAudioUrl?, denoise?, model?, format?}` | a sound, `audio/wav` ([sound](#sound)) |
+| POST   | `/judge`        | yes  | `{subject, brief, questions, captions?, takes, notes?, model?}` | what a judge says of each take, JSON ([judge](#judge)) |
 | POST   | `/music`        | yes  | `{caption, lyrics?, duration?, seed?, abc?, score?, bpm?, keyscale?, timesignature?, sampling?, sampler?, steps?, cfgScale?, loop?, model?, format?}` | a song, `audio/mpeg` etc., its plan in `X-Song-Meta` ([music](#music)) |
 | POST   | `/vision/detect` | yes | a picture (raw, multipart or JSON) + `model?`, `minConfidence?`, `iou?` | animals, people, vehicles: boxes and `animalPresent` ([vision](#vision)) |
 | POST   | `/vision/classify` | yes | a picture + `model?`, `minConfidence?`, `topK?` | ranked classes with confidence and taxonomy |
@@ -676,6 +677,34 @@ curl -s --max-time 2400 "$(jq -r .url $D)/music" \
   -H "authorization: Bearer $(jq -r .token $D)" -H 'content-type: application/json' \
   -d '{"caption":"warm lo-fi hip hop, dusty piano chords, instrumental","duration":30,"seed":7}' \
   -D headers.txt -o song.mp3
+```
+
+### Judge
+
+Takes of a sound or a song in, how well each fits its brief out: heard by a [judge](engines/judges.md) or, for
+`synthetic-judge`, made up from each take's bytes. A JSON body, at most 512 MiB:
+
+| Field | Meaning |
+| --- | --- |
+| `subject` | `sound` or `music` |
+| `brief` | what the takes are for; 1 to 4,000 characters |
+| `questions` | 1 to 16 of `{ id, ask, wants }`: `ask` is answered by yes or no in 200 characters, `wants` is `yes` or `no` |
+| `captions` | up to 6 sentences that describe the wanted sound, 400 characters each |
+| `takes` | 1 to 64 of `{ id, url }`, at most 24 songs; each `url` inline: `data:audio/...;base64,` of a WAV, FLAC, MP3 or OGG |
+| `notes` | for how many of the best takes the judge writes notes, 0 to 24; 0 when absent |
+| `model` | a catalogue model of kind `audio_judge`; the first switched-on one when absent |
+
+Any other field is refused (`400`). The answer is the [hearing](engines/judges.md#the-job): `{ judge, silence, takes,
+seconds }`. A take that cannot be read answers `{ id, failed }` beside the others. No judge is seeded in the catalogue:
+add one with `POST /models` (its [source](runtime/model-source.md)).
+
+```bash
+D=~/.config/minis-studio-worker/local-api.json
+jq -n --rawfile take <(base64 -w0 knock.wav) '{subject: "sound", brief: "A card is laid on felt.",
+  questions: [{id: "dry", ask: "Is it soft and dry?", wants: "yes"}],
+  takes: [{id: "knock", url: ("data:audio/wav;base64," + $take)}], notes: 1}' |
+  curl -s --max-time 2400 "$(jq -r .url $D)/judge" \
+    -H "authorization: Bearer $(jq -r .token $D)" -H 'content-type: application/json' -d @-
 ```
 
 ## Local model catalog

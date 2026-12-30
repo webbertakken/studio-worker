@@ -41,6 +41,7 @@ worker HTTP routes (`heartbeat`, `claim`, `complete-json`, `fail`,
 | SVG drawing | `svg`         | real SVG (a square in the picture's colour)      | `torch` (Unlimited-SVG) |
 | Model conversion | `model_convert` | a tiny ONNX model and a report of the real one's shape | `convert` (tf2onnx, CPU) |
 | Sound       | `sound`       | real WAV (a tone keyed by the words)         | `sa3` (Stable Audio 3 Small SFX) |
+| Hearing     | `audio_judge` | answers made up from each take's bytes       | `torch` (judges of sounds and songs) |
 | Music       | `music`       | real WAV (a chord keyed by the description) and a plan | `acemusic` ([ACE Music](https://acemusic.ai) V1 Flash) |
 
 The synthetic engine is the default and exercises the full pipeline

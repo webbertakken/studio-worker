@@ -1,5 +1,5 @@
 //! The warm judge: a runner that keeps its model loaded between hearings
-//! (`docs/engines/torch.md`, "The warm judge").
+//! (`docs/engines/judges.md`, "The warm judge").
 //!
 //! Loading a judge takes longer than hearing a few takes, so a model that sets `keepWarmSeconds`
 //! runs in `runner.py --serve`: it reads the path of a request from each line of its stdin and

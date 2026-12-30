@@ -1,4 +1,4 @@
-"""MOSS-Music-8B-Instruct as a judge of songs, at 8 bits (docs/engines/torch.md, "The judges")."""
+"""MOSS-Music-8B-Instruct as a judge of songs, at 8 bits (docs/engines/judges.md, "The judges")."""
 
 from . import counting, hearing, moss_ears
 

@@ -1,4 +1,4 @@
-"""Qwen2.5-Omni-7B as a judge: its thinker alone, at 8 bits (docs/engines/torch.md, "The judges")."""
+"""Qwen2.5-Omni-7B as a judge: its thinker alone, at 8 bits (docs/engines/judges.md, "The judges")."""
 
 from . import counting, hearing, qwen_omni
 

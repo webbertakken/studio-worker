@@ -2,7 +2,7 @@
 
 A job names its pictures and audio by address: `initImageUrl`, `refImageUrl` and `maskUrl` of an
 image or video task, `images` of a chat, `imageUrl` of a mesh or a drawing, `inputUrl` of a
-transcription. Whoever queues the job writes those addresses, and the worker runs on somebody's own
+transcription, the `url` of each take of a hearing. Whoever queues the job writes those addresses, and the worker runs on somebody's own
 computer, so they have a rule of their own, apart from the operator's downloads.
 
 ## The rule
@@ -38,6 +38,9 @@ input the task names and puts it in the task as a `data:` URL. An engine, and a
 `bring_in` does not know fails its job rather than being fetched. A chat whose model reads no
 images is refused before anything is fetched.
 
+A take of a hearing that cannot be had fails alone: it is marked with what the studio is told, and the hearing goes
+on. A take is at most 16 MiB, or 64 MiB when it is a song.
+
 The [local API](../local-api.md) takes inline inputs only.
 
 ## The most a task may ask
@@ -54,6 +57,7 @@ memory is reserved. What is refused is refused for good (`retryable: false`): no
 | Text said in one speech task | 10,000 characters | `task_limits.rs` |
 | A sound | 120 seconds, less when its model says so | `sound.rs` |
 | A song | what its model says | `music.rs` |
+| A hearing | 64 takes, 24 when they are songs; 16 questions; 24 notes | `audio_judge.rs` |
 | Speech written down | 2 hours | `sound.rs` |
 | A WAV's header | 8,000 to 192,000 samples a second, 8 channels, no more sound than the file holds | `sound.rs` |
 | A picture as it unfolds | 512 MiB, and 1 GiB for all pictures of one chat | `vision.rs` |

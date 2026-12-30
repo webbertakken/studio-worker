@@ -1,6 +1,6 @@
 """The judges that count and do not talk, beside every talking judge: CLAP2's likeness of a take and the
 captions and its print of the take, and Audiobox Aesthetics' production and enjoyment
-(docs/engines/torch.md, "What is counted")."""
+(docs/engines/judges.md, "What is counted")."""
 
 import base64
 import hashlib

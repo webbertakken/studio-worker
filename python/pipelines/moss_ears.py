@@ -1,4 +1,4 @@
-"""The ears of MOSS-Audio and MOSS-Music, two models of one shape (docs/engines/torch.md, "The judges").
+"""The ears of MOSS-Audio and MOSS-Music, two models of one shape (docs/engines/judges.md, "The judges").
 Both run on the model code MOSS-Music's repository carries under its Apache licence."""
 
 import importlib

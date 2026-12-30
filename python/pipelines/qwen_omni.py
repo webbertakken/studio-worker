@@ -1,4 +1,4 @@
-"""Qwen2.5-Omni's thinker as a judge's ears, for every model of its shape (docs/engines/torch.md, "The
+"""Qwen2.5-Omni's thinker as a judge's ears, for every model of its shape (docs/engines/judges.md, "The
 judges").  Its speaking and seeing parts are never loaded onto the card."""
 
 import json

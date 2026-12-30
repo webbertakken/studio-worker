@@ -59,6 +59,8 @@ top-level [`README.md`](../README.md).  For active plans, see
 - [torch engine](engines/torch.md) — PyTorch models with custom CUDA extensions in a child process;
   chains of them as one job (TRELLIS.2 refined by UltraShape)
   per job: image to 3D (`mesh`) with Pixal3D, TRELLIS.2 and Hunyuan3D 2.1.
+- [judges](engines/judges.md): `audio_judge`, models that hear takes of a sound or a song and say how well each fits,
+  on the torch engine
 - [sa3 engine](engines/sa3.md): `sound`, a sound effect made from words by Stable Audio 3 Small SFX
   through `sa3.cpp`'s `sa3-generate` per job; `POST /sound` on the local API, and studio jobs once the operator switches the model on.
 - [acemusic engine](engines/acemusic.md): `music`, a song made from a description and lyrics by

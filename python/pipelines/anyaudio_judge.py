@@ -1,5 +1,5 @@
 """AnyAudio-Judge-7B: Qwen2.5-Omni-7B trained to answer small questions about a sound, asked in the words
-it was trained on (docs/engines/torch.md, "The judges")."""
+it was trained on (docs/engines/judges.md, "The judges")."""
 
 from . import counting, hearing, qwen_omni
 

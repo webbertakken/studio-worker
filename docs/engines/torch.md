@@ -3,7 +3,8 @@
 Implemented in [`src/engine/torch/`](../../src/engine/torch/) and [`python/`](../../python/).
 The `torch` engine (`ModelEngine::Torch`) runs PyTorch models that need custom CUDA extensions,
 which no native engine can: the image-to-3D models of the `mesh` kind, the image-to-SVG model of the
-`svg` kind and the PyTorch-only image model of the `image` kind.
+`svg` kind, the PyTorch-only image model of the `image` kind and the judges of the `audio_judge` kind, which have a
+page of their own ([judges](judges.md)).
 
 | Model | Pipeline | Environment | Licence |
 | --- | --- | --- | --- |
@@ -171,7 +172,7 @@ The engine's allowlist is `engine::options::TORCH_MESH_KEYS`; `engine::torch::ch
   "engine": "torch",
   "files": [],                    // weights are the pipeline's own (below)
   "cliDefaults": {
-    "pipeline": "pixal3d",        // pixal3d | trellis2 | hunyuan3d | trellis2_ultrashape | unlimited_svg | ideogram46
+    "pipeline": "pixal3d",        // pixal3d | trellis2 | hunyuan3d | trellis2_ultrashape | unlimited_svg | ideogram46 | a judge
     "maxVramGib": 15.0,           // the budget; required
     "steps": 12,                  // flow sampling steps per stage
     "cfgScale": 7.5,              // guidance of the shape stage
@@ -186,7 +187,7 @@ The engine's allowlist is `engine::options::TORCH_MESH_KEYS`; `engine::torch::ch
 
 ## Platform
 
-- The engine registers on every build. It advertises the `mesh` and `svg` kinds only on Linux x86_64 with an
+- The engine registers on every build. It advertises its kinds only on Linux x86_64 with an
   NVIDIA GPU of compute capability 8.0 or more (`nvidia-smi --query-gpu=compute_cap`), and logs
   `op="platform"` either way, with the reason when it does not.
 - No system CUDA toolkit, no root: everything it builds and downloads lives under `models_root`.
@@ -249,6 +250,7 @@ A job provisions what its pipeline lacks, in this order, logging each step (`op=
 | `ultrashape` | 3.10 | 2.5.1 + cu124 | 12.4.1 | cubvh; flash-attn (wheel) | UltraShape, cubvh |
 | `unlimited-svg` | 3.12 | 2.6.0 + cu124 | none | none | none (the model's own code, `trust_remote_code`) |
 | `ideogram46` | 3.12 | 2.14.1 + cu126 | none | none | none (upstream's `ideogram-4-6` package, no-deps, at a pinned commit) |
+| `listen` | 3.12 | 2.14.1 + cu126 | none | none | none (Audiobox's package, no-deps) |
 
 Unlimited-SVG pins transformers 4.46.3 and tokenizers 0.20.3 (its remote code), which neither 3D environment
 holds; it builds nothing, so its environment has no `CUDA_HOME`.
@@ -296,7 +298,7 @@ environment (numpy 2, transformers 4.57, diffusers 0.37) cannot hold, hence two 
 | Event | Fields |
 | --- | --- |
 | `stage` | `name` (`prepare`, `load`, `preprocess`, `prompt`, `encode`, `generate`, `export`) |
-| `done` | `bytes`, `vramPeakGib`, `seconds`; `triangles` (mesh), `tokens` (svg) or `pixels` (image) |
+| `done` | `bytes`, `vramPeakGib`, `seconds`; `triangles` (mesh), `tokens` (svg), `pixels` (image) or `takes` (audio_judge) |
 | `failed` | `class` (`out_of_memory`, `device_busy`, `bad_input`, `internal`), `message` |
 
 - Exit codes: 0 done, 2 out of memory within the budget, 3 bad input, 4 out of device memory other

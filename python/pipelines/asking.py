@@ -1,5 +1,5 @@
 """How a judge is asked: small questions answered by yes or no, read from the odds of the first word, and
-notes written after a blind description (docs/engines/torch.md, "How a judge is asked")."""
+notes written after a blind description (docs/engines/judges.md, "How a judge is asked")."""
 
 import re
 
