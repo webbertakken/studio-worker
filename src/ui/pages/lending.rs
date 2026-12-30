@@ -135,7 +135,7 @@ pub fn render(ui: &mut egui::Ui, status: &LendingStatus, card: &mut LendingCard)
         ui.add(
             egui::Label::new(widgets::muted(
                 ui,
-                "Long test runs of a Spinner on your network run on this computer's processor \
+                "Long test runs of a Spinner, on your network or through the studio, run on this computer's processor \
                  instead, in a Linux environment of their own that keeps up to 40 GB.  This \
                  computer does not go to sleep by itself while it lends, and tells the studio of \
                  hangs and hardware errors in Windows' log and how it does under a job.  Applied \
