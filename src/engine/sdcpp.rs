@@ -49,8 +49,9 @@ use std::time::{Duration, Instant};
 use tracing::{debug, info, warn};
 
 /// The longest `sd-cli` may take for one picture before it is killed: on a hung GPU it never ends, and
-/// its job holds the worker's slot.  The slowest pictures of 2026 took 23 to 30 minutes.  Safe range
-/// 45..=180 minutes.
+/// its job holds the worker's slot.  Evidence: a card short of memory took 20 to 28 minutes for each
+/// picture; one that takes 1.6 minutes hung for 175, and 111 jobs were turned away.  Safe range
+/// 45..=120 minutes.
 const RUN_TIMEOUT: Duration = Duration::from_secs(60 * 60);
 
 /// How far an init image is noised when the job does not say: `sd-cli`'s own default.
