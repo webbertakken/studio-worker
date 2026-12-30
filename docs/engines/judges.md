@@ -15,8 +15,10 @@ Implemented in [`src/audio_judge.rs`](../../src/audio_judge.rs), [`src/engine/to
 | hearing | one `audio_judge` job: a brief, its questions, up to 64 takes (24 songs) |
 | question | something to listen for that yes or no answers; it `wants` one of them |
 | answer | the probability of "yes", 0 to 1 |
-| silence | what the judge answers when nothing sounds, asked of a second of a faint room (-60 dBFS): an answer it gives anyway says nothing of a take |
-| ears | the part of a pipeline that belongs to one model; everything else is shared |
+| silence | what the judge answers when nothing sounds, asked of a second of a faint room (-60 dBFS). It is sent for whoever reads the answers and taken off nothing |
+| talking judge | a chat model with ears: it answers in the odds of a word, and writes notes |
+| counting judge | CLAP2 alone: it answers by comparing, and writes nothing |
+| ears | the part of a talking judge that belongs to one model; everything else is shared |
 | print | a take's embedding as 512 signed bytes: near sounds have near prints |
 | notes | what the judge heard of a take, and the one change it proposes |
 
@@ -39,7 +41,21 @@ Implemented in [`src/audio_judge.rs`](../../src/audio_judge.rs), [`src/engine/to
 - One loudness: its sounding part at -23 dB under full scale, and no sample past 0.98. A sharp click stays softer.
 - 16 kHz, and at most 290 seconds of a song.
 
-## How a judge is asked
+## The counting judge
+
+`counting_judge` holds no language model. A question becomes the statement a yes stands for (`asking.statement`: "Is it a
+thud?" is "It is a thud."), and its answer is how much better CLAP2 finds that the statement fits this take than public
+recordings on average, over how far that wanders from one recording to the next, through a logistic curve. A half means
+that it fits the take as well as it fits any.
+
+- The worker carries the public recordings as numbers alone: one mean embedding for sounds and one for music, and a
+  spread each (`pipelines/public_sounds.py`, about 6 KB). Nothing of them is downloaded.
+- They were counted from about 400 clips of sounds and 400 of music of PAM (Deshmukh and others, 2024,
+  [Zenodo 10737388](https://zenodo.org/records/10737388), CC BY 4.0) by `scripts/public-sounds.py`, without the clips of
+  the studio's benchmark. Another CLAP2 needs them counted again.
+- `heard` and `change` are always null.
+
+## How a talking judge is asked
 
 - Each take is heard once and kept in the model's cache. Each question is a short tail after it, cut off again, so no
   question sees another and a long song is not heard twelve times.
@@ -48,7 +64,7 @@ Implemented in [`src/audio_judge.rs`](../../src/audio_judge.rs), [`src/engine/to
 
 ## Notes
 
-- Notes are for the takes that meet their questions best, as many as the job asks.
+- A talking judge alone writes them, for the takes that meet their questions best, as many as the job asks.
 - The judge first describes what it hears, before it is shown the brief.
 - It is then given the brief and the question the take meets worst, and picks one of nine directions: length, attack,
   tail, matter, room, pitch, brightness, density, nothing. The pick is read from the odds; one instruction follows.
@@ -57,7 +73,7 @@ Implemented in [`src/audio_judge.rs`](../../src/audio_judge.rs), [`src/engine/to
 
 ## What is counted
 
-Beside every judge that talks, two models count:
+In every hearing, whichever judge holds it, two models count:
 
 - **CLAP2** (`laion/clap2-large-audioxl-s1B`): `likeness` is the mean cosine of the take and the captions; `print` is
   its embedding of 960 numbers folded into 512 by a fixed matrix of signs, which keeps likenesses within about 0.01.
@@ -88,6 +104,12 @@ Beside every judge that talks, two models count:
 - Silence reads -120 dB: JSON has no minus infinity.
 - The two lines of sureness were set on 160 songs whose words say whether they have a beat: drones and beatless pieces
   lie mostly under 0.25. A tempo may still be half or double what a person taps.
+
+## Four bits
+
+The language model of a talking judge is loaded at 4 bits (`common.four_bits`: NF4, computed in BF16); its ears stay as
+they are. On 224 hearings of Qwen2.5-Omni the answers of 4 and 8 bits correlated at 0.98 and ranked the takes as well,
+at 8.1 GiB instead of 10.8 and in less than half the time.
 
 ## The warm judge
 

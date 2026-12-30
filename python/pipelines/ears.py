@@ -11,7 +11,6 @@ class Ears:
     """A chat model that hears.  A take and everything before it is the prefix, kept in the model's cache; a
     question is a short tail after it, cut off again, so no question sees another."""
 
-    speaks = True
     SYSTEM = "You are a helpful assistant."
     # Between the take and the words.
     GAP = ""

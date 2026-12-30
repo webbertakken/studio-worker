@@ -27,32 +27,39 @@ def _wave_for_ears(wave, rate):
     return takes.formed(ear, EARS_RATE, SHORT_FORM)
 
 
-def _answers(ears, wave, questions):
-    """The probability of yes to each question, and what the judge keeps of the take."""
-    memory = ears.hear(wave)
-    odds = ears.odds(memory, [q["ask"] for q in questions])
-    return {q["id"]: odd for q, odd in zip(questions, odds)}, memory
+class Talking:
+    """A judge with ears: a chat model that hears a take, answers in the odds of a word, and writes."""
+
+    def __init__(self, ears):
+        self.ears = ears
+
+    def answers(self, wave, rate, _embedding, task):
+        """The probability of yes to each question, by its id."""
+        memory = self.ears.hear(_wave_for_ears(wave, rate))
+        odds = self.ears.odds(memory, [q["ask"] for q in task["questions"]])
+        return {q["id"]: odd for q, odd in zip(task["questions"], odds)}
+
+    def write_notes(self, verdict, wave, rate, task):
+        ears = self.ears
+        memory = ears.hear(_wave_for_ears(wave, rate))
+        describe = asking.DESCRIBE if task["subject"] == "sound" else asking.DESCRIBE_SONG
+        heard = ears.say(memory, [describe])
+        unmet = asking.worst(verdict["answers"], task["questions"])
+        asked = [describe, heard, asking.change_request(task["brief"], unmet, task["subject"])]
+        direction = ears.choose(memory, asked, list(asking.DIRECTIONS))
+        verdict["heard"] = asking.sentence(heard)
+        verdict["change"] = asking.change(direction, ears.say(memory, asked, f"{direction}:"))
 
 
-def _write_notes(ears, verdict, wave, silence, task):
-    memory = ears.hear(wave)
-    describe = asking.DESCRIBE if task["subject"] == "sound" else asking.DESCRIBE_SONG
-    heard = ears.say(memory, [describe])
-    unmet = asking.worst(verdict["answers"], silence, task["questions"])
-    asked = [describe, heard, asking.change_request(task["brief"], unmet, task["subject"])]
-    direction = ears.choose(memory, asked, list(asking.DIRECTIONS))
-    verdict["heard"] = asking.sentence(heard)
-    verdict["change"] = asking.change(direction, ears.say(memory, asked, f"{direction}:"))
-
-
-def hold(judge, task, counting, ears, stage):
+def hold(name, task, counting, judge, stage):
     """The hearing's answer.  `task` names each take by its file, or says why it was not read."""
     started = time.monotonic()
     questions = task["questions"]
     verdicts, waves = [], {}
 
     stage("listen")
-    silence, _ = _answers(ears, _wave_for_ears(takes.silence(EARS_RATE), EARS_RATE), questions)
+    room = takes.silence(EARS_RATE)
+    silence = judge.answers(room, EARS_RATE, counting.embedding(room, EARS_RATE), task)
     for take in task["takes"]:
         began = time.monotonic()
         try:
@@ -64,36 +71,35 @@ def hold(judge, task, counting, ears, stage):
             verdicts.append({"id": take["id"], "failed": str(error)})
             continue
         wave = takes.prepared(channels, rate)
-        ear = _wave_for_ears(wave, rate)
         read = time.monotonic()
-        answers, _ = _answers(ears, ear, questions)
-        answered = time.monotonic()
-        counted = counting.count(wave, rate, task["captions"])
+        counted, embedding = counting.count(wave, rate, task["captions"])
         ended = time.monotonic()
+        answers = judge.answers(wave, rate, embedding, task)
+        answered = time.monotonic()
         verdict = _verdict(take["id"], answers, counted, measuring.measure(channels, rate, task["subject"]))
         common.log(f"take {take['id']!r}: {len(channels) / rate:.1f} s of sound; read {read - began:.2f} s, "
-                   f"asked {answered - read:.2f}, counted {ended - answered:.2f}, "
-                   f"measured {time.monotonic() - ended:.2f}")
+                   f"counted {ended - read:.2f}, asked {answered - ended:.2f}, "
+                   f"measured {time.monotonic() - answered:.2f}")
         verdicts.append(verdict)
-        waves[take["id"]] = ear
+        waves[take["id"]] = (wave, rate)
 
     heard = [v for v in verdicts if "failed" not in v]
     if not heard:
         raise common.BadInput(f"no take could be heard: {verdicts[0]['failed']}")
-    if task["notes"] and ears.speaks:
+    if task["notes"] and hasattr(judge, "write_notes"):
         stage("notes")
-        heard.sort(key=lambda v: -asking.fit(v["answers"], silence, questions))
+        heard.sort(key=lambda v: -asking.fit(v["answers"], questions))
         for verdict in heard[: task["notes"]]:
-            _write_notes(ears, verdict, waves[verdict["id"]], silence, task)
+            judge.write_notes(verdict, *waves[verdict["id"]], task)
     return {
-        "judge": judge,
+        "judge": name,
         "silence": silence,
         "takes": verdicts,
         "seconds": round(time.monotonic() - started, 2),
     }
 
 
-def run(judge, request, stage, load_ears):
+def run(name, request, stage, load_judge):
     """A judge's whole run: its models, the hearing, the answer written to the request's output."""
     import torch
 
@@ -101,12 +107,12 @@ def run(judge, request, stage, load_ears):
 
     torch.set_num_threads(THREADS)
     stage("load")
-    ears = common.kept(judge, load_ears)
     counts = common.kept("counting", counting.Counting)
+    judge = common.kept(name, lambda: load_judge(counts))
     common.offline()
     with open(request["hearing"], encoding="utf-8") as file:
         task = json.load(file)
-    answer = hold(judge, task, counts, ears, stage)
+    answer = hold(name, task, counts, judge, stage)
     with open(request["output"], "w", encoding="utf-8") as file:
         json.dump(answer, file, allow_nan=False)
     return len(answer["takes"])

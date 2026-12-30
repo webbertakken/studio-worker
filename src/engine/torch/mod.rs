@@ -70,7 +70,8 @@ const KINDS: [TaskKind; 4] = [
     TaskKind::AudioJudge,
 ];
 /// The judges, each a pipeline of its own; the studio's registry knows one by its ending.
-pub const JUDGES: [&str; 4] = [
+pub const JUDGES: [&str; 5] = [
+    "counting_judge",
     "qwen25_omni_judge",
     "anyaudio_judge",
     "moss_audio_judge",

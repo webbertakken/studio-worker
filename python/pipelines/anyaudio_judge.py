@@ -30,5 +30,5 @@ def prepare(request):
 
 
 def run(request, stage):
-    return hearing.run(NAME, request, stage, lambda: AnyAudioEars(
-        qwen_omni.thinker_folder(request, "anyaudio-judge", REPO, REVISION)))
+    return hearing.run(NAME, request, stage, lambda _: hearing.Talking(AnyAudioEars(
+        qwen_omni.thinker_folder(request, "anyaudio-judge", REPO, REVISION))))

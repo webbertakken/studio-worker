@@ -68,7 +68,7 @@ class Counting:
         self.tokenizer = open_clip.get_tokenizer(folder)
         self.aesthetics = AesMultiOutput.from_pretrained(
             common.snapshot(AESTHETICS_REPO, AESTHETICS_REVISION, list(AESTHETICS_FILES))).to(self.device).eval()
-        self.captions = {}
+        self.sentences = {}
 
     def embedding(self, wave, rate):
         """CLAP2's unit vector of a take."""
@@ -83,12 +83,13 @@ class Counting:
         mean = np.mean(found, axis=0)
         return mean / np.linalg.norm(mean)
 
-    def caption(self, text):
-        if text not in self.captions:
+    def sentence(self, text):
+        """CLAP2's unit vector of a sentence."""
+        if text not in self.sentences:
             with self.torch.inference_mode():
                 tokens = self.tokenizer([text]).to(self.device)
-                self.captions[text] = self.clap.encode_text(tokens, normalize=True)[0].float().cpu().numpy()
-        return self.captions[text]
+                self.sentences[text] = self.clap.encode_text(tokens, normalize=True)[0].float().cpu().numpy()
+        return self.sentences[text]
 
     def aesthetic(self, wave, rate):
         """Audiobox's production quality and enjoyment: the mean over the windows, by their length."""
@@ -113,12 +114,14 @@ class Counting:
         return {axis: float(np.average(found, weights=weights)) for axis, found in marks.items()}
 
     def count(self, wave, rate, captions):
+        """What is counted of a take, and its embedding."""
         embedding = self.embedding(wave, rate)
         aesthetic = self.aesthetic(wave, rate)
-        likeness = [float(embedding @ self.caption(caption)) for caption in captions]
-        return {
+        likeness = [float(embedding @ self.sentence(caption)) for caption in captions]
+        counted = {
             "likeness": round(float(np.mean(likeness)), 4) if likeness else None,
             "production": round(aesthetic["PQ"], 3),
             "enjoyment": round(aesthetic["CE"], 3),
             "print": print_of(embedding),
         }
+        return counted, embedding

@@ -14,4 +14,4 @@ def prepare(request):
 
 
 def run(request, stage):
-    return hearing.run(NAME, request, stage, lambda: moss_ears.MossEars(request, REPO, REVISION))
+    return hearing.run(NAME, request, stage, lambda _: hearing.Talking(moss_ears.MossEars(request, REPO, REVISION)))

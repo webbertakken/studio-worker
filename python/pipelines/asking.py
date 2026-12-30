@@ -1,5 +1,5 @@
 """How a judge is asked: small questions answered by yes or no, read from the odds of the first word, and
-notes written after a blind description (docs/engines/judges.md, "How a judge is asked")."""
+notes written after a blind description (docs/engines/judges.md, "How a talking judge is asked")."""
 
 import re
 
@@ -33,6 +33,27 @@ def question(ask):
     return f"{ask.strip()} Answer yes or no."
 
 
+_STATEMENTS = (
+    (r"^Is there (.*)", r"There is \1."),
+    (r"^Are there (.*)", r"There are \1."),
+    (r"^Is it (.*)", r"It is \1."),
+    (r"^Does it (sound|feel) (.*)", r"It \1s \2."),
+    (r"^Is the (\w+) (.*)", r"The \1 is \2."),
+    (r"^Can (.*?) be heard(.*)", r"\1 can be heard\2."),
+    (r"^(?:Does|Do) (.*)", r"\1."),
+)
+
+
+def statement(ask):
+    """A question as the sentence a yes stands for: what a model that compares sounds with sentences is given."""
+    asked = ask.strip().rstrip("?").strip()
+    for pattern, sentence in _STATEMENTS:
+        said = re.sub(pattern, sentence, asked)
+        if said != asked:
+            return said[0].upper() + said[1:]
+    return f"{asked}."
+
+
 def yes_probability(logits, yes_ids, no_ids):
     """The probability of yes among the words that answer, from the logits of the first word."""
     import math
@@ -63,25 +84,14 @@ def wanted(probability, wants):
     return probability if wants == "yes" else 1.0 - probability
 
 
-def met(answers, silence, questions):
-    """How far each question that counts is met, by its id, as the studio reads it: what silence gave is taken off
-    each yes, and a question the judge says yes to of silence counts for nothing."""
-    return {
-        q["id"]: wanted(max(0.0, (answers[q["id"]] - silence[q["id"]]) / (1.0 - silence[q["id"]])), q["wants"])
-        for q in questions if silence[q["id"]] < 0.5
-    }
+def fit(answers, questions):
+    """How far the questions are met, each counting alike: which takes the notes are for."""
+    return sum(wanted(answers[q["id"]], q["wants"]) for q in questions) / len(questions)
 
 
-def fit(answers, silence, questions):
-    """Which takes the notes are for."""
-    each = met(answers, silence, questions).values()
-    return sum(each) / len(each) if each else 0.0
-
-
-def worst(answers, silence, questions):
-    """The question a take meets worst; none when no question counts."""
-    each = met(answers, silence, questions)
-    return min((q for q in questions if q["id"] in each), key=lambda q: each[q["id"]], default=None)
+def worst(answers, questions):
+    """The question a take meets worst."""
+    return min(questions, key=lambda q: wanted(answers[q["id"]], q["wants"]))
 
 
 def change_request(brief, unmet, subject):
@@ -89,9 +99,8 @@ def change_request(brief, unmet, subject):
     DIRECTIONS, then a sentence."""
     what = "sound" if subject == "sound" else "music"
     lines = [f"This {what} is meant for the following.", brief.strip()]
-    if unmet is not None:
-        falls = "This is not heard clearly enough" if unmet["wants"] == "yes" else "This should not be heard"
-        lines.append(f"{falls}: {unmet['ask'].strip()}")
+    falls = "This is not heard clearly enough" if unmet["wants"] == "yes" else "This should not be heard"
+    lines.append(f"{falls}: {unmet['ask'].strip()}")
     lines.append("Loudness is set afterwards by a machine, so it is never the answer.")
     lines.append(f"Choose the one thing to change in the {what}:")
     lines += [f"- {word}: {means}" for word, means in DIRECTIONS.items()]

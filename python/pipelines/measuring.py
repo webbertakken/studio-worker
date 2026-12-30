@@ -6,6 +6,8 @@ import numpy as np
 # What silence reads, in dB: JSON has no minus infinity.
 FLOOR_DB = -120.0
 FULL_SCALE = 0.9999
+# Samples filtered at a time.
+STRETCH = 2 ** 15
 # ITU-R BS.1770-5: blocks of 400 ms, a new one every 100 ms, two gates.
 BLOCK_SECONDS = 0.4
 BLOCK_STEP = 0.1
@@ -61,17 +63,23 @@ def _k_weighting(frequencies):
     return shelf * low_cut
 
 
+def _stretches(channel, lead):
+    """A channel in stretches of STRETCH samples, each beginning `lead` samples before the one before it ended."""
+    step = STRETCH - lead
+    padded = np.concatenate([np.zeros(lead, np.float32), channel, np.zeros(STRETCH, np.float32)])
+    return np.lib.stride_tricks.sliding_window_view(padded, STRETCH)[: len(channel) : step]
+
+
 def _weighted_power(channels, rate):
     """The power of each sample as the ear weighs it, added over the channels."""
-    size = len(channels)
-    padded = size + int(0.1 * rate)
-    frequencies = np.fft.rfftfreq(padded, 1 / rate)
+    # The filters ring out within a tenth of a second: so much of each stretch only leads into it.
+    lead = int(0.1 * rate)
     # The standard gives its filters at 48 kHz; past 24 kHz nothing is heard.
-    gain = np.sqrt(_k_weighting(np.minimum(frequencies, 23_999.0)))
-    power = np.zeros(size)
+    gain = np.sqrt(_k_weighting(np.minimum(np.fft.rfftfreq(STRETCH, 1 / rate), 23_999.0))).astype(np.float32)
+    power = np.zeros(len(channels), np.float32)
     for channel in channels.T:
-        weighted = np.fft.irfft(np.fft.rfft(channel, padded) * gain, padded)[:size]
-        power += weighted ** 2
+        weighted = np.fft.irfft(np.fft.rfft(_stretches(channel, lead)) * gain, STRETCH)[:, lead:]
+        power += weighted.reshape(-1)[: len(channels)] ** 2
     return power
 
 
@@ -80,7 +88,7 @@ def _means(power, rate, seconds, step):
     width = int(round(seconds * rate))
     if len(power) <= width:
         return np.array([power.mean()])
-    total = np.concatenate([[0.0], np.cumsum(power)])
+    total = np.concatenate([[0.0], np.cumsum(power, dtype=np.float64)])
     starts = np.arange(0, len(power) - width + 1, max(1, int(round(step * rate))))
     return np.maximum(total[starts + width] - total[starts], 0) / width
 
@@ -102,9 +110,10 @@ def _high_under(channels, rate):
     if rate / 2 <= HIGH_HERTZ:
         return None
     whole = high = 0.0
-    above = np.fft.rfftfreq(len(channels), 1 / rate) >= HIGH_HERTZ
+    above = np.fft.rfftfreq(STRETCH, 1 / rate) >= HIGH_HERTZ
+    window = np.hanning(STRETCH).astype(np.float32)
     for channel in channels.T:
-        power = np.abs(np.fft.rfft(channel)) ** 2
+        power = (np.abs(np.fft.rfft(_stretches(channel, STRETCH // 2) * window)) ** 2).sum(axis=0, dtype=np.float64)
         whole += power.sum()
         high += power[above].sum()
     under = 10.0 * np.log10(whole / high) if high > 0 else np.inf
@@ -182,11 +191,11 @@ def _shape(size):
 
 def measure(channels, rate, subject):
     """`channels` is samples by channels, as the file holds them."""
-    channels = channels.astype(np.float64)
+    channels = np.ascontiguousarray(channels, dtype=np.float32)
     size = np.abs(channels)
     peak = float(size.max())
     weighted = _weighted_power(channels, rate)
-    power = (channels ** 2).mean(axis=1)
+    power = np.square(channels).mean(axis=1)
     moments = _db(_means(power, rate, EDGE_SECONDS, STEP_SECONDS))
     steps = _db(_means(power, rate, STEP_SECONDS, STEP_SECONDS))
     edge = max(1, int(EDGE_SECONDS * rate))

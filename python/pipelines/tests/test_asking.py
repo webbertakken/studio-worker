@@ -8,6 +8,21 @@ QUESTIONS = [
 ]
 
 
+class Statement(unittest.TestCase):
+    def test_is_what_a_yes_stands_for(self):
+        for ask, said in (
+            ("Is it a thud?", "It is a thud."),
+            ("Is there a voice?", "There is a voice."),
+            ("Are there quick soft clicks?", "There are quick soft clicks."),
+            ("Does it sound heavy?", "It sounds heavy."),
+            ("Is the sound deep?", "The sound is deep."),
+            ("Can the ground be heard?", "The ground can be heard."),
+            ("Do stones fall?", "Stones fall."),
+            ("A dry knock", "A dry knock."),
+        ):
+            self.assertEqual(asking.statement(ask), said)
+
+
 class YesProbability(unittest.TestCase):
     def test_is_the_share_of_yes_among_the_answers(self):
         logits = [0.0, 5.0, 5.0, 40.0]
@@ -42,23 +57,14 @@ class AnswerIds(unittest.TestCase):
 
 
 class Fit(unittest.TestCase):
-    def test_takes_what_silence_gave_off_every_yes(self):
-        fit = asking.fit({"dry": 0.7, "voice": 0.1}, {"dry": 0.4, "voice": 0.1}, QUESTIONS)
-        self.assertAlmostEqual(fit, (0.5 + 1.0) / 2)
-
-    def test_leaves_out_what_silence_is_said_to_have(self):
-        self.assertAlmostEqual(asking.fit({"dry": 0.9, "voice": 0.3}, {"dry": 0.6, "voice": 0.0}, QUESTIONS), 0.7)
-        self.assertEqual(asking.fit({"dry": 1, "voice": 1}, {"dry": 1, "voice": 1}, QUESTIONS), 0.0)
+    def test_every_question_counts_alike(self):
+        self.assertAlmostEqual(asking.fit({"dry": 0.7, "voice": 0.1}, QUESTIONS), 0.8)
 
 
 class Notes(unittest.TestCase):
-    SILENCE = {"dry": 0.0, "voice": 0.0}
-
     def test_names_the_question_met_worst(self):
-        self.assertEqual(asking.worst({"dry": 0.5, "voice": 0.9}, self.SILENCE, QUESTIONS)["id"], "voice")
-        self.assertEqual(asking.worst({"dry": 0.5, "voice": 0.1}, self.SILENCE, QUESTIONS)["id"], "dry")
-        self.assertEqual(asking.worst({"dry": 0.5, "voice": 0.9}, {"dry": 0, "voice": 0.7}, QUESTIONS)["id"], "dry")
-        self.assertIsNone(asking.worst({"dry": 1, "voice": 1}, {"dry": 1, "voice": 1}, QUESTIONS))
+        self.assertEqual(asking.worst({"dry": 0.5, "voice": 0.9}, QUESTIONS)["id"], "voice")
+        self.assertEqual(asking.worst({"dry": 0.5, "voice": 0.1}, QUESTIONS)["id"], "dry")
 
     def test_the_request_holds_the_brief_the_question_and_the_directions(self):
         text = asking.change_request("A card on felt.", QUESTIONS[1], "sound")
@@ -66,7 +72,6 @@ class Notes(unittest.TestCase):
         self.assertIn("This should not be heard: Is there a voice?", text)
         self.assertIn("- tail:", text)
         self.assertIn("not heard clearly enough: Is it dry?", asking.change_request("A card.", QUESTIONS[0], "sound"))
-        self.assertNotIn("heard", asking.change_request("A card.", None, "music"))
 
     def test_a_change_is_a_direction_and_an_instruction_and_never_loudness(self):
         self.assertEqual(asking.change("tail", " Let it ring shorter. And more."), "tail: Let it ring shorter.")
