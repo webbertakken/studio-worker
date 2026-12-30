@@ -25,6 +25,8 @@ pub mod autostart;
 pub mod catalog;
 pub mod cli;
 pub mod config;
+#[cfg(windows)]
+pub mod console;
 pub mod control;
 pub mod daemon_api;
 pub mod daemon_client;

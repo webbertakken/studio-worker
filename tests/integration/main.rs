@@ -47,6 +47,8 @@ mod sd_provision;
 mod signed;
 mod telemetry;
 mod torch_provision;
+#[cfg(windows)]
+mod windows_console;
 mod ws_client_contract;
 mod ws_reconnect;
 mod ws_relocation;
