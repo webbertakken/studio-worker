@@ -282,7 +282,7 @@ worker_id           = "<filled on operator approval>"
 auth_token          = "<filled on operator approval>"
 vram_threshold_gb   = 12.0                       # max GB per claim
 memory_max_gb       = 32                         # Linux: memory ceiling of the worker and its jobs
-start_minimised     = true                       # tray UI window starts minimised
+start_minimised     = true                       # tray UI window starts in the system tray
 
 # Where on-demand model files are cached (defaults to ~/models).
 models_root         = "~/models"

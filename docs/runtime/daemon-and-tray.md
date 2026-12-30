@@ -61,6 +61,18 @@ console window of its own, so every child process is built by `crate::process`:
 - `clippy.toml` disallows `std::process::Command::new` everywhere else; `cargo clippy` fails on a
   new raw spawn.
 
+## The tray UI never shows a terminal
+
+`studio-worker.exe` is a console program, so that its commands answer in a shell. Windows gives a
+console program that is started without one, as by the login entry, a terminal window of its own:
+
+- The manifest ([`assets/windows/studio-worker.manifest`](../../assets/windows/studio-worker.manifest),
+  put in the executable by `build.rs`) sets `consoleAllocationPolicy` to `detached`. From Windows 11
+  24H2 on (build 26100) no terminal opens. In a shell the worker uses the shell's console as ever.
+- An older Windows does not know that policy. There `ui` leaves its console first thing
+  (`console::leave_own`), which closes the terminal as soon as it opened, and logs `op="console"`. It
+  leaves only a console that no other process holds, so a shell keeps its own.
+
 ## A program that hangs never holds the worker
 
 A program stuck in a GPU driver (`nvidia-smi`, `sd-cli`) never ends, and a kill reaches it only once
@@ -299,7 +311,8 @@ service present nothing happens.
 6. Remove any [legacy service](#legacy-services).
 7. Start the poller (below), the launch-path watch, and the `ui.log` trim
    ([log files](#log-files)).
-8. Open the window. When there is no usable display (e.g. started at login before the
+8. Open the window, [out of the way](#out-of-the-way) while `start_minimised` is on.
+   When there is no usable display (e.g. started at login before the
    graphical session accepts clients), the UI logs `op="display_wait"` with the attempt and
    the error, waits (2 s doubling to 60 s) and starts itself again in place. It never exits
    for want of a display.
@@ -395,7 +408,7 @@ the previous panic hook runs).
 
 The housekeeping that keeps the tray alive runs in `App::logic`, which eframe calls on every
 frame, the window shown or not; `App::ui` only draws. eframe skips `ui` while the window is
-hidden or minimised, so a close request (`op="hide_to_tray"`) or a tray Quit reaching a hidden
+hidden or minimised, so a close request (`op="tuck_away"`) or a tray Quit reaching a hidden
 window is still handled: the close is cancelled and the window hides, rather than the event
 loop ending.
 
@@ -415,10 +428,11 @@ When the tray UI vanishes anyway (crashed, killed), the daemon starts it again
   once that the user quit and never relaunches. The tray UI removes it when it starts.
 - Should the tray already be back (started at login), the new one hands over to it.
 
-The Linux tray icon is a D-Bus service (ksni). When it ends, its D-Bus connection lost, the tray
+The Linux tray icon is a D-Bus service (ksni). It may start before the desktop has a tray, as at login:
+the icon then comes as soon as the desktop does. When it ends, its D-Bus connection lost, the tray
 UI keeps running, logs `op="tray"` (warn) and registers the icon again after 2 s, doubling to
 5 minutes; a service that stayed up for a minute starts the backoff over. A first start that
-fails (no StatusNotifier host) is logged once and the UI runs without an icon.
+fails (no session bus) is logged once and the UI runs without an icon.
 
 ### One tray UI per config directory
 
@@ -431,6 +445,23 @@ fails (no StatusNotifier host) is logged once and the UI runs without an icon.
 - A tray UI that restarts itself for the display (below) waits up to 5 s for the lock its
   predecessor still holds.
 - When the lock file cannot be opened, the UI logs a warning and runs without the guard.
+
+### Out of the way
+
+The worker is not seen until somebody opens it. The window makes way (`op="tuck_away"`) when it
+starts, while **Start in the system tray** is on (config `start_minimised`, the default), and when it
+is closed.
+
+- It goes **to the tray**: hidden, with no place in the taskbar. The tray icon opens it, and so does a
+  second start of `studio-worker ui`.
+- It goes **to the taskbar**, minimised, only where nothing would bring it back from the tray: the
+  desktop shows no tray icon, or cannot hide a window (Wayland). A desktop gets 30 s
+  (`TRAY_PATIENCE`) to show its tray before a hidden window moves to the taskbar.
+- The window library shows a window once, as it has painted its first frame. At the start that frame
+  stays unseen and takes no focus (`ui/first_frame.rs`): on Windows the window is minimised before it is
+  ever shown, so nothing is painted; under X11 the frame is transparent and has no place in the
+  taskbar. On macOS and Wayland that one frame can be seen.
+- Every way to open it shows, un-minimises and focuses it (`raise_window`).
 
 ### Window
 
@@ -585,7 +616,7 @@ The worker's identity and health on one page (formerly Status and About):
 #### Config
 
 - One card per section: Connection, Worker (VRAM threshold, **Memory ceiling (GB)**), Models, Start-up (**Start with my
-  machine**, **Start the window minimised**, both on by default; **Only utilise when I'm not using
+  machine**, **Start in the system tray**, both on by default; **Only utilise when I'm not using
   this computer**, experimental and off by default, see [user presence](user-presence.md)), sent to the daemon
   with **Save** (it validates, saves and applies them); and This window (appearance, reduce motion,
   notifications), applied and stored at once.
@@ -618,8 +649,8 @@ selects a job once it shows up, for screenshots and headless inspection.
 - Menu: Open window, Pause/Resume (sent to the daemon), Quit. While the worker waits to join, the
   first line and the tooltip say its code.
 - Quit leaves the quit marker ([exit and relaunch](#exit-and-relaunch)), stops the daemon
-  (`POST /daemon/shutdown`) and closes the UI. Closing the window only hides it, shown or
-  hidden, minimised or not.
+  (`POST /daemon/shutdown`) and closes the UI. Closing the window only puts it
+  [out of the way](#out-of-the-way).
 
 ## Autostart
 
@@ -646,6 +677,9 @@ selects a job once it shows up, for screenshots and headless inspection.
 | `action` | `studio_worker::daemon_link` | an operator action reached the daemon, or did not |
 | `display_wait` | `studio_worker::ui` | no usable display yet; retrying |
 | `single_instance` | `studio_worker::ui` | another tray UI holds the UI lock; this one hands over and exits |
+| `console` | `studio_worker` | the tray UI left the terminal an older Windows opened for it |
+| `tuck_away` | `studio_worker::ui::app` | the window went to the tray or the taskbar, and why |
+| `first_frame` | `studio_worker::ui` | the first frame could not be kept unseen, or shown again after |
 | `raise` | `studio_worker::ui` | a second launch asked this tray UI to show its window |
 | `prefs` | `studio_worker::ui` | UI preferences could not be read or saved |
 | `enable` / `ensure` / `disable` | `studio_worker::autostart` | login entry written / already current / removed / failed |
