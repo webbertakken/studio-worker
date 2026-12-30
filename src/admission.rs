@@ -64,10 +64,15 @@ impl MemoryNeed {
     }
 }
 
-/// Host memory a job on `source` needs: the sum of its files' `approxBytes` when its engine
+/// Host memory a job on `source` needs: what a judge was measured to take
+/// ([`crate::engine::torch::judge_host_gib`]), or the sum of its files' `approxBytes` when its engine
 /// copies every weight into host memory (`offloadToCpu` without `mmap`); `None` otherwise.
 /// A file without `approxBytes` counts nothing, so the need is a lower bound.
 pub fn host_need_gib(source: &ModelSource) -> Option<f32> {
+    let judge = crate::engine::torch::judge_host_gib(source);
+    if judge.is_some() {
+        return judge;
+    }
     let d = &source.cli_defaults;
     if d.offload_to_cpu != Some(true) || d.mmap == Some(true) {
         return None;
@@ -326,6 +331,20 @@ mod tests {
             Some(1.0),
             "a file without approxBytes counts nothing"
         );
+    }
+
+    #[test]
+    fn a_judge_needs_the_host_memory_it_was_measured_to_take() {
+        let judge = |pipeline: &str| {
+            let mut own = source(None, None, &[]);
+            own.engine = crate::types::ModelEngine::Torch;
+            own.cli_defaults.pipeline = Some(pipeline.into());
+            host_need_gib(&own)
+        };
+        let counting = judge("counting_judge").unwrap();
+        assert!(counting < judge("moss_music_judge").unwrap());
+        assert_eq!(judge("trellis2"), None);
+        assert!(admit_host(counting, 4.0).is_err());
     }
 
     #[test]

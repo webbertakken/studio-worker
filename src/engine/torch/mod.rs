@@ -78,6 +78,24 @@ pub const JUDGES: [&str; 5] = [
     "moss_music_judge",
 ];
 
+/// Main memory the counting judge takes, in GiB: 5.2 measured with 20 songs of three minutes at once.
+const COUNTING_HOST_GIB: f32 = 5.5;
+/// Main memory loading a talking judge may take, in GiB: 16 GB and 10 GB of swap went while one was
+/// read, its 17 GB of weights mapped from disk.
+const TALKING_HOST_GIB: f32 = 26.0;
+
+/// Main memory a judge takes, for admission; `None` for every other model.
+pub fn judge_host_gib(source: &ModelSource) -> Option<f32> {
+    if source.engine != ModelEngine::Torch {
+        return None;
+    }
+    match Pipeline::parse(source.cli_defaults.pipeline.as_deref()?).ok()? {
+        Pipeline::Judge("counting_judge") => Some(COUNTING_HOST_GIB),
+        Pipeline::Judge(_) => Some(TALKING_HOST_GIB),
+        _ => None,
+    }
+}
+
 /// How a model runs: its adapter in `python/pipelines/`, or a chain of them ([`chain`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Pipeline {

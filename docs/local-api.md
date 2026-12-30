@@ -695,8 +695,8 @@ Takes of a sound or a song in, how well each fits its brief out: heard by a [jud
 | `model` | a catalogue model of kind `audio_judge`; the first switched-on one when absent |
 
 Any other field is refused (`400`). The answer is the [hearing](engines/judges.md#the-job): `{ judge, silence, takes,
-seconds }`. A take that cannot be read answers `{ id, failed }` beside the others. No judge is seeded in the catalogue:
-add one with `POST /models` (its [source](runtime/model-source.md)).
+seconds }`. A take that cannot be read answers `{ id, failed }` beside the others. `counting-judge` is seeded, switched on;
+a talking judge is added with `POST /models` (its [source](runtime/model-source.md)).
 
 ```bash
 D=~/.config/minis-studio-worker/local-api.json
@@ -716,7 +716,8 @@ model registry: each entry carries the same `ModelSource` (engine + files +
 Z-Image-Turbo (image), Qwen3.5 0.8B and 2B (LLMs, reasoning off, 32K context; the 2B
 needs about 3 GB of VRAM at 32K),
 Nemotron 3.5 streaming and Parakeet EOU (streaming speech, one loaded at a time),
-MegaDetector v5a, SpeciesNet v4.0.1a, a 525-species bird classifier and CLIP-IQA+ ([vision](engines/vision.md))
+MegaDetector v5a, SpeciesNet v4.0.1a, a 525-species bird classifier and CLIP-IQA+ ([vision](engines/vision.md)), and the counting judge
+([judges](engines/judges.md))
 — seeds a catalogue lacks are added at startup, except ones the operator deleted
 (`dismissedSeeds`) — and the files are downloaded on demand into
 `models_root` (`~/models`) the first time a model is used — exactly as a

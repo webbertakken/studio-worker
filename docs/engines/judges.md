@@ -25,6 +25,9 @@ Implemented in [`src/audio_judge.rs`](../../src/audio_judge.rs), [`src/engine/to
 - No weights with a non-commercial licence are used: Music Flamingo, Audio Flamingo, SongEval, MuQ, MERT, CMI-RM and
   TuneJury's main head are out.
 
+`counting-judge` is seeded in the local catalogue, switched on. Switched off there (`"enabled": false`, by `POST /models`
+or in `models.json`), this machine takes no hearing for it, from the studio either.
+
 ## Terms
 
 | Term | Meaning |
@@ -137,11 +140,15 @@ On an RTX 4090 shared with other programs, on a busy machine, through `POST /jud
 | Peak of its own device memory | 2.3 GiB | 9.1 GiB |
 | Of the card in all, with its CUDA context | about 4.2 GiB | |
 | Budget (`maxVramGib`: peak plus 0.8) | 3.1 | 9.9 |
-| Start, until the first sound is heard | 32 s | about 60 s |
-| 24 sounds, warm | 15 s | |
-| 64 sounds, warm | 46 s | |
-| 20 songs of 3 minutes, warm | 144 s, two thirds of it `measured` | |
+| Start, until the first sound is heard | 13 to 32 s | about 60 s |
+| 24 sounds, warm | 2.4 s | |
+| 64 sounds, warm | 5.7 s | |
+| 20 songs of 3 minutes, warm | 25 s | |
+| Main memory | 5.2 GiB | up to 26 GiB while a talking judge loads |
 
+- Takes are read, levelled and measured four at a time beside the hearing: a song's `measured` takes a core about 2.7 s.
+- Admission asks for the main memory too (`torch::judge_host_gib`), so a judge is refused where it would push the
+  machine into swap.
 - On a processor with four threads a sound takes the counting judge about 1.1 s, most of it Audiobox, and a song of
   three minutes 44 s. The engine runs on an NVIDIA card alone.
 - Very short sounds are handed over as they are. With a second of silence after them, or three times with gaps,
