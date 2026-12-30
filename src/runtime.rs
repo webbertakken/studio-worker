@@ -630,6 +630,10 @@ pub async fn run(config_path: Option<&str>) -> Result<()> {
 
     // Shutting down: ensure the local API thread observes `stop` and joins.
     control.stop.store(true, Ordering::SeqCst);
+    // A hearing may still be downloading its judge: it is ended, not waited for.
+    if let Some(judge) = crate::engine::torch::warm::started() {
+        judge.close();
+    }
     if let Some(handle) = local_api {
         let _ = handle.join();
     }
@@ -1241,6 +1245,7 @@ pub fn prompt_for(task: &Task) -> String {
         Task::ModelConvert(p) => format!("{} {}", p.source, p.file),
         Task::Sound(p) => p.prompt.clone(),
         Task::Music(p) => p.caption.clone(),
+        Task::AudioJudge(p) => p.brief.clone(),
     }
 }
 
@@ -1262,6 +1267,9 @@ pub fn is_permanent_failure(e: &anyhow::Error) -> bool {
                 .is_some_and(crate::job_input::JobInputError::is_permanent)
             || cause.downcast_ref::<crate::sound::Refusal>().is_some()
             || cause.downcast_ref::<crate::music::Refusal>().is_some()
+            || cause
+                .downcast_ref::<crate::audio_judge::Refusal>()
+                .is_some()
             || cause
                 .downcast_ref::<crate::task_limits::TooMuch>()
                 .is_some()

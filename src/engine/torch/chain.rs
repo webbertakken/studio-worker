@@ -319,6 +319,7 @@ mod tests {
             low_vram: true,
             decimation_target: 40_000,
             texture_size: 1024,
+            keep_warm: None,
         }
     }
 
@@ -452,6 +453,7 @@ mod tests {
 
     fn report(triangles: u64, vram_peak_gib: f32, seconds: f32) -> Report {
         Report {
+            takes: None,
             triangles: Some(triangles),
             tokens: None,
             pixels: None,

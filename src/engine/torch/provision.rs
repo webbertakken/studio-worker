@@ -4,6 +4,8 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use super::cuda;
@@ -106,6 +108,8 @@ pub struct Provisioner {
     pub capability: Option<ComputeCapability>,
     pub uv: UvSource,
     pub cuda: CudaSource,
+    /// Set once the worker closes: the step at work is stopped, and the next job builds on.
+    pub stop: Arc<AtomicBool>,
 }
 
 /// The tools provisioning runs besides `uv`, with what to do when one is missing.
@@ -170,42 +174,47 @@ fn step<T>(
     result
 }
 
-/// Run `command` for `step_name`; its output goes to the debug log and, on failure, its last lines
-/// into the error.
-fn run_command(step_name: &str, command: Command) -> Result<(), TorchError> {
-    let program = command.get_program().to_string_lossy().into_owned();
-    let ended = stream::run(command, STEP_TIMEOUT, |_, line| {
-        tracing::debug!(target: TRACE_TARGET, op = "provision", step = step_name, line);
-    })
-    .map_err(|e| TorchError::provision(step_name, format!("running {program}: {e}")))?;
-    match ended {
-        Ended::Exited { status, .. } if status.success() => Ok(()),
-        Ended::Exited { status, tail } => Err(TorchError::Provision {
-            step: step_name.into(),
-            message: format!("{program}: {}", stream::describe(&status)),
-            tail,
-        }),
-        Ended::Stopped { tail } => Err(TorchError::Provision {
-            step: step_name.into(),
-            message: format!("{program} was stopped"),
-            tail,
-        }),
-        Ended::TimedOut { tail } => Err(TorchError::Provision {
-            step: step_name.into(),
-            message: format!(
-                "{program} passed {} minutes and was stopped",
-                STEP_TIMEOUT.as_secs() / 60
-            ),
-            tail,
-        }),
-    }
-}
-
 fn io_error(step_name: &str) -> impl Fn(std::io::Error) -> TorchError + '_ {
     move |e| TorchError::provision(step_name, e)
 }
 
 impl Provisioner {
+    /// Run `command` for `step_name`; its output goes to the debug log and, on failure, its last lines
+    /// into the error.
+    fn run_command(&self, step_name: &str, command: Command) -> Result<(), TorchError> {
+        let program = command.get_program().to_string_lossy().into_owned();
+        let ended = stream::run_until(
+            command,
+            STEP_TIMEOUT,
+            || self.stop.load(Ordering::SeqCst),
+            |_, line| {
+                tracing::debug!(target: TRACE_TARGET, op = "provision", step = step_name, line);
+            },
+        )
+        .map_err(|e| TorchError::provision(step_name, format!("running {program}: {e}")))?;
+        match ended {
+            Ended::Exited { status, .. } if status.success() => Ok(()),
+            Ended::Exited { status, tail } => Err(TorchError::Provision {
+                step: step_name.into(),
+                message: format!("{program}: {}", stream::describe(&status)),
+                tail,
+            }),
+            Ended::Stopped { tail } => Err(TorchError::Provision {
+                step: step_name.into(),
+                message: format!("{program} was stopped"),
+                tail,
+            }),
+            Ended::TimedOut { tail } => Err(TorchError::Provision {
+                step: step_name.into(),
+                message: format!(
+                    "{program} passed {} minutes and was stopped",
+                    STEP_TIMEOUT.as_secs() / 60
+                ),
+                tail,
+            }),
+        }
+    }
+
     /// The environment `recipe` describes, built first when it is missing or stale.  One
     /// provisioning at a time, across processes.
     pub fn ensure(&self, recipe: &Recipe) -> Result<Environment, TorchError> {
@@ -288,7 +297,7 @@ impl Provisioner {
             .arg("-C")
             .arg(&unpacked)
             .arg("--strip-components=1");
-        run_command("uv", tar)?;
+        self.run_command("uv", tar)?;
         std::fs::create_dir_all(uv.parent().expect("uv lives in bin/")).map_err(io_error("uv"))?;
         std::fs::rename(unpacked.join("uv"), &uv).map_err(io_error("uv"))?;
         std::fs::write(&marker, url).map_err(io_error("uv"))?;
@@ -377,7 +386,7 @@ impl Provisioner {
     ) -> Result<(), TorchError> {
         let name = recipe.name;
         step("python", name, || {
-            run_command(
+            self.run_command(
                 "python",
                 self.uv_command(uv, &["python", "install", recipe.python]),
             )
@@ -388,7 +397,7 @@ impl Provisioner {
             }
             std::fs::create_dir_all(&environment.dir).map_err(io_error("venv"))?;
             let venv = environment.venv().to_string_lossy().into_owned();
-            run_command(
+            self.run_command(
                 "venv",
                 self.uv_command(uv, &["venv", "--python", recipe.python, &venv]),
             )
@@ -397,7 +406,7 @@ impl Provisioner {
             step("torch", name, || {
                 let mut args = recipe.torch.to_vec();
                 args.extend(["--index-url", recipe.torch_index]);
-                run_command("torch", self.pip(uv, environment, &args))
+                self.run_command("torch", self.pip(uv, environment, &args))
             })?;
         }
         if let Some(version) = recipe.cuda {
@@ -424,13 +433,13 @@ impl Provisioner {
             })?;
         }
         step("packages", name, || {
-            run_command("packages", self.pip(uv, environment, recipe.packages))
+            self.run_command("packages", self.pip(uv, environment, recipe.packages))
         })?;
         if !recipe.no_deps.is_empty() {
             step("no-deps packages", name, || {
                 let mut args = vec!["--no-deps"];
                 args.extend_from_slice(recipe.no_deps);
-                run_command("no-deps packages", self.pip(uv, environment, &args))
+                self.run_command("no-deps packages", self.pip(uv, environment, &args))
             })?;
         }
         for source in recipe.sources {
@@ -467,7 +476,7 @@ impl Provisioner {
                     }
                 };
                 command.envs(self.build_env(environment));
-                run_command(build.name, command)
+                self.run_command(build.name, command)
             })?;
         }
         step("imports", name, || {
@@ -476,7 +485,7 @@ impl Provisioner {
             command.args(["-c", &script]);
             command.envs(self.base_env());
             command.envs(self.build_env(environment));
-            run_command("imports", command)
+            self.run_command("imports", command)
         })
     }
 
@@ -522,7 +531,7 @@ impl Provisioner {
         clone
             .args(["clone", "--quiet", "--filter=blob:none", source.repo])
             .arg(&partial);
-        run_command(&step_name, clone)?;
+        self.run_command(&step_name, clone)?;
         let mut checkout = crate::process::command("git");
         checkout.arg("-C").arg(&partial).args([
             "-c",
@@ -531,7 +540,7 @@ impl Provisioner {
             "--quiet",
             source.rev,
         ]);
-        run_command(&step_name, checkout)?;
+        self.run_command(&step_name, checkout)?;
         if source.submodules {
             let mut submodules = crate::process::command("git");
             submodules.arg("-C").arg(&partial).args([
@@ -541,7 +550,7 @@ impl Provisioner {
                 "--recursive",
                 "--quiet",
             ]);
-            run_command(&step_name, submodules)?;
+            self.run_command(&step_name, submodules)?;
         }
         if let SourceHome::TorchHub(_) = source.home {
             // torch.hub trusts what it finds only once the repo is on its trusted list.
@@ -575,7 +584,7 @@ impl Provisioner {
             "--recursive",
             "--quiet",
         ]);
-        run_command(step_name, submodules)
+        self.run_command(step_name, submodules)
     }
 
     /// The commit a checkout is at.
@@ -604,7 +613,25 @@ mod tests {
             capability: Some(ComputeCapability { major: 8, minor: 9 }),
             uv: UvSource::Binary(PathBuf::from("/opt/uv")),
             cuda: CudaSource::default(),
+            stop: Arc::default(),
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_worker_that_closes_stops_the_step_at_work() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = provisioner(dir.path());
+        let mut command = crate::process::command("sh");
+        command.args(["-c", "echo downloading; exec sleep 20"]);
+        let started = Instant::now();
+        let err = std::thread::scope(|scope| {
+            let step = scope.spawn(|| p.run_command("packages", command));
+            p.stop.store(true, Ordering::SeqCst);
+            step.join().unwrap().unwrap_err()
+        });
+        assert!(err.to_string().contains("sh was stopped"), "{err}");
+        assert!(started.elapsed() < Duration::from_secs(5));
     }
 
     #[test]
@@ -757,7 +784,9 @@ mod tests {
     fn a_failing_command_names_its_step_and_keeps_its_tail() {
         let mut command = crate::process::command("sh");
         command.args(["-c", "echo compiling; echo 'nvcc fatal' >&2; exit 2"]);
-        let err = run_command("build natten", command).unwrap_err();
+        let err = provisioner(Path::new("/unused"))
+            .run_command("build natten", command)
+            .unwrap_err();
         let TorchError::Provision {
             step,
             message,
@@ -769,7 +798,9 @@ mod tests {
         assert_eq!(step, "build natten");
         assert_eq!(message, "sh: exit 2");
         assert!(tail.contains("nvcc fatal"));
-        assert!(run_command("x", crate::process::command("/nonexistent/x")).is_err());
+        assert!(provisioner(Path::new("/unused"))
+            .run_command("x", crate::process::command("/nonexistent/x"))
+            .is_err());
     }
 
     #[test]

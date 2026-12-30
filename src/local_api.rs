@@ -52,6 +52,7 @@ use crate::types::{
     AudioSttParams, AudioTtsParams, ChatMessage, LlmParams, Task, TaskKind, TaskResult, VideoParams,
 };
 
+mod judge;
 mod mesh;
 mod music;
 mod picture;
@@ -593,6 +594,7 @@ impl LocalApi {
             (Method::Post, "/mesh") => self.handle_mesh(request),
             (Method::Post, "/sound") => self.handle_sound(request),
             (Method::Post, "/music") => self.handle_music(request),
+            (Method::Post, "/judge") => self.handle_judge(request),
             (Method::Get, "/models") => self.handle_list_models(request),
             (Method::Post, "/models") => self.handle_add_model(request),
             (Method::Get, "/jobs") => self.handle_jobs(request),
@@ -1794,6 +1796,7 @@ mod tests {
                 synthetic_model_of("mesh", TaskKind::Mesh),
                 synthetic_model_of("sound", TaskKind::Sound),
                 synthetic_model_of("music", TaskKind::Music),
+                synthetic_model_of("judge", TaskKind::AudioJudge),
             ],
             ..Default::default()
         }
@@ -2960,6 +2963,82 @@ mod tests {
             .body(tiny_png())
             .send()
             .unwrap();
+        assert_eq!(res.status(), 503);
+    }
+
+    fn judge_body() -> serde_json::Value {
+        use base64::Engine as _;
+        let sound = crate::sound::synthetic(&crate::types::SoundParams {
+            prompt: "a knock".into(),
+            seconds: 0.2,
+            seed: Some(1),
+            looped: false,
+            ext: "wav".into(),
+            init_audio_url: None,
+            denoise: None,
+        })
+        .unwrap();
+        let url = format!(
+            "data:audio/wav;base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(sound)
+        );
+        serde_json::json!({
+            "subject": "sound",
+            "brief": "A card laid on felt.",
+            "questions": [{ "id": "dry", "ask": "Is it dry?", "wants": "yes" }],
+            "captions": ["A card slaps onto felt."],
+            "takes": [
+                { "id": "a", "url": url },
+                { "id": "b", "url": "data:audio/wav;base64,cGxhaW4gd29yZHM=" }
+            ],
+            "notes": 1
+        })
+    }
+
+    #[test]
+    fn judge_answers_each_take_and_records_a_local_job() {
+        let h = Harness::start(multi_kind_catalog());
+        let res = h.post("/judge").json(&judge_body()).send().unwrap();
+        assert_eq!(res.status(), 200);
+        let said: serde_json::Value = res.json().unwrap();
+        assert!(said["takes"][0]["answers"]["dry"].is_number());
+        assert!(said["takes"][0]["heard"].is_string());
+        assert_eq!(
+            said["takes"][1]["failed"],
+            "not a WAV, FLAC, MP3 or OGG file"
+        );
+        let jobs = h.observers.local_jobs.lock().clone();
+        let job = jobs.front().unwrap();
+        assert_eq!(job.kind, TaskKind::AudioJudge);
+        assert_eq!(job.prompt, "A card laid on felt.");
+    }
+
+    #[test]
+    fn judge_refuses_what_no_judge_can_hear_before_running() {
+        let h = Harness::start(multi_kind_catalog());
+        for (field, value, says) in [
+            ("questions", serde_json::json!([]), "1 to 16 questions"),
+            ("takes", serde_json::json!([]), "1 to 64 takes"),
+            ("notes", serde_json::json!(25), "at most 24 takes"),
+            ("subject", serde_json::json!("speech"), "bad json"),
+            ("marks", serde_json::json!(10), "unknown field"),
+        ] {
+            let mut body = judge_body();
+            body[field] = value;
+            let res = h.post("/judge").json(&body).send().unwrap();
+            assert_eq!(res.status(), 400, "{field}");
+            let text = res.text().unwrap();
+            assert!(text.contains(says), "{field}: {text}");
+        }
+        assert!(h.observers.local_jobs.lock().is_empty(), "nothing ran");
+    }
+
+    #[test]
+    fn judge_respects_the_busy_gate() {
+        let gate = JobGate::new();
+        let h = Harness::start_with_gate(multi_kind_catalog(), gate.clone());
+        let _held = gate.try_reserve().unwrap();
+        let res = h.post("/judge").json(&judge_body()).send().unwrap();
         assert_eq!(res.status(), 503);
     }
 

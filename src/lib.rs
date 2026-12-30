@@ -19,6 +19,7 @@ pub mod admission;
 /// level (per-layer cache setup, `CUDA Graph id N reused` on every decode) stays out: it is
 /// hundreds of lines per chat.
 pub const DEFAULT_LOG_FILTER: &str = "studio_worker=info,llama-cpp-2=info,warn";
+pub mod audio_judge;
 pub mod auto_register;
 pub mod autostart;
 pub mod catalog;

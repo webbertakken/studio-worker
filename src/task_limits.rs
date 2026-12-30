@@ -53,6 +53,7 @@ pub fn check(task: &Task) -> Result<(), TooMuch> {
         | Task::ModelConvert(_)
         | Task::Sound(_)
         | Task::Music(_) => Ok(()),
+        Task::AudioJudge(p) => crate::audio_judge::check(p).map_err(|refusal| TooMuch(refusal.0)),
     }
 }
 

@@ -1191,7 +1191,9 @@ async fn run_offered_job(
         move || -> Result<TaskResult> {
             let result = crate::job_progress::listen(tell_stage, || {
                 span.in_scope(|| {
-                    // Before the inputs, so a job no model here can read fetches nothing.
+                    // Before the inputs, so a job no worker makes, or no model here can read,
+                    // fetches nothing.
+                    crate::task_limits::check(&task_for_engine)?;
                     crate::vision::check(&model, &task_for_engine, Some(&model_source))?;
                     let task = crate::job_input::bring_in(task_for_engine, studio)?;
                     engine.dispatch_with_source(&model, task, &model_source)
@@ -1284,7 +1286,9 @@ fn delivery_of(result: TaskResult, prompt: &str) -> Delivery {
             generation_meta: Some(meta.to_string()),
             ..JobOutput::new(ext, prompt, bytes)
         }),
-        TaskResult::Llm { json } | TaskResult::AudioStt { json } => Delivery::Json(json),
+        TaskResult::Llm { json }
+        | TaskResult::AudioStt { json }
+        | TaskResult::AudioJudge { json } => Delivery::Json(json),
     }
 }
 

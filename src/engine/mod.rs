@@ -298,6 +298,7 @@ const DEFAULT_SVG_MODELS: &[&str] = &["synthetic", "synthetic-svg"];
 const DEFAULT_CONVERT_MODELS: &[&str] = &["synthetic", "synthetic-convert"];
 const DEFAULT_SOUND_MODELS: &[&str] = &["synthetic", "synthetic-sound"];
 const DEFAULT_MUSIC_MODELS: &[&str] = &["synthetic", "synthetic-music"];
+const DEFAULT_JUDGE_MODELS: &[&str] = &["synthetic", "synthetic-judge"];
 
 fn models(list: &[&str]) -> Vec<String> {
     list.iter().map(|s| (*s).to_string()).collect()
@@ -320,6 +321,7 @@ impl Engine for SyntheticEngine {
         map.insert(TaskKind::ModelConvert, models(DEFAULT_CONVERT_MODELS));
         map.insert(TaskKind::Sound, models(DEFAULT_SOUND_MODELS));
         map.insert(TaskKind::Music, models(DEFAULT_MUSIC_MODELS));
+        map.insert(TaskKind::AudioJudge, models(DEFAULT_JUDGE_MODELS));
         EngineCapabilities {
             supported_models_per_kind: map,
         }
@@ -410,6 +412,14 @@ impl Engine for SyntheticEngine {
                 ext: "wav".into(),
                 meta,
             }),
+            // The GPU-free stand-in for a judge: answers that follow from each take's bytes.
+            Task::AudioJudge(p) => crate::audio_judge::synthetic(&p)
+                .map_err(anyhow::Error::from)
+                .and_then(|hearing| {
+                    Ok(TaskResult::AudioJudge {
+                        json: serde_json::to_value(hearing)?,
+                    })
+                }),
         };
         let elapsed_ms = started.elapsed().as_millis() as u64;
         match &result {

@@ -28,6 +28,8 @@ pub enum Icon {
     Burst,
     /// A song: two beamed notes.
     Notes,
+    /// A judge that hears: an ear.
+    Ear,
     /// A vector drawing: a curve through an anchor with its two handles.
     Curve,
     /// A test run: a flask.
@@ -39,7 +41,7 @@ pub enum Icon {
 }
 
 impl Icon {
-    pub const ALL: [Icon; 21] = [
+    pub const ALL: [Icon; 22] = [
         Icon::Home,
         Icon::Jobs,
         Icon::Models,
@@ -57,6 +59,7 @@ impl Icon {
         Icon::Pin,
         Icon::Burst,
         Icon::Notes,
+        Icon::Ear,
         Icon::Curve,
         Icon::Flask,
         Icon::Check,
@@ -78,6 +81,7 @@ impl Icon {
             TaskKind::ModelConvert => Icon::Models,
             TaskKind::Sound => Icon::Burst,
             TaskKind::Music => Icon::Notes,
+            TaskKind::AudioJudge => Icon::Ear,
             TaskKind::Tests => Icon::Flask,
         }
     }
@@ -268,6 +272,32 @@ pub fn shapes(icon: Icon, rect: Rect, colour: Color32) -> Vec<Shape> {
             path(vec![p(15.5, 15.5), p(18.7, 18.7)]),
             path(vec![p(18.7, 5.3), p(15.5, 8.5)]),
             path(vec![p(8.5, 15.5), p(5.3, 18.7)]),
+        ],
+        Icon::Ear => vec![
+            path(vec![
+                p(6.5, 10.0),
+                p(6.8, 6.8),
+                p(9.0, 4.0),
+                p(12.5, 3.0),
+                p(16.0, 4.3),
+                p(18.0, 7.5),
+                p(17.6, 11.0),
+                p(15.6, 13.6),
+                p(14.4, 16.0),
+                p(13.6, 19.0),
+                p(11.4, 21.0),
+                p(8.6, 20.4),
+                p(7.4, 18.0),
+            ]),
+            path(vec![
+                p(9.8, 10.2),
+                p(10.6, 7.6),
+                p(12.8, 6.8),
+                p(14.4, 8.6),
+                p(13.8, 10.8),
+                p(11.6, 12.4),
+                p(12.2, 14.6),
+            ]),
         ],
         Icon::Notes => vec![
             circle(p(6.5, 18.0), 3.0),

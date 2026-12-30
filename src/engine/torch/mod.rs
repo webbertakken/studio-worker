@@ -1,8 +1,9 @@
 //! The torch engine: PyTorch models with custom CUDA extensions, a child process per run
 //! (`docs/engines/torch.md`).  It serves the `mesh` kind (a picture in, a GLB out, with Pixal3D,
 //! TRELLIS.2, Hunyuan3D 2.1, and TRELLIS.2 refined by UltraShape as a chain), the `svg` kind (a picture in, a drawing out, with
-//! Unlimited-SVG) and the `image` kind (words and a reference picture in, a picture out, with
-//! Ideogram 4.6 dev).
+//! Unlimited-SVG), the `image` kind (words and a reference picture in, a picture out, with
+//! Ideogram 4.6 dev) and the `audio_judge` kind (takes of a sound or a song in, what a judge says of
+//! each out).
 //!
 //! It provisions everything it runs under `models_root` (`uv`, CUDA, an environment per recipe,
 //! the weights), caps each run at the model's device-memory budget and never unloads a model it
@@ -17,6 +18,7 @@ pub mod provision;
 pub mod recipe;
 pub mod runner;
 pub mod stream;
+pub mod warm;
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -28,8 +30,10 @@ pub use error::TorchError;
 
 use super::options::ModelOptions;
 use super::{Engine, EngineCapabilities, UnsupportedTask};
+use crate::audio_judge::{self, Hearing};
 use crate::types::{
-    ImageParams, MeshParams, ModelEngine, ModelSource, SvgParams, Task, TaskKind, TaskResult,
+    AudioJudgeParams, ImageParams, MeshParams, ModelEngine, ModelSource, SvgParams, Task, TaskKind,
+    TaskResult,
 };
 use layout::Layout;
 use platform::Platform;
@@ -59,7 +63,28 @@ pub const RUN_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 /// names, by pipeline.
 pub const MODEL_SENTINEL: &str = "torch:*";
 /// The kinds the engine serves where it can run.
-const KINDS: [TaskKind; 3] = [TaskKind::Mesh, TaskKind::Svg, TaskKind::Image];
+const KINDS: [TaskKind; 4] = [
+    TaskKind::Mesh,
+    TaskKind::Svg,
+    TaskKind::Image,
+    TaskKind::AudioJudge,
+];
+/// The judges, each a pipeline of its own; the studio's registry knows one by its ending.
+pub const JUDGES: [&str; 1] = ["counting_judge"];
+
+/// Main memory a judge takes, in GiB: 5.2 measured with 20 songs of three minutes at once.
+const JUDGE_HOST_GIB: f32 = 5.5;
+
+/// Main memory a judge takes, for admission; `None` for every other model.
+pub fn judge_host_gib(source: &ModelSource) -> Option<f32> {
+    if source.engine != ModelEngine::Torch {
+        return None;
+    }
+    match Pipeline::parse(source.cli_defaults.pipeline.as_deref()?).ok()? {
+        Pipeline::Judge(_) => Some(JUDGE_HOST_GIB),
+        _ => None,
+    }
+}
 
 /// How a model runs: its adapter in `python/pipelines/`, or a chain of them ([`chain`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -71,6 +96,8 @@ pub enum Pipeline {
     Trellis2Ultrashape,
     UnlimitedSvg,
     Ideogram46,
+    /// One of [`JUDGES`].
+    Judge(&'static str),
 }
 
 impl Pipeline {
@@ -82,7 +109,11 @@ impl Pipeline {
             "trellis2_ultrashape" => Ok(Pipeline::Trellis2Ultrashape),
             "unlimited_svg" => Ok(Pipeline::UnlimitedSvg),
             "ideogram46" => Ok(Pipeline::Ideogram46),
-            other => Err(TorchError::UnknownPipeline(other.to_string())),
+            other => JUDGES
+                .into_iter()
+                .find(|judge| *judge == other)
+                .map(Pipeline::Judge)
+                .ok_or_else(|| TorchError::UnknownPipeline(other.to_string())),
         }
     }
 
@@ -94,6 +125,7 @@ impl Pipeline {
             Pipeline::Trellis2Ultrashape => "trellis2_ultrashape",
             Pipeline::UnlimitedSvg => "unlimited_svg",
             Pipeline::Ideogram46 => "ideogram46",
+            Pipeline::Judge(judge) => judge,
         }
     }
 
@@ -106,6 +138,7 @@ impl Pipeline {
             | Pipeline::Trellis2Ultrashape => TaskKind::Mesh,
             Pipeline::UnlimitedSvg => TaskKind::Svg,
             Pipeline::Ideogram46 => TaskKind::Image,
+            Pipeline::Judge(_) => TaskKind::AudioJudge,
         }
     }
 
@@ -117,6 +150,7 @@ impl Pipeline {
             Pipeline::Trellis2Ultrashape => None,
             Pipeline::UnlimitedSvg => Some(&recipe::UNLIMITED_SVG),
             Pipeline::Ideogram46 => Some(&recipe::IDEOGRAM46),
+            Pipeline::Judge(_) => Some(&recipe::LISTEN),
         }
     }
 }
@@ -132,6 +166,8 @@ pub struct Settings {
     pub low_vram: bool,
     pub decimation_target: u32,
     pub texture_size: u32,
+    /// How long a judge stays loaded after a hearing ([`warm`]); none loads it for each.
+    pub keep_warm: Option<Duration>,
 }
 
 impl Settings {
@@ -158,6 +194,10 @@ impl Settings {
             low_vram: defaults.low_vram.unwrap_or(false),
             decimation_target: defaults.decimation_target.unwrap_or(WEB_GLB_TRIANGLES),
             texture_size: defaults.texture_size.unwrap_or(WEB_GLB_TEXTURE_PX),
+            keep_warm: defaults
+                .keep_warm_seconds
+                .filter(|seconds| *seconds > 0 && matches!(pipeline, Pipeline::Judge(_)))
+                .map(|seconds| Duration::from_secs(seconds.into())),
         })
     }
 }
@@ -232,6 +272,10 @@ impl TorchEngine {
             .picture_url
             .map(|url| write_picture(url, work.path()))
             .transpose()?;
+        let hearing = inputs
+            .hearing
+            .map(|params| write_hearing(params, work.path()))
+            .transpose()?;
         tracing::info!(
             target: TRACE_TARGET,
             op = "run",
@@ -250,6 +294,10 @@ impl TorchEngine {
             capability: Some(capability),
             uv: self.uv.clone(),
             cuda: self.cuda.clone(),
+            stop: settings
+                .keep_warm
+                .map(|_| warm::warm_runner().closing())
+                .unwrap_or_default(),
         };
         let output = work.path().join(format!("output.{}", inputs.output_ext));
         let report = chain::run(
@@ -266,6 +314,7 @@ impl TorchEngine {
                     cutout: files.cutout,
                     shape_only: step.shape_only,
                     prompt: inputs.prompt.map(str::to_string),
+                    hearing: hearing.clone(),
                     width: inputs.size.map(|(width, _)| width),
                     height: inputs.size.map(|(_, height)| height),
                     output: files.output,
@@ -287,7 +336,19 @@ impl TorchEngine {
                         .collect::<BTreeMap<_, _>>(),
                     pipelines_dir: self.layout.pipelines(),
                 };
-                runner::run(&provisioner, &environment, &request, self.run_timeout)
+                match settings.keep_warm {
+                    Some(keep) => warm::warm_runner().run(
+                        warm::Launch {
+                            model,
+                            provisioner: &provisioner,
+                            environment: &environment,
+                        },
+                        &request,
+                        self.run_timeout,
+                        keep,
+                    ),
+                    None => runner::run(&provisioner, &environment, &request, self.run_timeout),
+                }
             },
         )?;
         let bytes = std::fs::read(&output)
@@ -365,6 +426,42 @@ impl TorchEngine {
         })
     }
 
+    /// What a judge says of a hearing's takes.
+    fn judge(
+        &self,
+        model: &str,
+        params: AudioJudgeParams,
+        source: &ModelSource,
+    ) -> Result<TaskResult> {
+        let started = Instant::now();
+        let settings = Self::settings_for(source, TaskKind::AudioJudge)?;
+        audio_judge::check(&params)?;
+        let (json, report, bytes) = self
+            .run_job(
+                model,
+                TaskKind::AudioJudge,
+                &settings,
+                JobInputs::hearing(&params),
+            )
+            .and_then(|(bytes, report)| {
+                let hearing: Hearing = serde_json::from_slice(&bytes)
+                    .map_err(|e| TorchError::InvalidHearing(e.to_string()))?;
+                audio_judge::check_hearing(&hearing, &params)
+                    .map_err(TorchError::InvalidHearing)?;
+                Ok((serde_json::to_value(hearing)?, report, bytes.len()))
+            })
+            .inspect_err(|e| failed(model, TaskKind::AudioJudge, &settings, started, e))?;
+        finished(
+            model,
+            TaskKind::AudioJudge,
+            &settings,
+            started,
+            &report,
+            bytes,
+        );
+        Ok(TaskResult::AudioJudge { json })
+    }
+
     /// A picture from words, or an edit of the reference picture (`refImageUrl`) by them, at the
     /// task's size.  The model's own steps; no guidance, mask or init picture.
     fn image(&self, model: &str, params: ImageParams, source: &ModelSource) -> Result<TaskResult> {
@@ -380,6 +477,7 @@ impl TorchEngine {
                 TaskKind::Image,
                 &settings,
                 JobInputs {
+                    hearing: None,
                     picture_url: params.ref_image_url.as_deref(),
                     prompt: Some(&params.prompt),
                     size: Some(size),
@@ -413,6 +511,8 @@ impl TorchEngine {
 struct JobInputs<'a> {
     /// The job's picture: what a mesh or a drawing is made from, an image job's reference.
     picture_url: Option<&'a str>,
+    /// What a judge hears.
+    hearing: Option<&'a AudioJudgeParams>,
     prompt: Option<&'a str>,
     /// The size of an image job's picture.
     size: Option<(u32, u32)>,
@@ -432,11 +532,26 @@ impl<'a> JobInputs<'a> {
     fn picture(url: &'a str, seed: u64, temperature: Option<f32>, output_ext: &'a str) -> Self {
         Self {
             picture_url: Some(url),
+            hearing: None,
             prompt: None,
             size: None,
             seed,
             temperature,
             output_ext,
+            options: &NO_OPTIONS,
+        }
+    }
+
+    fn hearing(params: &'a AudioJudgeParams) -> Self {
+        Self {
+            picture_url: None,
+            hearing: Some(params),
+            prompt: None,
+            size: None,
+            // A judge answers from odds and speaks greedily: nothing is drawn by chance.
+            seed: 0,
+            temperature: None,
+            output_ext: "json",
             options: &NO_OPTIONS,
         }
     }
@@ -456,6 +571,43 @@ fn write_picture(url: &str, dir: &Path) -> Result<std::path::PathBuf> {
         .map_err(|e| TorchError::BadInput(format!("the picture cannot be decoded: {e}")))?;
     let path = dir.join(format!("input.{extension}"));
     std::fs::write(&path, &picture).context("writing the picture")?;
+    Ok(path)
+}
+
+/// Write a hearing into `dir` as the runner reads it: the task, each take named by its file, or by why
+/// it was not read.  A hearing with no take to hear is refused for good.
+fn write_hearing(params: &AudioJudgeParams, dir: &Path) -> Result<std::path::PathBuf> {
+    let mut takes = Vec::with_capacity(params.takes.len());
+    let mut refused = Vec::new();
+    for (index, take) in params.takes.iter().enumerate() {
+        takes.push(match audio_judge::read_take(take) {
+            Ok((bytes, extension)) => {
+                let path = dir.join(format!("take-{index:02}.{extension}"));
+                std::fs::write(&path, bytes).context("writing a take")?;
+                serde_json::json!({ "id": take.id, "path": path })
+            }
+            Err(why) => {
+                refused.push(audio_judge::Verdict::Failed {
+                    id: take.id.clone(),
+                    failed: why.clone(),
+                });
+                serde_json::json!({ "id": take.id, "failed": why })
+            }
+        });
+    }
+    if refused.len() == takes.len() {
+        audio_judge::refuse_deaf(&refused)?;
+    }
+    let task = serde_json::json!({
+        "subject": params.subject,
+        "brief": params.brief,
+        "questions": params.questions,
+        "captions": params.captions,
+        "takes": takes,
+        "notes": params.notes,
+    });
+    let path = dir.join("hearing.json");
+    std::fs::write(&path, serde_json::to_vec(&task)?).context("writing the hearing")?;
     Ok(path)
 }
 
@@ -535,6 +687,7 @@ fn finished(
         triangles = report.triangles,
         tokens = report.tokens,
         pixels = report.pixels,
+        takes = report.takes,
         bytes,
         vram_peak_gib = report.vram_peak_gib,
         "job finished"
@@ -580,6 +733,7 @@ impl Engine for TorchEngine {
             Task::Mesh(params) => self.mesh(model, params, source),
             Task::Svg(params) => self.svg(model, params, source),
             Task::Image(params) => self.image(model, params, source),
+            Task::AudioJudge(params) => self.judge(model, params, source),
             other => Err(UnsupportedTask::new("torch", other.kind()).into()),
         }
     }
@@ -643,6 +797,75 @@ mod tests {
             (100_000, 2048, true, Some(512))
         );
         assert_eq!(settings.pipeline.recipe().unwrap().name, "hunyuan3d");
+    }
+
+    #[test]
+    fn every_judge_ends_as_the_studio_knows_one_and_makes_hearings() {
+        for name in JUDGES {
+            assert!(name.ends_with("_judge"), "{name}");
+            let judge = Pipeline::parse(name).unwrap();
+            assert_eq!(judge.name(), name);
+            assert_eq!(judge.kind(), TaskKind::AudioJudge);
+            assert_eq!(judge.recipe().unwrap().name, "listen");
+            assert!(runner::FILES
+                .iter()
+                .any(|(file, _)| *file == format!("pipelines/{name}.py")));
+        }
+    }
+
+    #[test]
+    fn only_a_judge_is_kept_warm() {
+        let keep = |pipeline: &str, seconds: u32| {
+            let mut own = source(Some(pipeline), Some(13.0));
+            own.cli_defaults.keep_warm_seconds = Some(seconds);
+            Settings::of(&own).unwrap().keep_warm
+        };
+        assert_eq!(keep(JUDGES[0], 120), Some(Duration::from_secs(120)));
+        assert_eq!(keep(JUDGES[0], 0), None);
+        assert_eq!(keep("trellis2", 120), None);
+    }
+
+    fn hearing(takes: &[&str]) -> AudioJudgeParams {
+        serde_json::from_value(serde_json::json!({
+            "subject": "sound",
+            "brief": "a knock",
+            "questions": [{ "id": "dry", "ask": "Is it dry?", "wants": "yes" }],
+            "takes": takes
+                .iter()
+                .enumerate()
+                .map(|(index, url)| serde_json::json!({ "id": format!("t{index}"), "url": url }))
+                .collect::<Vec<_>>(),
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn a_hearing_is_written_with_each_take_by_its_file_or_its_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        // "OggS" and "plain".
+        let params = hearing(&[
+            "data:audio/ogg;base64,T2dnUw==",
+            "data:audio/wav;base64,cGxhaW4=",
+        ]);
+        let path = write_hearing(&params, dir.path()).unwrap();
+        let task: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        let file = task["takes"][0]["path"].as_str().unwrap();
+        assert!(file.ends_with("take-00.ogg"));
+        assert_eq!(std::fs::read(file).unwrap(), b"OggS");
+        assert_eq!(
+            task["takes"][1],
+            serde_json::json!({ "id": "t1", "failed": "not a WAV, FLAC, MP3 or OGG file" })
+        );
+        assert_eq!(task["questions"][0]["wants"], "yes");
+    }
+
+    #[test]
+    fn a_hearing_with_nothing_to_hear_is_refused_for_good() {
+        let dir = tempfile::tempdir().unwrap();
+        let params = hearing(&["data:audio/wav;base64,cGxhaW4="]);
+        let error = write_hearing(&params, dir.path()).unwrap_err();
+        assert!(crate::runtime::is_permanent_failure(&error), "{error}");
     }
 
     #[test]
@@ -794,6 +1017,34 @@ mod tests {
             !dir.path().join("torch").exists(),
             "nothing was provisioned"
         );
+    }
+
+    #[test]
+    fn a_machine_that_cannot_run_torch_is_offered_no_hearing_and_downloads_nothing() {
+        let root = tempfile::tempdir().unwrap();
+        let worker_on = |platform: Platform| {
+            crate::engine::multi::MultiEngine::new(vec![
+                Box::new(TorchEngine::with_platform(root.path(), platform)),
+                Box::new(crate::engine::SyntheticEngine::new()),
+            ])
+        };
+        let judge = crate::catalog::Catalog::seed()
+            .get("counting-judge")
+            .unwrap()
+            .source
+            .clone();
+        // The studio offers a job only to a worker that names the engine of its model.
+        assert!(worker_on(ADA).model_engines().contains(&judge.engine));
+        for reason in ["Windows", "an older card", "no card"] {
+            let worker = worker_on(Platform::Unsupported(reason.into()));
+            assert!(!worker.model_engines().contains(&judge.engine), "{reason}");
+            let hearing = Task::AudioJudge(hearing(&["data:audio/ogg;base64,T2dnUw=="]));
+            let error = worker
+                .dispatch_with_source("counting-judge", hearing, &judge)
+                .unwrap_err();
+            assert!(crate::runtime::is_permanent_failure(&error), "{error}");
+        }
+        assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 0);
     }
 
     #[test]

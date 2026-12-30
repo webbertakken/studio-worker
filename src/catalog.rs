@@ -95,6 +95,7 @@ impl Catalog {
                 clipiqa_plus(),
                 stable_audio_3_small_sfx(),
                 ace_music_v1_flash(),
+                counting_judge(),
             ],
             dismissed_seeds: Vec::new(),
             licences_accepted: Self::seeds_behind_the_switch().collect(),
@@ -476,6 +477,36 @@ fn ace_music_v1_flash() -> CatalogModel {
                 // The service plans for a 12 GiB card at most: 6.4 GiB held warm, 10 at a peak,
                 // so it shares even a free card with the rest of the machine.
                 max_vram_gib: Some(12.0),
+                ..Default::default()
+            },
+        },
+        enabled: true,
+        origin: "local".into(),
+        exclusive_group: None,
+    }
+}
+
+/// The judge that counts (`docs/engines/judges.md`): CLAP2 (Apache-2.0) and Audiobox Aesthetics (CC BY 4.0) say how
+/// well takes of a sound or a song fit a brief.  Seeded, so an owner can switch it off here.
+fn counting_judge() -> CatalogModel {
+    CatalogModel {
+        id: "counting-judge".into(),
+        display_name: "Counting judge (sounds and songs)".into(),
+        kind: TaskKind::AudioJudge,
+        // Measured on an RTX 4090: 2.3 GiB at the peak of its own work, about 4.2 of the card in all.
+        vram_gb_estimate: 4.2,
+        description: Some(
+            "Says how well takes of a sound or a song fit what they are for. CLAP2 by LAION \
+             (Apache-2.0); Audiobox Aesthetics by Meta (CC BY 4.0)."
+                .into(),
+        ),
+        source: ModelSource {
+            engine: ModelEngine::Torch,
+            files: vec![],
+            cli_defaults: ModelCliDefaults {
+                pipeline: Some("counting_judge".into()),
+                max_vram_gib: Some(3.1),
+                keep_warm_seconds: Some(300),
                 ..Default::default()
             },
         },
@@ -963,8 +994,24 @@ mod tests {
                 "clipiqa-plus",
                 "stable-audio-3-small-sfx",
                 "ace-music-v1-flash",
+                "counting-judge",
             ]
         );
+    }
+
+    #[test]
+    fn the_judge_seed_hears_and_can_be_switched_off_here() {
+        let mut catalog = Catalog::seed();
+        let judge = catalog.get("counting-judge").unwrap();
+        assert_eq!(judge.kind, TaskKind::AudioJudge);
+        let settings = crate::engine::torch::Settings::of(&judge.source).unwrap();
+        assert_eq!(settings.pipeline.name(), "counting_judge");
+        assert!(settings.keep_warm.is_some());
+        let refusal = |c: &Catalog| c.switch_refusal("counting-judge", TaskKind::AudioJudge);
+        assert_eq!(refusal(&catalog), None);
+        let judge = catalog.models.iter_mut().find(|m| m.id == "counting-judge");
+        judge.unwrap().enabled = false;
+        assert!(refusal(&catalog).unwrap().contains("switched off here"));
     }
 
     fn sound_model(id: &str, origin: &str, enabled: bool) -> CatalogModel {

@@ -487,11 +487,49 @@ pub const IDEOGRAM46: Recipe = Recipe {
     ],
 };
 
+/// The judge of sounds and songs (`docs/engines/judges.md`), on the torch `ideogram46` pins.  Audiobox
+/// Aesthetics goes in without its command line's dependencies.
+pub const LISTEN: Recipe = Recipe {
+    name: "listen",
+    python: "3.12.15",
+    cuda: None,
+    torch: &["torch==2.14.1", "torchvision==0.29.1"],
+    torch_index: "https://download.pytorch.org/whl/cu126",
+    packages: &[
+        "safetensors==0.8.0",
+        "huggingface-hub==0.36.2",
+        "open_clip_torch==4.3.0",
+        "timm==1.0.32",
+        "numpy==2.5.5",
+        "pillow==13.0.0",
+        "soundfile==0.14.0",
+        "soxr==1.2.0",
+    ],
+    no_deps: &["audiobox_aesthetics==0.0.4"],
+    sources: &[],
+    builds: &[],
+    imports: &[
+        "torch",
+        "open_clip",
+        "soundfile",
+        "soxr",
+        "audiobox_aesthetics.model.aes",
+    ],
+};
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     const ADA: Option<ComputeCapability> = Some(ComputeCapability { major: 8, minor: 9 });
+    const ALL: [Recipe; 6] = [
+        TRELLIS,
+        HUNYUAN3D,
+        ULTRASHAPE,
+        UNLIMITED_SVG,
+        IDEOGRAM46,
+        LISTEN,
+    ];
     const AMPERE: Option<ComputeCapability> = Some(ComputeCapability { major: 8, minor: 6 });
 
     #[test]
@@ -528,7 +566,7 @@ mod tests {
 
     #[test]
     fn every_pin_is_exact() {
-        for recipe in [TRELLIS, HUNYUAN3D, ULTRASHAPE, UNLIMITED_SVG, IDEOGRAM46] {
+        for recipe in ALL {
             for requirement in recipe.torch.iter().chain(recipe.packages) {
                 assert!(
                     requirement.contains("=="),
@@ -549,7 +587,7 @@ mod tests {
 
     #[test]
     fn every_build_names_a_source_of_its_recipe() {
-        for recipe in [TRELLIS, HUNYUAN3D, ULTRASHAPE, UNLIMITED_SVG, IDEOGRAM46] {
+        for recipe in ALL {
             for build in recipe.builds {
                 let source = match build.how {
                     BuildHow::Source { source, .. } | BuildHow::Script { source, .. } => source,

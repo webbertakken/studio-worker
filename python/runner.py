@@ -1,6 +1,10 @@
 """studio-worker's torch runner: one pipeline, one job (docs/engines/torch.md, "Runner protocol").
 
     python -u runner.py <request.json>
+    python -u runner.py --serve
+
+With `--serve` it reads the path of a request from each line of its stdin and keeps what a pipeline loaded for
+the next one; it ends when its stdin closes, or at a failure other than bad input.
 
 stdout carries events only, one JSON object per line; everything else anything prints goes to
 stderr. Exit codes: 0 done, 2 out of device memory within the budget, 3 bad input, 4 out of device
@@ -33,9 +37,8 @@ def take_stdout_for_events():
     return events
 
 
-def die_with_parent():
-    """End this process when the worker that started it ends, however it ends."""
-    parent = os.getppid()
+def ask_for_the_end_signal():
+    """Have the kernel end this process with the thread of the worker that started it."""
     try:
         import ctypes
         import signal
@@ -44,6 +47,11 @@ def die_with_parent():
         ctypes.CDLL("libc.so.6", use_errno=True).prctl(PR_SET_PDEATHSIG, signal.SIGKILL)
     except Exception as error:  # not Linux, or no libc: the watch below still holds
         print(f"[runner] no parent-death signal ({error}); watching the parent", file=sys.stderr)
+
+
+def die_with_parent():
+    """End this process soon after the worker that started it ends, however it ends."""
+    parent = os.getppid()
 
     def watch():
         while True:
@@ -63,36 +71,30 @@ def cap_device_memory(torch, budget_gib):
           file=sys.stderr)
 
 
-def main(argv):
-    events = take_stdout_for_events()
+def peak_main_memory_gib():
+    """The most main memory this process has held, mapped files included."""
+    import resource
 
-    def emit(event, **fields):
-        events.write(json.dumps({"event": event, **fields}) + "\n")
+    return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024 ** 2
 
-    die_with_parent()
-    started = time.monotonic()
-    with open(argv[1], encoding="utf-8") as file:
-        request = json.load(file)
 
+def run_request(path, torch, emit):
+    """One job.  Returns the exit code it ends with."""
     from pipelines.common import BadInput
     from pipelines.device_memory import out_of_memory_class
 
+    started = time.monotonic()
+    with open(path, encoding="utf-8") as file:
+        request = json.load(file)
     try:
-        import torch
-    except Exception as error:
-        emit("failed", **{"class": "internal", "message": f"torch does not import: {error}"})
-        return EXIT_INTERNAL
-
-    try:
-        if not torch.cuda.is_available():
-            emit("failed", **{"class": "internal", "message": "CUDA is not available to torch"})
-            return EXIT_INTERNAL
         cap_device_memory(torch, request["budgetGib"])
+        torch.cuda.reset_peak_memory_stats()
         pipeline = importlib.import_module(f"pipelines.{request['pipeline']}")
         emit("stage", name="prepare")
         pipeline.prepare(request)
         measured = pipeline.run(request, lambda name: emit("stage", name=name))
         size = os.path.getsize(request["output"])
+        print(f"[runner] at most {peak_main_memory_gib():.1f} GiB of main memory", file=sys.stderr)
         emit(
             "done",
             **{pipeline.MEASURE: int(measured)},
@@ -118,6 +120,41 @@ def main(argv):
         traceback.print_exc()
         emit("failed", **{"class": "internal", "message": f"{type(error).__name__}: {error}"})
         return EXIT_INTERNAL
+
+
+def serve(requests, run):
+    """Run every request of `requests`, a path a line, until they end or one breaks the process."""
+    for line in requests:
+        if not line.strip():
+            continue
+        ended = run(line.strip())
+        if ended not in (EXIT_DONE, EXIT_BAD_INPUT):
+            return ended
+    return EXIT_DONE
+
+
+def main(argv):
+    events = take_stdout_for_events()
+
+    def emit(event, **fields):
+        events.write(json.dumps({"event": event, **fields}) + "\n")
+
+    serving = argv[1] == "--serve"
+    die_with_parent()
+    # A runner that serves outlives the thread that started it.
+    if not serving:
+        ask_for_the_end_signal()
+    try:
+        import torch
+    except Exception as error:
+        emit("failed", **{"class": "internal", "message": f"torch does not import: {error}"})
+        return EXIT_INTERNAL
+    if not torch.cuda.is_available():
+        emit("failed", **{"class": "internal", "message": "CUDA is not available to torch"})
+        return EXIT_INTERNAL
+    if serving:
+        return serve(sys.stdin, lambda path: run_request(path, torch, emit))
+    return run_request(argv[1], torch, emit)
 
 
 if __name__ == "__main__":

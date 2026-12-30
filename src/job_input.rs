@@ -21,7 +21,7 @@ use tracing::{info, warn};
 use url::{Host, Url};
 
 use crate::net::StudioCredential;
-use crate::types::Task;
+use crate::types::{AudioJudgeParams, JudgeSubject, Task};
 use crate::vision::MAX_IMAGE_BYTES;
 
 const TRACE_TARGET: &str = "studio_worker::job_input";
@@ -32,6 +32,12 @@ pub const MAX_EDIT_PICTURE_BYTES: u64 = 100 * 1024 * 1024;
 
 /// Largest sound a sound job varies, in bytes: two minutes of 48 kHz stereo 32-bit WAV fit.
 pub const MAX_INIT_SOUND_BYTES: u64 = 64 * 1024 * 1024;
+
+/// Largest take of a sound a judge hears, in bytes: a minute of 48 kHz stereo 16-bit WAV fits.
+pub const MAX_SOUND_TAKE_BYTES: u64 = 16 * 1024 * 1024;
+
+/// Largest take of a song a judge hears, in bytes: five minutes of 48 kHz stereo 16-bit WAV fit.
+pub const MAX_SONG_TAKE_BYTES: u64 = 64 * 1024 * 1024;
 
 /// Largest audio clip, in bytes: about an hour of 48 kHz stereo 16-bit WAV.
 pub const MAX_AUDIO_BYTES: u64 = 700 * 1024 * 1024;
@@ -140,7 +146,8 @@ fn inputs(task: &mut Task) -> Vec<Input<'_>> {
                 address,
             })
             .collect(),
-        Task::AudioTts(_) | Task::ModelConvert(_) | Task::Music(_) => vec![],
+        // A hearing's takes are brought in one by one ([`Rule::bring_in_takes`]).
+        Task::AudioTts(_) | Task::ModelConvert(_) | Task::Music(_) | Task::AudioJudge(_) => vec![],
     };
     named
         .into_iter()
@@ -200,7 +207,34 @@ impl Rule {
             let bytes = self.fetch(&input)?;
             *input.address = inline(input.media, &bytes);
         }
+        if let Task::AudioJudge(hearing) = &mut task {
+            self.bring_in_takes(hearing);
+        }
         Ok(task)
+    }
+
+    /// Bring in every take of a hearing.  One that cannot be had is marked with why and fails
+    /// alone; it never fails the others.
+    fn bring_in_takes(&self, hearing: &mut AudioJudgeParams) {
+        let max_bytes = match hearing.subject {
+            JudgeSubject::Sound => MAX_SOUND_TAKE_BYTES,
+            JudgeSubject::Music => MAX_SONG_TAKE_BYTES,
+        };
+        for take in &mut hearing.takes {
+            if take.url.starts_with("data:") {
+                continue;
+            }
+            let input = Input {
+                name: format!("take {:?}", take.id),
+                media: Media::Audio,
+                max_bytes,
+                address: &mut take.url,
+            };
+            match self.fetch(&input) {
+                Ok(bytes) => *input.address = inline(Media::Audio, &bytes),
+                Err(error) => take.unread = Some(error.to_string()),
+            }
+        }
     }
 
     /// The bytes at `input`'s address.  The log gets the whole story; the error does not.

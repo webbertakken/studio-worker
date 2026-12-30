@@ -1,6 +1,6 @@
 //! What the worker keeps warm between jobs, as admission, pause and shutdown see it
-//! (docs/runtime/model-lifecycle.md#warm-models): the warm image server (`sd_server`) and the warm
-//! music service (`acemusic::service`).  Each is made on first use; until then it holds nothing.
+//! (docs/runtime/model-lifecycle.md#warm-models): the warm image server (`sd_server`), the warm
+//! music service (`acemusic::service`) and the warm judge (`torch::warm`).  Each is made on first use; until then it holds nothing.
 
 /// What admission needs of a warm model.
 pub trait WarmHold: Send + Sync {
@@ -20,6 +20,7 @@ impl WarmHold for StartedWarm {
     fn holds(&self, model: &str) -> bool {
         super::sd_server::started().is_some_and(|servers| servers.holds(model))
             || super::acemusic::service::started().is_some_and(|service| service.holds(model))
+            || super::torch::warm::started().is_some_and(|runner| runner.holds(model))
     }
     fn evict(&self, reason: &str) -> bool {
         evict_started(reason)
@@ -28,7 +29,8 @@ impl WarmHold for StartedWarm {
         let image = super::sd_server::started().is_some_and(|servers| servers.evict_idle(reason));
         let music =
             super::acemusic::service::started().is_some_and(|service| service.evict_idle(reason));
-        image || music
+        let judge = super::torch::warm::started().is_some_and(|runner| runner.evict_idle(reason));
+        image || music || judge
     }
 }
 
@@ -37,7 +39,8 @@ impl WarmHold for StartedWarm {
 pub fn evict_started(reason: &str) -> bool {
     let image = super::sd_server::started().is_some_and(|servers| servers.evict(reason));
     let music = super::acemusic::service::started().is_some_and(|service| service.evict(reason));
-    image || music
+    let judge = super::torch::warm::started().is_some_and(|runner| runner.evict(reason));
+    image || music || judge
 }
 
 #[cfg(test)]

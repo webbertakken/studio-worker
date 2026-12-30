@@ -3,7 +3,7 @@
 
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Read};
-use std::process::{Command, ExitStatus, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -15,7 +15,7 @@ pub const FIRST_ERROR_LINES: usize = 12;
 /// How long the pipes may stay open after the child exits (a grandchild holding them).
 const DRAIN_GRACE: Duration = Duration::from_secs(5);
 /// How often the child is checked while it prints nothing.
-const POLL: Duration = Duration::from_millis(200);
+pub(super) const POLL: Duration = Duration::from_millis(200);
 
 /// Which pipe a line came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -43,7 +43,7 @@ pub enum Ended {
 /// The first [`FIRST_ERROR_LINES`] lines that name an error, and the last [`TAIL_LINES`] lines of
 /// both pipes, in the order they arrived.
 #[derive(Debug, Default)]
-struct Tail {
+pub(super) struct Tail {
     first_errors: Vec<String>,
     last: VecDeque<String>,
 }
@@ -56,7 +56,7 @@ fn names_an_error(line: &str) -> bool {
 }
 
 impl Tail {
-    fn push(&mut self, line: &str) {
+    pub(super) fn push(&mut self, line: &str) {
         if self.first_errors.len() < FIRST_ERROR_LINES && names_an_error(line) {
             self.first_errors.push(line.to_string());
         }
@@ -66,7 +66,7 @@ impl Tail {
         self.last.push_back(line.to_string());
     }
 
-    fn text(&self) -> String {
+    pub(super) fn text(&self) -> String {
         let last = self.last.iter().cloned().collect::<Vec<_>>().join("\n");
         let earlier: Vec<&String> = self
             .first_errors
@@ -101,6 +101,23 @@ fn forward(pipe: impl Read, which: Pipe, sender: mpsc::Sender<(Pipe, String)>) {
     }
 }
 
+/// Start `command`: the child, and its lines as they arrive.
+pub(super) fn spawn(
+    mut command: Command,
+) -> std::io::Result<(Child, mpsc::Receiver<(Pipe, String)>)> {
+    command.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = command.spawn()?;
+    let (sender, receiver) = mpsc::channel();
+    if let Some(stdout) = child.stdout.take() {
+        let sender = sender.clone();
+        std::thread::spawn(move || forward(stdout, Pipe::Stdout, sender));
+    }
+    if let Some(stderr) = child.stderr.take() {
+        std::thread::spawn(move || forward(stderr, Pipe::Stderr, sender));
+    }
+    Ok((child, receiver))
+}
+
 /// Run `command` to its end, or until `timeout` passes (then it is killed), handing every line to
 /// `on_line` as it arrives.
 pub fn run(
@@ -119,26 +136,8 @@ pub fn run_until(
     stop: impl Fn() -> bool,
     mut on_line: impl FnMut(Pipe, &str),
 ) -> std::io::Result<Ended> {
-    command
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    let mut child = command.spawn()?;
-    let (sender, receiver) = mpsc::channel();
-    let mut readers = Vec::new();
-    if let Some(stdout) = child.stdout.take() {
-        let sender = sender.clone();
-        readers.push(std::thread::spawn(move || {
-            forward(stdout, Pipe::Stdout, sender)
-        }));
-    }
-    if let Some(stderr) = child.stderr.take() {
-        let sender = sender.clone();
-        readers.push(std::thread::spawn(move || {
-            forward(stderr, Pipe::Stderr, sender)
-        }));
-    }
-    drop(sender);
+    command.stdin(Stdio::null());
+    let (mut child, receiver) = spawn(command)?;
     let started = Instant::now();
     let mut tail = Tail::default();
     let mut exited: Option<(ExitStatus, Instant)> = None;

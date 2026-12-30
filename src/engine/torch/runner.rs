@@ -13,7 +13,7 @@ use super::stream::{self, Ended, Pipe};
 use super::TRACE_TARGET;
 
 /// The runner's Python files, embedded so a worker carries the version it was built with.
-pub const FILES: [(&str, &str); 15] = [
+pub const FILES: [(&str, &str); 22] = [
     ("runner.py", include_str!("../../../python/runner.py")),
     (
         "pipelines/__init__.py",
@@ -71,6 +71,34 @@ pub const FILES: [(&str, &str); 15] = [
         "pipelines/ideogram46.py",
         include_str!("../../../python/pipelines/ideogram46.py"),
     ),
+    (
+        "pipelines/asking.py",
+        include_str!("../../../python/pipelines/asking.py"),
+    ),
+    (
+        "pipelines/takes.py",
+        include_str!("../../../python/pipelines/takes.py"),
+    ),
+    (
+        "pipelines/measuring.py",
+        include_str!("../../../python/pipelines/measuring.py"),
+    ),
+    (
+        "pipelines/counting.py",
+        include_str!("../../../python/pipelines/counting.py"),
+    ),
+    (
+        "pipelines/hearing.py",
+        include_str!("../../../python/pipelines/hearing.py"),
+    ),
+    (
+        "pipelines/public_sounds.py",
+        include_str!("../../../python/pipelines/public_sounds.py"),
+    ),
+    (
+        "pipelines/counting_judge.py",
+        include_str!("../../../python/pipelines/counting_judge.py"),
+    ),
 ];
 
 /// Exit codes the runner ends with besides 0.
@@ -94,6 +122,8 @@ pub struct RunRequest {
     pub shape_only: bool,
     /// What an image job draws, or how it edits its reference.
     pub prompt: Option<String>,
+    /// The hearing a judge holds: its questions, and each take by its file.
+    pub hearing: Option<PathBuf>,
     /// The size of an image job's picture.
     pub width: Option<u32>,
     pub height: Option<u32>,
@@ -139,7 +169,8 @@ pub enum Event {
     Stage {
         name: String,
     },
-    /// `triangles` from a mesh pipeline, `tokens` from a drawing one, `pixels` from an image one.
+    /// `triangles` from a mesh pipeline, `tokens` from a drawing one, `pixels` from an image one,
+    /// `takes` from a judge.
     Done {
         #[serde(default)]
         triangles: Option<u64>,
@@ -147,6 +178,8 @@ pub enum Event {
         tokens: Option<u64>,
         #[serde(default)]
         pixels: Option<u64>,
+        #[serde(default)]
+        takes: Option<u64>,
         bytes: u64,
         vram_peak_gib: f32,
         seconds: f32,
@@ -163,6 +196,7 @@ pub struct Report {
     pub triangles: Option<u64>,
     pub tokens: Option<u64>,
     pub pixels: Option<u64>,
+    pub takes: Option<u64>,
     pub bytes: u64,
     pub vram_peak_gib: f32,
     pub seconds: f32,
@@ -229,6 +263,8 @@ pub fn run_env(provisioner: &Provisioner, runner_dir: &Path) -> Vec<(String, Str
             lossy(cache.join("flex-gemm-autotune.json")),
         ),
         ("U2NET_HOME".into(), lossy(cache.join("u2net"))),
+        // torch compiles some of its kernels as they are first used, and keeps them here.
+        ("TRITON_CACHE_DIR".into(), lossy(cache.join("triton"))),
     ]
 }
 
@@ -285,44 +321,21 @@ pub fn outcome(
     }
 }
 
-/// Run `request` in `environment`, streaming its log, until it ends or `timeout` passes.
-pub fn run(
-    provisioner: &Provisioner,
-    environment: &Environment,
-    request: &RunRequest,
-    timeout: Duration,
-) -> Result<Report, TorchError> {
-    let runner_dir = provisioner.layout.runner();
-    let io = |e: std::io::Error| TorchError::Runner {
-        status: "not started".into(),
-        message: e.to_string(),
-        tail: String::new(),
-    };
-    install(&runner_dir).map_err(io)?;
-    std::fs::create_dir_all(provisioner.layout.cache()).map_err(io)?;
-    let request_path = request.work_dir.join("request.json");
-    std::fs::write(
-        &request_path,
-        serde_json::to_vec_pretty(request).expect("a request serialises"),
-    )
-    .map_err(io)?;
-    let mut command = crate::process::command(&environment.python);
-    command
-        .arg("-u")
-        .arg(runner_dir.join("runner.py"))
-        .arg(&request_path);
-    command.current_dir(&request.work_dir);
-    command.envs(provisioner.base_env());
-    command.envs(provisioner.build_env(environment));
-    command.envs(run_env(provisioner, &runner_dir));
-    let mut done = None;
-    let mut failure = None;
-    let ended = stream::run(command, timeout, |pipe, line| {
+/// What a runner has said of the job it runs.
+#[derive(Debug, Default)]
+pub struct Story {
+    pub done: Option<Report>,
+    pub failure: Option<(FailureClass, String)>,
+}
+
+impl Story {
+    /// Take one line of the runner's output: an event, or its log.
+    pub fn hear(&mut self, pipeline: &str, pipe: Pipe, line: &str) {
         match (pipe, serde_json::from_str::<Event>(line)) {
             (Pipe::Stdout, Ok(Event::Stage { name })) => tracing::info!(
                 target: TRACE_TARGET,
                 op = "run",
-                pipeline = %request.pipeline,
+                pipeline,
                 stage = %name,
                 "stage"
             ),
@@ -332,29 +345,88 @@ pub fn run(
                     triangles,
                     tokens,
                     pixels,
+                    takes,
                     bytes,
                     vram_peak_gib,
                     seconds,
                 }),
             ) => {
-                done = Some(Report {
+                self.done = Some(Report {
                     triangles,
                     tokens,
                     pixels,
+                    takes,
                     bytes,
                     vram_peak_gib,
                     seconds,
                 })
             }
             (Pipe::Stdout, Ok(Event::Failed { class, message })) => {
-                failure = Some((class, message))
+                self.failure = Some((class, message))
             }
             _ if is_progress_frame(line) => {}
             _ => tracing::info!(target: TRACE_TARGET, op = "runner", "{line}"),
         }
+    }
+}
+
+/// Why a runner could not be started, or spoken to.
+pub(super) fn not_started(e: std::io::Error) -> TorchError {
+    TorchError::Runner {
+        status: "not started".into(),
+        message: e.to_string(),
+        tail: String::new(),
+    }
+}
+
+/// Write `request` where the runner reads it: `request.json` in the job's directory.
+pub(super) fn write_request(request: &RunRequest) -> Result<PathBuf, TorchError> {
+    let path = request.work_dir.join("request.json");
+    let json = serde_json::to_vec_pretty(request).expect("a request serialises");
+    std::fs::write(&path, json).map_err(not_started)?;
+    Ok(path)
+}
+
+/// The runner in `environment`, its files up to date, with everything but its argument.
+pub(super) fn command(
+    provisioner: &Provisioner,
+    environment: &Environment,
+) -> Result<std::process::Command, TorchError> {
+    let runner_dir = provisioner.layout.runner();
+    install(&runner_dir).map_err(not_started)?;
+    std::fs::create_dir_all(provisioner.layout.cache()).map_err(not_started)?;
+    let mut command = crate::process::command(&environment.python);
+    command.arg("-u").arg(runner_dir.join("runner.py"));
+    command.current_dir(&runner_dir);
+    command.envs(provisioner.base_env());
+    command.envs(provisioner.build_env(environment));
+    command.envs(run_env(provisioner, &runner_dir));
+    Ok(command)
+}
+
+/// Run `request` in `environment`, streaming its log, until it ends or `timeout` passes.
+pub fn run(
+    provisioner: &Provisioner,
+    environment: &Environment,
+    request: &RunRequest,
+    timeout: Duration,
+) -> Result<Report, TorchError> {
+    let mut command = command(provisioner, environment)?;
+    command
+        .arg(write_request(request)?)
+        .current_dir(&request.work_dir);
+    let mut story = Story::default();
+    let ended = stream::run(command, timeout, |pipe, line| {
+        story.hear(&request.pipeline, pipe, line)
     })
-    .map_err(io)?;
-    outcome(ended, done, failure, request.budget_gib, timeout)
+    .map_err(not_started)?;
+    outcome(
+        ended,
+        story.done,
+        story.failure,
+        request.budget_gib,
+        timeout,
+    )
 }
 
 #[cfg(test)]
@@ -372,6 +444,7 @@ mod tests {
 
     fn report() -> Report {
         Report {
+            takes: None,
             triangles: Some(40_000),
             tokens: None,
             pixels: None,
@@ -395,6 +468,7 @@ mod tests {
             )
             .unwrap(),
             Event::Done {
+                takes: None,
                 triangles: Some(40_000),
                 tokens: None,
                 pixels: None,
@@ -409,6 +483,7 @@ mod tests {
             )
             .unwrap(),
             Event::Done {
+                takes: None,
                 triangles: None,
                 tokens: Some(5270),
                 pixels: None,
@@ -423,6 +498,7 @@ mod tests {
             )
             .unwrap(),
             Event::Done {
+                takes: None,
                 triangles: None,
                 tokens: None,
                 pixels: Some(786_432),
@@ -570,6 +646,7 @@ mod tests {
             capability: Some(ComputeCapability { major: 8, minor: 9 }),
             uv: UvSource::Binary("/nonexistent/uv".into()),
             cuda: CudaSource::default(),
+            stop: Default::default(),
         };
         let environment = Environment {
             dir: dir.path().join("env"),
@@ -580,6 +657,7 @@ mod tests {
         let work = dir.path().join("work");
         std::fs::create_dir_all(&work).unwrap();
         let request = RunRequest {
+            hearing: None,
             pipeline: "fake".into(),
             image: Some(work.join("input.png")),
             mesh: None,
@@ -660,6 +738,7 @@ echo '{"event":"stage","name":"export"}'"#,
     #[test]
     fn a_jobs_report_is_its_last_output_its_highest_peak_and_all_its_time() {
         let shape = Report {
+            takes: None,
             triangles: Some(500_000),
             tokens: None,
             pixels: None,
@@ -668,6 +747,7 @@ echo '{"event":"stage","name":"export"}'"#,
             seconds: 60.0,
         };
         let refine = Report {
+            takes: None,
             triangles: Some(2_000_000),
             bytes: 80_000_000,
             vram_peak_gib: 12.5,
@@ -675,6 +755,7 @@ echo '{"event":"stage","name":"export"}'"#,
             ..shape.clone()
         };
         let texture = Report {
+            takes: None,
             triangles: Some(200_000),
             bytes: 12_000_000,
             vram_peak_gib: 6.0,
@@ -689,6 +770,7 @@ echo '{"event":"stage","name":"export"}'"#,
     #[test]
     fn a_request_is_camel_case_json() {
         let request = RunRequest {
+            hearing: None,
             pipeline: "ultrashape".into(),
             image: Some("/w/cutout.png".into()),
             mesh: Some("/w/shape.glb".into()),
