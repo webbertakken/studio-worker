@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.84](https://github.com/webbertakken/studio-worker/compare/studio-worker-v0.4.83...studio-worker-v0.4.84) (2026-12-30)
+
+
+### Bug Fixes
+
+* a hung GPU no longer holds a worker ([#433](https://github.com/webbertakken/studio-worker/issues/433)) ([adab3a1](https://github.com/webbertakken/studio-worker/commit/adab3a1191ca7524a4f0c707c251e599346990f7))
+
 ## [0.4.83](https://github.com/webbertakken/studio-worker/compare/studio-worker-v0.4.82...studio-worker-v0.4.83) (2026-12-30)
 
 
