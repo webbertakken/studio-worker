@@ -102,16 +102,19 @@ Two models count, in every hearing:
 
 On an RTX 4090 shared with other programs, on a busy machine, through `POST /judge`:
 
-| | Counting judge | Qwen2.5-Omni |
-| --- | --- | --- |
-| Peak of its own device memory | 2.3 GiB | 9.1 GiB |
-| Of the card in all, with its CUDA context | about 4.2 GiB | |
-| Budget (`maxVramGib`: peak plus 0.8) | 3.1 | 9.9 |
-| Start, until the first sound is heard | 13 to 32 s | about 60 s |
-| 24 sounds, warm | 2.4 s | |
-| 64 sounds, warm | 5.7 s | |
-| 20 songs of 3 minutes, warm | 25 s | |
-| Main memory | 5.2 GiB | up to 26 GiB while a talking judge loads |
+| | |
+| --- | --- |
+| Peak of its own device memory | 2.3 GiB |
+| Of the card in all, with its CUDA context | about 4.2 GiB |
+| Budget (`maxVramGib`: peak plus 0.8) | 3.1 |
+| Start, until the first sound is heard | 13 to 35 s |
+| 24 sounds, warm | 2.4 s |
+| 64 sounds, warm | 5.7 to 5.9 s |
+| 5 songs of 3 minutes, warm | 11.5 s |
+| 20 songs of 3 minutes, warm | 25 s |
+| Main memory | 3.2 GiB for sounds, 5.2 GiB for 20 songs |
+| First hearing on a machine: downloads | 3.7 GB of packages and 1.8 GB of weights |
+| Disk | 6.4 GB for the environment and 1.8 GB for the weights |
 
 - Takes are read, levelled and measured four at a time beside the hearing: a song's `measured` takes a core about 2.7 s.
 - Admission asks for the main memory too (`torch::judge_host_gib`), so a judge is refused where it would push the

@@ -493,7 +493,7 @@ pub const LISTEN: Recipe = Recipe {
     name: "listen",
     python: "3.12.15",
     cuda: None,
-    torch: &["torch==2.14.1", "torchvision==0.29.1", "torchaudio==2.11.0"],
+    torch: &["torch==2.14.1", "torchvision==0.29.1"],
     torch_index: "https://download.pytorch.org/whl/cu126",
     packages: &[
         "safetensors==0.8.0",
