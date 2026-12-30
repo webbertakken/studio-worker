@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.4.87](https://github.com/webbertakken/studio-worker/compare/studio-worker-v0.4.86...studio-worker-v0.4.87) (2026-12-30)
+
+
+### Bug Fixes
+
+* **deps:** mend tiny_http and zbus advisories ([#440](https://github.com/webbertakken/studio-worker/issues/440)) ([3b8a7f4](https://github.com/webbertakken/studio-worker/commit/3b8a7f40f44e683e649c84b0f62a70eff312d157))
+* security fixes skip the crate age ([#442](https://github.com/webbertakken/studio-worker/issues/442)) ([20a1c9e](https://github.com/webbertakken/studio-worker/commit/20a1c9eb7bd2ddac4b038bb3ae0a013fad4bf463))
+
 ## [0.4.86](https://github.com/webbertakken/studio-worker/compare/studio-worker-v0.4.85...studio-worker-v0.4.86) (2026-12-30)
 
 
