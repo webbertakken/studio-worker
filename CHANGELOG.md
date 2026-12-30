@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.82](https://github.com/webbertakken/studio-worker/compare/studio-worker-v0.4.81...studio-worker-v0.4.82) (2026-12-30)
+
+
+### Features
+
+* a hardware error says which way it came ([#429](https://github.com/webbertakken/studio-worker/issues/429)) ([b17e6eb](https://github.com/webbertakken/studio-worker/commit/b17e6eb9e92f3ecba12f520c0cab368ab64fe93b))
+
 ## [0.4.81](https://github.com/webbertakken/studio-worker/compare/studio-worker-v0.4.80...studio-worker-v0.4.81) (2026-12-30)
 
 
