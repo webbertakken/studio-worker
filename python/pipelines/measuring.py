@@ -128,13 +128,13 @@ def _spectra(mono, rate):
         mono = mono[: len(mono) // skip * skip].reshape(-1, skip).mean(axis=1)
     rate = rate / skip
     hop = int(round(rate / 100))
-    window = np.hanning(MUSIC_WINDOW)
+    window = np.hanning(MUSIC_WINDOW).astype(np.float32)
     padded = np.pad(mono, (MUSIC_WINDOW // 2, MUSIC_WINDOW))
     starts = np.arange(0, max(len(mono), 1), hop)
     rows = []
     for some in np.array_split(starts, max(1, len(starts) // 2000)):
         frames = padded[some[:, None] + np.arange(MUSIC_WINDOW)] * window
-        rows.append(np.abs(np.fft.rfft(frames, axis=1)).astype(np.float32))
+        rows.append(np.abs(np.fft.rfft(frames, axis=1)))
     return np.concatenate(rows), np.fft.rfftfreq(MUSIC_WINDOW, 1 / rate), rate / hop
 
 

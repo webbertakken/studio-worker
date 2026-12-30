@@ -71,6 +71,13 @@ def cap_device_memory(torch, budget_gib):
           file=sys.stderr)
 
 
+def peak_main_memory_gib():
+    """The most main memory this process has held, mapped files included."""
+    import resource
+
+    return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024 ** 2
+
+
 def run_request(path, torch, emit):
     """One job.  Returns the exit code it ends with."""
     from pipelines.common import BadInput
@@ -87,6 +94,7 @@ def run_request(path, torch, emit):
         pipeline.prepare(request)
         measured = pipeline.run(request, lambda name: emit("stage", name=name))
         size = os.path.getsize(request["output"])
+        print(f"[runner] at most {peak_main_memory_gib():.1f} GiB of main memory", file=sys.stderr)
         emit(
             "done",
             **{pipeline.MEASURE: int(measured)},

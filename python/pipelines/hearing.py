@@ -4,6 +4,7 @@ is a pipeline that adds its ears."""
 
 import json
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 from . import asking, common, measuring, takes
 
@@ -16,6 +17,8 @@ MOST_SECONDS = 290
 SHORT_FORM = "plain"
 # More threads only wait for one another where other programs keep the processor busy.
 THREADS = 4
+# Takes read and measured at once.
+READERS = 4
 
 
 def _verdict(take_id, answers, counted, measured):
@@ -51,6 +54,16 @@ class Talking:
         verdict["change"] = asking.change(direction, ears.say(memory, asked, f"{direction}:"))
 
 
+def _read(take, subject):
+    """One take, read, made ready and measured: the work of a processor, done while the card hears another."""
+    began = time.monotonic()
+    if take.get("failed"):
+        raise takes.Unreadable(take["failed"])
+    channels, rate = takes.read(take["path"])
+    wave, measured = takes.prepared(channels, rate), measuring.measure(channels, rate, subject)
+    return wave, rate, measured, time.monotonic() - began
+
+
 def hold(name, task, counting, judge, stage):
     """The hearing's answer.  `task` names each take by its file, or says why it was not read."""
     started = time.monotonic()
@@ -60,28 +73,24 @@ def hold(name, task, counting, judge, stage):
     stage("listen")
     room = takes.silence(EARS_RATE)
     silence = judge.answers(room, EARS_RATE, counting.embedding(room, EARS_RATE), task)
-    for take in task["takes"]:
-        began = time.monotonic()
-        try:
-            if take.get("failed"):
-                raise takes.Unreadable(take["failed"])
-            channels, rate = takes.read(take["path"])
-        except takes.Unreadable as error:
-            common.log(f"take {take['id']!r}: {error}")
-            verdicts.append({"id": take["id"], "failed": str(error)})
-            continue
-        wave = takes.prepared(channels, rate)
-        read = time.monotonic()
-        counted, embedding = counting.count(wave, rate, task["captions"])
-        ended = time.monotonic()
-        answers = judge.answers(wave, rate, embedding, task)
-        answered = time.monotonic()
-        verdict = _verdict(take["id"], answers, counted, measuring.measure(channels, rate, task["subject"]))
-        common.log(f"take {take['id']!r}: {len(channels) / rate:.1f} s of sound; read {read - began:.2f} s, "
-                   f"counted {ended - read:.2f}, asked {answered - ended:.2f}, "
-                   f"measured {time.monotonic() - answered:.2f}")
-        verdicts.append(verdict)
-        waves[take["id"]] = (wave, rate)
+    with ThreadPoolExecutor(READERS) as readers:
+        for take, read in [(take, readers.submit(_read, take, task["subject"])) for take in task["takes"]]:
+            asked = time.monotonic()
+            try:
+                wave, rate, measured, took = read.result()
+            except takes.Unreadable as error:
+                common.log(f"take {take['id']!r}: {error}")
+                verdicts.append({"id": take["id"], "failed": str(error)})
+                continue
+            waited = time.monotonic()
+            counted, embedding = counting.count(wave, rate, task["captions"])
+            ended = time.monotonic()
+            answers = judge.answers(wave, rate, embedding, task)
+            common.log(f"take {take['id']!r}: {measured['seconds']:.1f} s of sound; read and measured in {took:.2f} s, "
+                       f"waited {waited - asked:.2f}, counted {ended - waited:.2f}, "
+                       f"asked {time.monotonic() - ended:.2f}")
+            verdicts.append(_verdict(take["id"], answers, counted, measured))
+            waves[take["id"]] = (wave, rate)
 
     heard = [v for v in verdicts if "failed" not in v]
     if not heard:
