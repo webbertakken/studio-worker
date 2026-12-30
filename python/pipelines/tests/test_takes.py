@@ -50,6 +50,14 @@ class Levelled(unittest.TestCase):
         self.assertAlmostEqual(level(takes.levelled(wave, RATE)[: RATE // 2]), takes.LEVEL_DB, delta=0.5)
 
 
+class Silence(unittest.TestCase):
+    def test_is_a_faint_room_and_the_same_each_time(self):
+        room = takes.silence(RATE)
+        self.assertEqual(len(room), RATE)
+        self.assertAlmostEqual(level(room), takes.ROOM_DB, delta=0.2)
+        np.testing.assert_array_equal(room, takes.silence(RATE))
+
+
 class Formed(unittest.TestCase):
     def test_a_short_take_takes_each_form(self):
         wave = tone(0.2)

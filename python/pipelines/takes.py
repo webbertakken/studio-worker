@@ -17,6 +17,8 @@ GATE_DB = 20.0
 MARGIN_SECONDS = 0.02
 # Under this level the whole take is silence.
 FLOOR_DB = -80.0
+# The level of the faint room that stands for silence.
+ROOM_DB = -60.0
 # A take shorter than this is very short: a judge hears it in one of FORMS.
 SHORT_SECONDS = 1.0
 # As it is; with silence after it; three times with gaps.
@@ -105,4 +107,7 @@ def prepared(channels, rate):
 
 
 def silence(rate, seconds=1.0):
-    return np.zeros(int(rate * seconds), dtype=np.float32)
+    """What a judge hears when nothing sounds: a faint room, the same each time.  Nothing but noughts is strange to a
+    model, which answers it at random."""
+    room = np.random.default_rng(0).normal(0.0, 10.0 ** (ROOM_DB / 20.0), int(rate * seconds))
+    return room.astype(np.float32)

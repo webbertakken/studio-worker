@@ -15,7 +15,7 @@ Implemented in [`src/audio_judge.rs`](../../src/audio_judge.rs), [`src/engine/to
 | hearing | one `audio_judge` job: a brief, its questions, up to 64 takes (24 songs) |
 | question | something to listen for that yes or no answers; it `wants` one of them |
 | answer | the probability of "yes", 0 to 1 |
-| silence | what the judge answers when nothing sounds: an answer it gives anyway says nothing of a take |
+| silence | what the judge answers when nothing sounds, asked of a second of a faint room (-60 dBFS): an answer it gives anyway says nothing of a take |
 | ears | the part of a pipeline that belongs to one model; everything else is shared |
 | print | a take's embedding as 512 signed bytes: near sounds have near prints |
 | notes | what the judge heard of a take, and the one change it proposes |
