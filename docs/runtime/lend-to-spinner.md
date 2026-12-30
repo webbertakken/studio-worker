@@ -180,10 +180,15 @@ The card says that it does.
 | `Microsoft-Windows-WHEA-Logger` | 1, 17, 18, 19, 20, 46, 47 | the processor, the memory or a PCIe device reported an error |
 | `Display` | 4101 | the graphics driver hung and was started again |
 | `nvlddmkm` | 13, 14, 153 | NVIDIA's driver reported an error of the graphics card, or started it again |
-| `Windows Error Reporting`, of a `LiveKernelEvent` alone | 1001 | a driver hung and was started again, the graphics driver above all; the code says how |
+| `Windows Error Reporting`, of a `LiveKernelEvent` alone | 1001 | a driver hung and was started again, the graphics driver above all; the code says how. `0x124` is a fatal hardware error |
 | `volmgr` | 46, 161 | Windows crashed, and could not write down why |
 | `disk` | 7, 11, 51, 153, 154, 157 | a disk has a bad block, reported an error, did not answer in time, or was gone |
 | `storahci`, `stornvme`, `iaStorA`, `iaStorAC`, `iaStorAVC`, `iaStorVD`, `secnvme` | 11, 129 | the same, told by the driver of the disk: Windows' own, Intel's and Samsung's |
+
+Windows sends one report of a hardware error (`0x124`) again and again, for weeks. So the studio is also told when its
+dump was written, by the computer's own clock: each dump is one error, and one line. Its `source` says which way the error
+came, by Microsoft's [list](https://learn.microsoft.com/en-us/windows-hardware/drivers/debugger/bug-check-0x124---whea-uncorrectable-error):
+0 is the processor, 4 is PCIe, and 7 was found at a start. For 0 the `status` is what the processor said of it.
 
 No line of a disk is no proof of a good one: a disk that is gone takes the log with it.
 So of each hang the studio is also told the last 8 things Windows wrote before it, whatever they are.
