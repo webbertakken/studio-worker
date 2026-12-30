@@ -66,10 +66,10 @@ pub struct Config {
     /// true and removed while false).  Default `true`.
     #[serde(default = "default_auto_start")]
     pub auto_start: bool,
-    /// Start the desktop UI minimised (taskbar only — not hidden, so
-    /// the window stays reachable even when no tray host exists).
-    /// Default `true`: a worker auto-started at login must not pop a
-    /// window over the operator's session.
+    /// Start the tray UI with its window in the system tray (in the
+    /// taskbar where the desktop shows no tray icon, `ui::tuck`).
+    /// Default `true`: a worker started at login stays out of sight
+    /// until somebody opens it.
     #[serde(default = "default_start_minimised")]
     pub start_minimised: bool,
     /// Experimental: take studio work only while the person is away from

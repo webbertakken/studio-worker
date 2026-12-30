@@ -40,6 +40,8 @@ use super::{
     pulse::{Pulse, PulseInputs},
     theme::{self, Palette, ThemeChoice},
     tray::{TrayFace, TrayVariant},
+    tray_host::TrayHandle,
+    tuck::Tuck,
 };
 
 /// Tracing target for App-level lifecycle + tray events.  Stable so
@@ -100,7 +102,7 @@ pub fn pulse_of(link: &LinkState, replica: &Replica, now: chrono::DateTime<chron
 /// Everything `App` needs to render and act on the world.
 pub struct AppDeps {
     pub replica: Replica,
-    /// Minimise the window on its first frame (the config's
+    /// Start with the window out of the way (the config's
     /// `start_minimised`, read before the daemon answers).
     pub start_minimised: bool,
     /// Make the tray UI's login entry match `auto_start` and `memory_max_gb`;
@@ -145,12 +147,12 @@ pub struct App {
     quit_requested: Arc<std::sync::atomic::AtomicBool>,
     /// Quit is under way: the daemon was told to stop, the window closes.
     quitting: bool,
-    tray: Option<super::tray_host::TrayHandle>,
-    /// One-shot request to minimise the window on the first frame
-    /// (config `start_minimised`, default true).  Minimised to the
-    /// taskbar — not hidden — so the window stays reachable even when
-    /// no tray host is available.
+    tray: Option<TrayHandle>,
+    /// One-shot request to put the window out of the way on the first
+    /// frame (config `start_minimised`, default true).
     start_minimised_pending: bool,
+    /// The window was sent to a tray that was there, as far as was known.
+    in_tray: bool,
 }
 
 impl App {
@@ -184,15 +186,16 @@ impl App {
             quitting: false,
             tray: None,
             start_minimised_pending,
+            in_tray: false,
         }
     }
 
-    /// Whether the first frame will request a minimised window.
+    /// Whether the first frame will put the window out of the way.
     pub fn start_minimised_pending(&self) -> bool {
         self.start_minimised_pending
     }
 
-    pub fn attach_tray(&mut self, tray: super::tray_host::TrayHandle) {
+    pub fn attach_tray(&mut self, tray: TrayHandle) {
         self.tray = Some(tray);
     }
 
@@ -382,31 +385,39 @@ impl App {
 
     /// Housekeeping for every frame, the window shown or not: eframe skips `App::ui` while the
     /// window is hidden or minimised, so a close request or a tray Quit is handled here.
-    fn housekeeping(&mut self, ctx: &egui::Context) {
+    /// `visible` is what winit says of the window: `None` where it cannot be hidden.
+    fn housekeeping(&mut self, ctx: &egui::Context, visible: Option<bool>) {
+        let tray_shows = self.tray.as_ref().is_some_and(TrayHandle::shows);
         if self.start_minimised_pending {
             self.start_minimised_pending = false;
-            tracing::info!(
-                target: TRACE_TARGET,
-                op = "start_minimised",
-                "minimising window on startup (config start_minimised)"
+            self.tuck_away(
+                ctx,
+                tray_shows,
+                visible,
+                "the start (config start_minimised)",
             );
-            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+        } else if self.in_tray && !tray_shows {
+            // It turned out that this desktop shows no tray icon.
+            self.in_tray = false;
+            if visible == Some(false) {
+                self.tuck_away(ctx, tray_shows, visible, "no tray icon to open it with");
+            }
         }
 
         self.drain_notifications();
         self.refresh_tray();
         self.take_save_result();
 
-        // Hide-to-tray: intercept the OS close request and hide the window.
+        // Intercept the OS close request and put the window out of the way.
         // The daemon keeps running either way; Quit comes from the tray.
         if ctx.input(|i| i.viewport().close_requested()) && !self.quitting {
-            tracing::info!(
-                target: TRACE_TARGET,
-                op = "hide_to_tray",
-                "window close intercepted; hiding to tray (the daemon keeps running)"
-            );
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+            self.tuck_away(
+                ctx,
+                tray_shows,
+                visible,
+                "window closed; the daemon keeps running",
+            );
         }
 
         // Tray Quit: stop the daemon, then close the UI.
@@ -431,6 +442,25 @@ impl App {
             self.deps.actions.run_and_wait(Action::Shutdown);
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
+    }
+
+    fn tuck_away(
+        &mut self,
+        ctx: &egui::Context,
+        tray_shows: bool,
+        visible: Option<bool>,
+        reason: &str,
+    ) {
+        let tuck = Tuck::choose(tray_shows, visible);
+        tracing::info!(
+            target: TRACE_TARGET,
+            op = "tuck_away",
+            to = tuck.label(),
+            reason,
+            "the window makes way"
+        );
+        tuck.send(ctx);
+        self.in_tray = tuck == Tuck::Tray;
     }
 
     /// The page the window shows.
@@ -657,8 +687,9 @@ fn reading_column(ui: &mut egui::Ui, id: &str, add: impl FnOnce(&mut egui::Ui)) 
 }
 
 impl eframe::App for App {
-    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        self.housekeeping(ctx);
+    fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        let visible = frame.winit_window().and_then(|window| window.is_visible());
+        self.housekeeping(ctx, visible);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
@@ -694,8 +725,12 @@ mod tests {
 
     /// Run one hidden-window frame: eframe calls only `App::logic` while the window is
     /// invisible or minimised. The root viewport's commands come back.
-    fn hidden_frame(app: &mut App, close_requested: bool) -> Vec<egui::ViewportCommand> {
-        let ctx = egui::Context::default();
+    /// What the app asks of its window in a frame that paints nothing, as eframe runs one.
+    fn window_commands(
+        app: &mut App,
+        visible: Option<bool>,
+        close_requested: bool,
+    ) -> Vec<egui::ViewportCommand> {
         let mut raw = egui::RawInput::default();
         if close_requested {
             raw.viewports
@@ -704,23 +739,11 @@ mod tests {
                 .events
                 .push(egui::ViewportEvent::Close);
         }
-        let mut frame = eframe::Frame::_new_kittest();
-        let mut out = ctx.run_ui(raw, |ui| eframe::App::logic(app, ui.ctx(), &mut frame));
-        // egui insists a frame's texture changes are handled; there is no renderer here.
-        out.textures_delta.clear();
-        out.viewport_output[&egui::ViewportId::ROOT]
-            .commands
-            .clone()
-    }
-
-    #[test]
-    fn a_close_request_while_hidden_hides_to_tray_instead_of_exiting() {
-        let mut app = App::new(mock_deps());
-        let commands = hidden_frame(&mut app, true);
-        assert!(
-            commands.contains(&egui::ViewportCommand::CancelClose),
-            "{commands:?}"
-        );
+        egui::Context::default()
+            .run_logic(&raw, |ctx| app.housekeeping(ctx, visible))
+            .viewport_commands
+            .remove(&egui::ViewportId::ROOT)
+            .unwrap_or_default()
     }
 
     #[test]
@@ -732,7 +755,7 @@ mod tests {
         let mut app = App::new(deps);
         app.quit_requested_handle().store(true, Ordering::SeqCst);
 
-        let commands = hidden_frame(&mut app, false);
+        let commands = window_commands(&mut app, Some(false), false);
 
         assert!(
             commands.contains(&egui::ViewportCommand::Close),
@@ -774,6 +797,76 @@ mod tests {
         };
         let app = App::new(deps);
         assert!(!app.start_minimised_pending());
+    }
+
+    const TO_THE_TASKBAR: [egui::ViewportCommand; 2] = [
+        egui::ViewportCommand::Visible(true),
+        egui::ViewportCommand::Minimized(true),
+    ];
+
+    #[test]
+    fn without_a_tray_icon_the_window_starts_in_the_taskbar() {
+        let mut app = App::new(mock_deps());
+        assert_eq!(window_commands(&mut app, Some(true), false), TO_THE_TASKBAR);
+        assert_eq!(window_commands(&mut app, Some(true), false), []);
+    }
+
+    #[test]
+    fn a_window_that_should_open_at_the_start_is_left_alone() {
+        let mut app = App::new(AppDeps {
+            start_minimised: false,
+            ..mock_deps()
+        });
+        assert_eq!(window_commands(&mut app, Some(true), false), []);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_window_starts_in_the_tray_and_moves_on_when_there_turns_out_to_be_none() {
+        let (tray, refused) = TrayHandle::for_tests();
+        let mut app = App::new(mock_deps());
+        app.attach_tray(tray);
+        assert_eq!(
+            window_commands(&mut app, Some(true), false),
+            [egui::ViewportCommand::Visible(false)]
+        );
+        assert_eq!(window_commands(&mut app, Some(false), false), []);
+        refused.store(true, Ordering::SeqCst);
+        assert_eq!(
+            window_commands(&mut app, Some(false), false),
+            TO_THE_TASKBAR
+        );
+        assert_eq!(window_commands(&mut app, Some(true), false), []);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_window_that_was_opened_meanwhile_stays_open_without_a_tray() {
+        let (tray, refused) = TrayHandle::for_tests();
+        let mut app = App::new(mock_deps());
+        app.attach_tray(tray);
+        window_commands(&mut app, Some(true), false);
+        refused.store(true, Ordering::SeqCst);
+        assert_eq!(window_commands(&mut app, Some(true), false), []);
+    }
+
+    #[test]
+    fn closing_the_window_keeps_it_within_reach() {
+        let mut app = App::new(AppDeps {
+            start_minimised: false,
+            ..mock_deps()
+        });
+        let [show, minimise] = TO_THE_TASKBAR;
+        for visible in [Some(true), Some(false)] {
+            assert_eq!(
+                window_commands(&mut app, visible, true),
+                [
+                    egui::ViewportCommand::CancelClose,
+                    show.clone(),
+                    minimise.clone()
+                ]
+            );
+        }
     }
 
     #[test]

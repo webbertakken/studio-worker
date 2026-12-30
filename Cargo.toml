@@ -212,7 +212,7 @@ windows-sys = { version = "0.101", features = ["Win32_System_Console", "Win32_Sy
 llama-cpp-2 = { version = "0.1.157", optional = true, default-features = false }
 encoding_rs = { version = "0.8", optional = true }
 
-# The icon inside the Windows executable (build.rs).
+# The icon and the manifest inside the Windows executable (build.rs).
 [target.'cfg(windows)'.build-dependencies]
 winresource = "0.1.34"
 

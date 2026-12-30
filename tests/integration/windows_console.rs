@@ -6,7 +6,7 @@
 
 use std::io::{BufRead, BufReader, Write};
 use std::os::windows::process::CommandExt as _;
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
 use studio_worker::process::{output, DETACHED_PROCESS};
@@ -39,6 +39,15 @@ fn without_a_console(probe: &str) {
     assert!(said.contains("1 passed"), "{probe} did not run: {said}");
 }
 
+/// Wait for the first line `child` says: it has started then, and joined its console.
+fn first_line(child: &mut Child) {
+    let mut line = String::new();
+    BufReader::new(child.stdout.as_mut().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    assert!(!line.is_empty(), "the program ended without a word");
+}
+
 /// Whether `program` gets a console when a process without one starts it.  It is asked once the
 /// program has answered `line`, so its start is over.
 fn gets_a_console(program: &mut Command, line: &str) -> bool {
@@ -49,11 +58,7 @@ fn gets_a_console(program: &mut Command, line: &str) -> bool {
         .unwrap();
     let mut stdin = child.stdin.take().unwrap();
     writeln!(stdin, "{line}").unwrap();
-    let mut answer = String::new();
-    BufReader::new(child.stdout.take().unwrap())
-        .read_line(&mut answer)
-        .unwrap();
-    assert!(!answer.is_empty(), "the program ended without an answer");
+    first_line(&mut child);
     let attached = unsafe { AttachConsole(child.id()) } != 0;
     if attached {
         unsafe { FreeConsole() };
@@ -110,9 +115,10 @@ fn probe_leaving_a_console() {
     let mut shell = Command::new("cmd.exe")
         .arg("/q")
         .stdin(Stdio::piped())
-        .stdout(Stdio::null())
+        .stdout(Stdio::piped())
         .spawn()
         .unwrap();
+    first_line(&mut shell);
     assert_eq!(console_holders(), 2);
     assert!(!leave_own(), "a shell reads along in this one");
     assert_eq!(console_holders(), 2);

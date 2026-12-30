@@ -16,6 +16,10 @@ fn main() -> Result<()> {
         return studio_worker::llama_process::serve::run_stdio();
     }
 
+    // Before anything else, so a terminal that an older Windows opened is gone at once.
+    #[cfg(windows)]
+    let left_console = cli_args.command == cli::Command::Ui && studio_worker::console::leave_own();
+
     // Install the tracing subscriber first so that the telemetry init
     // banner (and any warning about an invalid `SENTRY_DSN`) actually
     // surfaces.  The `sentry-tracing` layer is added now too; it uses
@@ -32,6 +36,14 @@ fn main() -> Result<()> {
         .with(studio_worker::job_log::JobLogLayer::global())
         .with(studio_worker::job_log::WorkerLogLayer::global())
         .init();
+
+    #[cfg(windows)]
+    if left_console {
+        tracing::info!(
+            op = "console",
+            "left the console Windows opened for the tray UI"
+        );
+    }
 
     // rustls 0.23+ no longer auto-installs a process-wide
     // `CryptoProvider` based on crate features.  Without this call,

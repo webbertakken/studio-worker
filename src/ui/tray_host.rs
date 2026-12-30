@@ -54,6 +54,23 @@ pub struct TrayHandle {
 }
 
 impl TrayHandle {
+    /// Whether the desktop shows the icon, as far as is known: `true` until it turned out not to.
+    pub fn shows(&self) -> bool {
+        self.inner.shows()
+    }
+
+    /// A handle without a tray behind it, and the switch that says the desktop has no place for one.
+    #[cfg(all(test, target_os = "linux"))]
+    pub fn for_tests() -> (Self, Arc<AtomicBool>) {
+        let refused = Arc::new(AtomicBool::new(false));
+        let inner = Inner {
+            tx: tokio::sync::mpsc::unbounded_channel().0,
+            warned: false,
+            refused: refused.clone(),
+        };
+        (Self { inner }, refused)
+    }
+
     /// Push a new face to the OS tray.  Best-effort: any failure is
     /// logged once, never panics.
     pub fn set_face(&mut self, face: TrayFace) {
@@ -69,10 +86,16 @@ impl TrayHandle {
 struct Inner {
     tx: tokio::sync::mpsc::UnboundedSender<TrayFace>,
     warned: bool,
+    /// The desktop has no place for a tray icon.
+    refused: Arc<AtomicBool>,
 }
 
 #[cfg(target_os = "linux")]
 impl Inner {
+    fn shows(&self) -> bool {
+        !self.refused.load(Ordering::SeqCst)
+    }
+
     fn set_face(&mut self, face: TrayFace) {
         // The ksni service runs on the tokio runtime; forward the new
         // face to it.  A send error means the service never started
@@ -105,10 +128,7 @@ struct KsniTray {
 impl KsniTray {
     fn show_window(&self) {
         tracing::info!(target: TRACE_TARGET, "open window requested from tray");
-        self.ctx
-            .send_viewport_cmd(egui::ViewportCommand::Visible(true));
-        self.ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-        self.ctx.request_repaint();
+        super::raise_window(&self.ctx);
     }
 
     fn toggle_pause(&self) {
@@ -235,6 +255,8 @@ pub fn install(
 ) -> Option<TrayHandle> {
     use ksni::TrayMethods;
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<TrayFace>();
+    let refused = Arc::new(AtomicBool::new(false));
+    let refuse = refused.clone();
     tokio.spawn(async move {
         let mut face = TrayFace::START;
         // Ends of the tray service in a row; 0 until the first start.
@@ -259,6 +281,8 @@ pub fn install(
                         error = %e,
                         "linux tray (ksni) failed to start; running without a tray"
                     );
+                    refuse.store(true, Ordering::SeqCst);
+                    ctx.request_repaint();
                     return;
                 }
                 Err(e) => {
@@ -311,7 +335,11 @@ pub fn install(
         }
     });
     Some(TrayHandle {
-        inner: Inner { tx, warned: false },
+        inner: Inner {
+            tx,
+            warned: false,
+            refused,
+        },
     })
 }
 
@@ -329,6 +357,10 @@ struct Inner {
 
 #[cfg(not(target_os = "linux"))]
 impl Inner {
+    fn shows(&self) -> bool {
+        self.icon.is_some()
+    }
+
     fn set_face(&mut self, face: TrayFace) {
         self.show_join_line(face.join_line());
         let Some(icon) = self.icon.as_ref() else {
@@ -462,8 +494,7 @@ pub fn install(
         while let Ok(event) = rx.recv() {
             if event.id == open_id {
                 tracing::info!(target: TRACE_TARGET, "open window requested from tray menu");
-                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-                ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                super::raise_window(&ctx);
             } else if event.id == toggle_id {
                 let now_paused = !paused.load(Ordering::SeqCst);
                 tracing::info!(

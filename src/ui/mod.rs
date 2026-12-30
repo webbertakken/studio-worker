@@ -27,6 +27,7 @@ pub mod single_instance;
 pub mod theme;
 pub mod tray;
 pub mod tray_host;
+pub mod tuck;
 pub mod widgets;
 
 use std::sync::{atomic::AtomicBool, Arc};
@@ -171,10 +172,10 @@ pub fn run(config_path: Option<&str>) -> Result<()> {
         meters: Watch::start(Machine::of_this_computer(), Timing::default()),
     };
 
-    // Start-minimised is requested by the App on its first frame via
-    // `ViewportCommand::Minimized` — egui 0.34's ViewportBuilder has
-    // no `with_minimized`.
+    let start_minimised = deps.start_minimised;
     let mut viewport = eframe::egui::ViewportBuilder::default()
+        // A window that starts out of the way takes no focus either.
+        .with_active(!start_minimised)
         .with_inner_size([1240.0, 820.0])
         .with_min_inner_size([960.0, 600.0])
         .with_title("studio-worker")
@@ -204,6 +205,13 @@ pub fn run(config_path: Option<&str>) -> Result<()> {
         "studio-worker",
         native_options,
         Box::new(move |cc| {
+            // eframe shows a window as soon as it has painted it once, and paints no minimised one.
+            // Windows alone minimises a window that was never shown; elsewhere `App` hides it right
+            // after that first frame.
+            #[cfg(windows)]
+            if let Some(window) = cc.winit_window().filter(|_| start_minimised) {
+                window.set_minimized(true);
+            }
             // Dark by default (project design rule); the operator's choice
             // from ui.toml otherwise.
             theme::apply(&cc.egui_ctx, app_theme);
