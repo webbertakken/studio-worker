@@ -44,10 +44,9 @@ pub fn total_memory_bytes() -> Option<u64> {
     }
     #[cfg(not(any(target_os = "linux", target_os = "windows")))]
     {
-        let output = crate::process::command("sysctl")
-            .args(["-n", "hw.memsize"])
-            .output()
-            .ok()?;
+        let mut sysctl = crate::process::command("sysctl");
+        sysctl.args(["-n", "hw.memsize"]);
+        let output = crate::process::output(sysctl, crate::process::QUESTION).ok()?;
         String::from_utf8_lossy(&output.stdout).trim().parse().ok()
     }
 }
@@ -247,10 +246,9 @@ pub fn parse_wmic_adapter_ram(stdout: &str) -> Option<f32> {
 /// unit-tested directly.
 #[cfg_attr(coverage_nightly, coverage(off))]
 fn detect_vram_gb_via_nvidia_smi() -> Option<f32> {
-    let output = crate::process::command("nvidia-smi")
-        .args(["--query-gpu=memory.total", "--format=csv,noheader,nounits"])
-        .output();
-    match output {
+    let mut smi = crate::process::command("nvidia-smi");
+    smi.args(["--query-gpu=memory.total", "--format=csv,noheader,nounits"]);
+    match crate::process::output(smi, crate::process::QUESTION) {
         Ok(o) if o.status.success() => vram_gb_from_smi_stdout(&String::from_utf8_lossy(&o.stdout)),
         Ok(o) => {
             tracing::warn!(
@@ -281,10 +279,9 @@ fn detect_vram_gb_via_nvidia_smi() -> Option<f32> {
 #[cfg(target_os = "macos")]
 #[cfg_attr(coverage_nightly, coverage(off))]
 fn detect_vram_gb_via_sysctl() -> Option<f32> {
-    let output = crate::process::command("sysctl")
-        .args(["-n", "hw.memsize"])
-        .output()
-        .ok()?;
+    let mut sysctl = crate::process::command("sysctl");
+    sysctl.args(["-n", "hw.memsize"]);
+    let output = crate::process::output(sysctl, crate::process::QUESTION).ok()?;
     if !output.status.success() {
         return None;
     }
@@ -299,14 +296,13 @@ fn detect_vram_gb_via_sysctl() -> Option<f32> {
 #[cfg(target_os = "windows")]
 #[cfg_attr(coverage_nightly, coverage(off))]
 fn detect_vram_gb_via_wmic() -> Option<f32> {
-    let output = crate::process::command("powershell")
-        .args([
-            "-NoProfile",
-            "-Command",
-            "(Get-CimInstance Win32_VideoController).AdapterRAM",
-        ])
-        .output()
-        .ok()?;
+    let mut powershell = crate::process::command("powershell");
+    powershell.args([
+        "-NoProfile",
+        "-Command",
+        "(Get-CimInstance Win32_VideoController).AdapterRAM",
+    ]);
+    let output = crate::process::output(powershell, crate::process::QUESTION).ok()?;
     if !output.status.success() {
         return None;
     }

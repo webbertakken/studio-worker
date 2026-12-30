@@ -188,10 +188,11 @@ The legacy `with_builtin(models_root)` returned a hardcoded
    is the studio's default; we override to the model's 8-step
    schedule).  When the task explicitly overrides we honour it.
 
-4. **`Command::output()`** — blocking wait.  On non-zero exit,
-   warn-log the stderr's last line + bail with a `Fail { retryable:
-   true }`-shaped anyhow error.  Operators see the OOM / driver
-   message immediately in the worker logs.
+4. **Run it**, 60 minutes at most (`RUN_TIMEOUT`); a hung GPU never
+   ends it, and its job holds the worker's slot.  Its output is traced
+   at `debug`.  When it fails or is killed, warn-log its last lines and
+   fail the job (retryable) with how it ended and its last error line:
+   `sd-cli failed (exit 1): <line>`.
 
 5. **Read `out_path`** — the WEBP bytes from `sd-cli`.  Delete the
    file (best-effort; ignored on failure).
@@ -326,8 +327,9 @@ either is left out. The same job with the same seed gives the same pixels on bot
 | `requires a ModelSource on the offer` | Legacy queued row without `modelSource` (pre-migration-0015) | Re-promote via the studio; the registry attaches the source |
 | Download `GET <url> -> 404` | Bad URL in the registry, or HF moved the file | Operator fixes the registry entry |
 | Download `GET <url> -> 401` | HF gated repo without auth | Operator finds a public mirror (see Z-Image-Turbo's VAE — BFL's repo is gated, Comfy-Org's mirror isn't) |
-| `sd-cli exited with Some(...): error: invalid parameter for argument` | sd-cli flag drift between releases | Pin the sd-cli version in the install playbook |
-| `sd-cli exited` with no stderr line | OOM or driver crash | Lower `cli_defaults.width`/`height`; check `nvidia-smi` |
+| `sd-cli failed (exit 1): error: invalid parameter for argument` | sd-cli flag drift between releases | Pin the sd-cli version in the install playbook |
+| `sd-cli failed (killed by signal 9)`, or `it said nothing` | OOM or driver crash | Lower `cli_defaults.width`/`height`; check `nvidia-smi` |
+| `sd-cli failed (no picture after 60 min, killed)` | The GPU's driver hangs | Restart the machine; the studio gives the job to another worker |
 
 ## Install playbook
 

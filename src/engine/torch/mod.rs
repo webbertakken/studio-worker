@@ -17,7 +17,6 @@ pub mod platform;
 pub mod provision;
 pub mod recipe;
 pub mod runner;
-pub mod stream;
 pub mod warm;
 
 use std::collections::BTreeMap;

@@ -21,7 +21,7 @@ const TASK_NAME: &str = "MinisStudioWorker";
 
 /// Outcome of running a single OS command step (e.g. `systemctl
 /// daemon-reload`, `launchctl unload`, `schtasks /Delete`).  Splits the
-/// three observable states so callers can compose them into an overall
+/// four observable states so callers can compose them into an overall
 /// activation/deactivation success and so each one emits a distinct
 /// structured tracing event instead of being silently swallowed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -32,6 +32,8 @@ pub enum StepOutcome {
     Failed { code: Option<i32> },
     /// Spawn itself failed — tool missing on PATH, permission denied, etc.
     SpawnFailed,
+    /// Command spawned, did not end within its patience, and was killed.
+    DidNotEnd,
 }
 
 impl StepOutcome {
@@ -40,13 +42,18 @@ impl StepOutcome {
     }
 }
 
-/// Pure mapping from a `Command::status()` result onto [`StepOutcome`].
+/// Pure mapping from how a command ended onto [`StepOutcome`].
 pub fn classify_status(status: std::io::Result<std::process::ExitStatus>) -> StepOutcome {
     match status {
         Ok(s) if s.success() => StepOutcome::Succeeded,
         Ok(s) => StepOutcome::Failed { code: s.code() },
+        Err(late) if late.kind() == std::io::ErrorKind::TimedOut => StepOutcome::DidNotEnd,
         Err(_) => StepOutcome::SpawnFailed,
     }
+}
+
+fn status_of(command: Command) -> std::io::Result<std::process::ExitStatus> {
+    crate::process::output(command, crate::process::QUESTION).map(|said| said.status)
 }
 
 /// Run a single command step and emit a structured tracing event for
@@ -54,13 +61,13 @@ pub fn classify_status(status: std::io::Result<std::process::ExitStatus>) -> Ste
 /// chain steps and short-circuit on failure.  Without this every
 /// `RealOps::activate` / `deactivate` step would silently swallow
 /// failures of systemctl / launchctl / schtasks.
-fn run_step(op: &'static str, step: &'static str, mut cmd: Command) -> StepOutcome {
+fn run_step(op: &'static str, step: &'static str, cmd: Command) -> StepOutcome {
     let started = std::time::Instant::now();
-    let status = cmd.status();
+    let status = status_of(cmd);
     let elapsed_ms = started.elapsed().as_millis() as u64;
-    // Capture the spawn error's text before `classify_status` consumes the
+    // Capture the error's text before `classify_status` consumes the
     // result and drops it; a SpawnFailed otherwise loses its root cause.
-    let spawn_error = match &status {
+    let error = match &status {
         Err(e) => Some(e.to_string()),
         Ok(_) => None,
     };
@@ -91,8 +98,18 @@ fn run_step(op: &'static str, step: &'static str, mut cmd: Command) -> StepOutco
                 op,
                 step,
                 elapsed_ms,
-                error = spawn_error.as_deref().unwrap_or("unknown"),
+                error = error.as_deref().unwrap_or("unknown"),
                 "service step could not be spawned (tool missing on PATH?)"
+            );
+        }
+        StepOutcome::DidNotEnd => {
+            warn!(
+                target: TRACE_TARGET,
+                op,
+                step,
+                elapsed_ms,
+                error = error.as_deref().unwrap_or("unknown"),
+                "service step did not end; killed"
             );
         }
     }
@@ -222,12 +239,9 @@ impl LegacyOps for RealOps {
     fn registered(&self) -> bool {
         #[cfg(target_os = "windows")]
         {
-            crate::process::command("schtasks")
-                .args(["/Query", "/TN", TASK_NAME])
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .status()
-                .is_ok_and(|s| s.success())
+            let mut schtasks = crate::process::command("schtasks");
+            schtasks.args(["/Query", "/TN", TASK_NAME]);
+            status_of(schtasks).is_ok_and(|status| status.success())
         }
         #[cfg(not(target_os = "windows"))]
         {
@@ -424,23 +438,18 @@ mod tests {
     fn classify_status_recognises_zero_exit_as_succeeded() {
         // Spawn the running test binary with `--list` (the cargo test
         // harness accepts it and exits 0).
-        let status = crate::process::command(std::env::current_exe().unwrap())
-            .arg("--list")
-            .stdout(std::process::Stdio::null())
-            .status();
-        assert_eq!(classify_status(status), StepOutcome::Succeeded);
+        let mut listing = crate::process::command(std::env::current_exe().unwrap());
+        listing.arg("--list");
+        assert_eq!(classify_status(status_of(listing)), StepOutcome::Succeeded);
     }
 
     #[test]
     fn classify_status_recognises_non_zero_exit_as_failed() {
         // The cargo test harness rejects an unknown long flag with a
         // non-zero exit.
-        let status = crate::process::command(std::env::current_exe().unwrap())
-            .arg("--definitely-not-a-real-flag-zzzqx")
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status();
-        match classify_status(status) {
+        let mut refused = crate::process::command(std::env::current_exe().unwrap());
+        refused.arg("--definitely-not-a-real-flag-zzzqx");
+        match classify_status(status_of(refused)) {
             StepOutcome::Failed { .. } => {}
             other => panic!("expected Failed, got {other:?}"),
         }
@@ -448,9 +457,20 @@ mod tests {
 
     #[test]
     fn classify_status_recognises_spawn_failure() {
-        let status =
-            crate::process::command("definitely-not-on-path-zzzqxq-studio-worker").status();
-        assert_eq!(classify_status(status), StepOutcome::SpawnFailed);
+        let absent = crate::process::command("definitely-not-on-path-zzzqxq-studio-worker");
+        assert_eq!(classify_status(status_of(absent)), StepOutcome::SpawnFailed);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn classify_status_recognises_a_step_that_does_not_end() {
+        let mut hung = crate::process::command("sleep");
+        hung.arg("30");
+        let late = crate::process::output(hung, std::time::Duration::from_millis(50));
+        assert_eq!(
+            classify_status(late.map(|said| said.status)),
+            StepOutcome::DidNotEnd
+        );
     }
 
     #[test]

@@ -71,9 +71,9 @@ fn read_os_identifier() -> std::io::Result<String> {
 
 #[cfg(target_os = "macos")]
 fn read_os_identifier() -> std::io::Result<String> {
-    let output = crate::process::command("ioreg")
-        .args(["-rd1", "-c", "IOPlatformExpertDevice"])
-        .output()?;
+    let mut ioreg = crate::process::command("ioreg");
+    ioreg.args(["-rd1", "-c", "IOPlatformExpertDevice"]);
+    let output = crate::process::output(ioreg, crate::process::QUESTION)?;
     platform_uuid_from_ioreg(&String::from_utf8_lossy(&output.stdout))
         .ok_or_else(|| std::io::Error::other("ioreg reported no IOPlatformUUID"))
 }

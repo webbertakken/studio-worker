@@ -138,8 +138,10 @@ pub fn write_program(path: &std::path::Path, script: &str) {
     let text = path.with_file_name(format!("{name}.text"));
     let part = path.with_file_name(format!("{name}.part"));
     std::fs::write(&text, script).expect("script");
-    let copied = crate::process::command("cp").arg(&text).arg(&part).status();
-    assert!(copied.expect("cp").success(), "{name} was not copied");
+    let mut cp = crate::process::command("cp");
+    cp.arg(&text).arg(&part);
+    let copied = crate::process::output(cp, crate::process::QUESTION).expect("cp");
+    assert!(copied.status.success(), "{name} was not copied");
     std::fs::set_permissions(&part, std::fs::Permissions::from_mode(0o755)).expect("mode");
     std::fs::rename(&part, path).expect("rename");
 }
@@ -148,8 +150,8 @@ pub fn write_program(path: &std::path::Path, script: &str) {
 pub struct FixedProbe(pub f32);
 
 impl crate::admission::MemoryProbe for FixedProbe {
-    fn free_gib(&self) -> Option<f32> {
-        Some(self.0)
+    fn free_gib(&self) -> Result<Option<f32>, crate::admission::NoAnswer> {
+        Ok(Some(self.0))
     }
     fn total_gib(&self) -> Option<f32> {
         Some(24.0)

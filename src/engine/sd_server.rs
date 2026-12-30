@@ -659,18 +659,15 @@ fn read_lines(
     std::thread::Builder::new()
         .name(name.into())
         .spawn(move || {
-            use std::io::BufRead;
-            for line in std::io::BufReader::new(stream)
-                .lines()
-                .map_while(Result::ok)
-            {
+            crate::process::stream::each_line(stream, |line| {
                 debug!(target: TRACE_TARGET, op = "server", line = %line, "sd-server");
                 let mut tail = tail.lock();
                 if tail.len() == STDERR_TAIL_LINES {
                     tail.pop_front();
                 }
-                tail.push_back(line);
-            }
+                tail.push_back(line.to_string());
+                true
+            });
         })
         .context("spawning an sd-server output reader")?;
     Ok(())
@@ -703,8 +700,7 @@ impl ServerProcess for ChildServer {
 
     #[cfg_attr(coverage_nightly, coverage(off))]
     fn kill(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        crate::process::kill(&mut self.child);
     }
 }
 

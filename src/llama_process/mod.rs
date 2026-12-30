@@ -420,8 +420,7 @@ impl LlamaProcess {
                             pid = self.child.id(),
                             "llama process did not answer a cancel in time; killing it"
                         );
-                        let _ = self.child.kill();
-                        let status = self.child.wait().ok();
+                        let status = crate::process::kill(&mut self.child);
                         self.ended = Some(status.map_or_else(|| "killed".into(), describe_exit));
                         return Err(LlamaProcessError::Unresponsive);
                     }
@@ -433,11 +432,10 @@ impl LlamaProcess {
 
     /// The process's stdout closed mid-request: reap it, collect its last stderr lines.
     fn end(&mut self, mut reasons: Reasons) -> LlamaProcessError {
-        let exit = match wait_for(&mut self.child, self.timing.stop_grace) {
+        let exit = match crate::process::ended_within(&mut self.child, self.timing.stop_grace) {
             Some(status) => describe_exit(status),
             None => {
-                let _ = self.child.kill();
-                let _ = self.child.wait();
+                crate::process::kill(&mut self.child);
                 "killed after its output closed".into()
             }
         };
@@ -486,11 +484,10 @@ impl Drop for LlamaProcess {
             return;
         }
         self.stdin.take();
-        let how = match wait_for(&mut self.child, self.timing.stop_grace) {
+        let how = match crate::process::ended_within(&mut self.child, self.timing.stop_grace) {
             Some(status) => format!("exited ({})", describe_exit(status)),
             None => {
-                let _ = self.child.kill();
-                let _ = self.child.wait();
+                crate::process::kill(&mut self.child);
                 "killed: it had not exited after its stdin closed".into()
             }
         };
@@ -544,18 +541,6 @@ fn read_lines(pipe: impl Read + Send + 'static, stderr: bool, tx: Sender<Line>) 
             Line::StdoutClosed
         });
     });
-}
-
-/// Poll `child` until it exits or `grace` passes.
-fn wait_for(child: &mut Child, grace: Duration) -> Option<ExitStatus> {
-    let deadline = Instant::now() + grace;
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) => return Some(status),
-            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
-            _ => return None,
-        }
-    }
 }
 
 /// `signal 6, SIGABRT` or `exit code 3`.

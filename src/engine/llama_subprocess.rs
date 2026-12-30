@@ -15,6 +15,8 @@
 //! `llama-cpp-2` backend.
 
 use std::path::{Path, PathBuf};
+#[cfg(any(target_os = "windows", test))]
+use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
 use tracing::info;
@@ -224,6 +226,11 @@ pub fn provision(models_root: &Path) -> Result<PathBuf> {
     }
 }
 
+/// The longest one chat may take before `llama-cli` is killed: on a hung GPU it never ends, and its job
+/// holds the worker's slot.  The slowest chats of 2026 took 3 minutes.  Safe range 10..=44 minutes.
+#[cfg(any(target_os = "windows", test))]
+const RUN_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+
 /// Subprocess-`llama-cli` LLM engine (Windows).
 #[cfg(any(target_os = "windows", test))]
 pub struct LlamaSubprocessEngine {
@@ -257,10 +264,10 @@ impl LlamaSubprocessEngine {
         let model_path = self.ensure_model(model, source)?;
         let prompt = prompt_from_params(&params);
         let argv = build_argv(&model_path, &prompt, &params);
-        let output = crate::process::command(&binary)
-            .args(&argv)
-            .output()
-            .with_context(|| format!("spawning {}", binary.display()))?;
+        let mut command = crate::process::command(&binary);
+        command.args(&argv);
+        let output = crate::process::output(command, RUN_TIMEOUT)
+            .with_context(|| format!("running {}", binary.display()))?;
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
             let last = stderr.lines().last().unwrap_or("");

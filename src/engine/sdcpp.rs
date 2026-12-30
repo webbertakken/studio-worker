@@ -37,6 +37,7 @@ use crate::engine::sd_server::{EditBase, WarmEdit};
 use crate::engine::{sd_provision, sd_server};
 use crate::engine::{Engine, EngineCapabilities};
 use crate::job_input;
+use crate::process::stream::{self, Ended, Pipe};
 use crate::types::{ImageParams, ModelFileRole, ModelSource, Task, TaskKind, TaskResult};
 use anyhow::{anyhow, bail, Context, Result};
 use parking_lot::Mutex;
@@ -44,8 +45,14 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use tracing::{debug, info, warn};
+
+/// The longest `sd-cli` may take for one picture before it is killed: on a hung GPU it never ends, and
+/// its job holds the worker's slot.  Evidence: a card short of memory took 20 to 28 minutes for each
+/// picture; one that takes 1.6 minutes hung for 175, and 111 jobs were turned away.  Safe range
+/// 45..=120 minutes.
+const RUN_TIMEOUT: Duration = Duration::from_secs(60 * 60);
 
 /// How far an init image is noised when the job does not say: `sd-cli`'s own default.
 const DEFAULT_STRENGTH: f32 = 0.75;
@@ -370,27 +377,8 @@ impl SdCppEngine {
         );
 
         let started = Instant::now();
-        let output = cmd
-            .output()
-            .with_context(|| format!("running {}", sd_cli.display()))?;
+        run_sd_cli(cmd, model, RUN_TIMEOUT)?;
         let elapsed_ms = started.elapsed().as_millis() as u64;
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            warn!(
-                target: TRACE_TARGET,
-                op = "spawn",
-                model,
-                elapsed_ms,
-                exit = ?output.status.code(),
-                stderr = %stderr,
-                "sd-cli failed"
-            );
-            bail!(
-                "sd-cli exited with {:?}: {}",
-                output.status.code(),
-                stderr.lines().last().unwrap_or("(no stderr)")
-            );
-        }
 
         let bytes = std::fs::read(&out_path)
             .with_context(|| format!("reading sd-cli output at {}", out_path.display()))?;
@@ -408,6 +396,43 @@ impl SdCppEngine {
             ext: out_ext,
         })
     }
+}
+
+/// Run `sd_cli` to its end, `timeout` at most: `Ok` once it exited 0.  An error says how it ended
+/// and its last error line, or the last thing it said.
+fn run_sd_cli(sd_cli: Command, model: &str, timeout: Duration) -> Result<()> {
+    let program = sd_cli.get_program().to_owned();
+    let started = Instant::now();
+    let mut last_error = None;
+    let ended = stream::run(sd_cli, timeout, |pipe, line| {
+        debug!(target: TRACE_TARGET, op = "output", "{line}");
+        if pipe == Pipe::Stderr {
+            last_error = Some(line.to_string());
+        }
+    })
+    .with_context(|| format!("running {}", program.display()))?;
+    let (how, tail) = match ended {
+        Ended::Exited { status, .. } if status.success() => return Ok(()),
+        Ended::Exited { status, tail } => (stream::describe(&status), tail),
+        Ended::TimedOut { tail } | Ended::Stopped { tail } => (
+            format!("no picture after {} min, killed", timeout.as_secs() / 60),
+            tail,
+        ),
+    };
+    warn!(
+        target: TRACE_TARGET,
+        op = "spawn",
+        model,
+        elapsed_ms = started.elapsed().as_millis() as u64,
+        how,
+        output = %tail,
+        "sd-cli failed"
+    );
+    let said = last_error
+        .as_deref()
+        .or_else(|| tail.lines().last())
+        .unwrap_or("it said nothing");
+    bail!("sd-cli failed ({how}): {said}")
 }
 
 /// Map a requested image extension onto one `sd-cli` can encode, defaulting to
@@ -1178,6 +1203,53 @@ mod tests {
             .dispatch_with_source("anything", task, &source)
             .unwrap_err();
         assert!(err.to_string().contains("cannot serve audio_tts"));
+    }
+
+    #[cfg(unix)]
+    fn sd_cli(script: &str) -> Command {
+        let mut command = crate::process::command("sh");
+        command.args(["-c", script]);
+        command
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_picture_says_how_sd_cli_ended_and_its_last_error() {
+        let failure = |script: &str| {
+            run_sd_cli(sd_cli(script), "flux", RUN_TIMEOUT)
+                .unwrap_err()
+                .to_string()
+        };
+        assert!(run_sd_cli(sd_cli("echo done"), "flux", RUN_TIMEOUT).is_ok());
+        assert_eq!(
+            failure("echo sampling; echo 'out of device memory' >&2; exit 1"),
+            "sd-cli failed (exit 1): out of device memory"
+        );
+        assert_eq!(
+            failure("echo loading the weights; kill -9 $$"),
+            "sd-cli failed (killed by signal 9): loading the weights"
+        );
+        assert_eq!(failure("exit 2"), "sd-cli failed (exit 2): it said nothing");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_picture_that_never_ends_is_given_up() {
+        let started = Instant::now();
+        let hung = sd_cli("echo 'step 3 of 20'; exec sleep 30");
+        let why = run_sd_cli(hung, "flux", Duration::from_millis(300)).unwrap_err();
+        assert_eq!(
+            why.to_string(),
+            "sd-cli failed (no picture after 0 min, killed): step 3 of 20"
+        );
+        assert!(started.elapsed() < Duration::from_secs(20));
+    }
+
+    #[test]
+    fn a_missing_sd_cli_is_named() {
+        let missing = crate::process::command("/no/such/sd-cli");
+        let why = run_sd_cli(missing, "flux", RUN_TIMEOUT).unwrap_err();
+        assert_eq!(why.to_string(), "running /no/such/sd-cli");
     }
 
     // The legacy `dispatch_requires_model_source` test is gone: the

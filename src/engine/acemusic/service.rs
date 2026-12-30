@@ -817,14 +817,7 @@ fn read_lines(
     std::thread::Builder::new()
         .name(name.into())
         .spawn(move || {
-            use std::io::BufRead;
-            for line in std::io::BufReader::new(stream)
-                .lines()
-                .map_while(Result::ok)
-            {
-                if line.trim().is_empty() {
-                    continue;
-                }
+            crate::process::stream::each_line(stream, |line| {
                 if line.contains("Launch configuration")
                     || line.contains("ERROR")
                     || line.contains("Error")
@@ -837,8 +830,9 @@ fn read_lines(
                 if tail.len() == TAIL_LINES {
                     tail.pop_front();
                 }
-                tail.push_back(line);
-            }
+                tail.push_back(line.to_string());
+                true
+            });
         })
         .context("spawning a music service output reader")?;
     Ok(())
@@ -885,9 +879,8 @@ impl ServiceProcess for ChildService {
                 }
             }
             #[cfg(not(target_os = "linux"))]
-            let _ = self.child.kill();
+            crate::process::kill(&mut self.child);
         }
-        let _ = self.child.wait();
     }
 }
 

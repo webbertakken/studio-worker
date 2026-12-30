@@ -61,6 +61,26 @@ console window of its own, so every child process is built by `crate::process`:
 - `clippy.toml` disallows `std::process::Command::new` everywhere else; `cargo clippy` fails on a
   new raw spawn.
 
+## A program that hangs never holds the worker
+
+A program stuck in a GPU driver (`nvidia-smi`, `sd-cli`) never ends, and a kill reaches it only once
+the driver lets go. The worker therefore waits for no program without a limit:
+
+- `process::output(command, patience)` answers a program's output, or `TimedOut` once it has killed it.
+  A program that answers one question gets 60 s (`QUESTION`).
+- `process::stream::run(command, timeout, on_line)` does the same for a job's program, and hands over
+  its lines as they come. Each engine has its own limit (`RUN_TIMEOUT`): a picture by `sd-cli` 60
+  minutes, a chat by `llama-cli` 30, the installer of an update 40.
+- `process::kill(child)` waits 5 s (`KILL_GRACE`) for a killed program to be gone, then goes on without
+  it and logs `op="kill"`.
+- `process::stream::each_line` reads what a program says to the end. Bytes that are no UTF-8 are
+  replaced: a reader that stops at one closes the pipe, which ends the program at its next word.
+- `clippy.toml` disallows `Command::output`, `Command::status`, `Child::wait` and
+  `Child::wait_with_output`, which wait without a limit.
+
+A GPU that does not say within 10 s how much memory is free gets no job:
+[admission](model-lifecycle.md#admission).
+
 ## Registration never stops local serving
 
 - The local API, model host and stream listener start before the registration gate.
@@ -643,4 +663,5 @@ selects a job once it shows up, for screenshots and headless inspection.
 | `tally` / `load` / `save` | `studio_worker::job_tally` | a studio job counted; the tally file recovered or could not be saved |
 | `start` / `restart` / `process_died` / `stop` / `cancel` / `output` | `studio_worker::llama_process` | a [llama process](../engines/llama.md#llama-process) started, ended, or wrote outside its protocol |
 | `lending` | `studio_worker::lending` | [lending to a Spinner](lend-to-spinner.md) went on, failed or ended |
+| `kill` | `studio_worker::process` | a killed program was not gone in time; the worker went on without it |
 | `memory_ceiling` | `studio_worker::memory_ceiling` | the ceiling in effect at start, the scope's limits set, the launcher unusable |

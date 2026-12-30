@@ -9,8 +9,8 @@ use serde::{Deserialize, Serialize};
 
 use super::error::TorchError;
 use super::provision::{Environment, Provisioner};
-use super::stream::{self, Ended, Pipe};
 use super::TRACE_TARGET;
+use crate::process::stream::{self, Ended, Pipe};
 
 /// The runner's Python files, embedded so a worker carries the version it was built with.
 pub const FILES: [(&str, &str); 22] = [
