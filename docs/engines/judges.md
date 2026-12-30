@@ -8,6 +8,23 @@ Implemented in [`src/audio_judge.rs`](../../src/audio_judge.rs), [`src/engine/to
 [`python/pipelines/`](../../python/pipelines/) (`hearing.py`, `asking.py`, `ears.py`, `takes.py`, `counting.py`,
 `measuring.py`, and one file a judge).
 
+## The judges
+
+| Judge | Pipeline | For | Weights | Licence |
+| --- | --- | --- | --- | --- |
+| Counting judge, the default for both | `counting_judge` | sounds, songs | none beside what every hearing counts with | Apache-2.0 (CLAP2), CC BY 4.0 (Audiobox Aesthetics, PAM's numbers) |
+| Qwen2.5-Omni 7B, its thinker alone | `qwen25_omni_judge` | sounds, songs | 19.9 GB | Apache-2.0 |
+| AnyAudio-Judge 7B | `anyaudio_judge` | sounds | 17.9 GB | Apache-2.0 |
+| MOSS-Audio 8B Instruct | `moss_audio_judge` | sounds | 18.1 GB | Apache-2.0 |
+| MOSS-Music 8B Instruct | `moss_music_judge` | songs | 18.1 GB | Apache-2.0 |
+
+- Every hearing downloads CLAP2 L and Audiobox Aesthetics once, about 1.8 GB. A talking judge downloads its weights on
+  top, on the first hearing that asks for it.
+- MOSS-Audio's own repository holds no model code, and its code on GitHub names no licence. It has the shape of
+  MOSS-Music, so both run on the code MOSS-Music's repository carries under Apache-2.0.
+- No weights with a non-commercial licence are used: Music Flamingo, Audio Flamingo, SongEval, MuQ, MERT, CMI-RM and
+  TuneJury's main head are out.
+
 ## Terms
 
 | Term | Meaning |
@@ -110,6 +127,25 @@ In every hearing, whichever judge holds it, two models count:
 The language model of a talking judge is loaded at 4 bits (`common.four_bits`: NF4, computed in BF16); its ears stay as
 they are. On 224 hearings of Qwen2.5-Omni the answers of 4 and 8 bits correlated at 0.98 and ranked the takes as well,
 at 8.1 GiB instead of 10.8 and in less than half the time.
+
+## Measured
+
+On an RTX 4090 shared with other programs, on a busy machine, through `POST /judge`:
+
+| | Counting judge | Qwen2.5-Omni |
+| --- | --- | --- |
+| Peak of its own device memory | 2.3 GiB | 9.1 GiB |
+| Of the card in all, with its CUDA context | about 4.2 GiB | |
+| Budget (`maxVramGib`: peak plus 0.8) | 3.1 | 9.9 |
+| Start, until the first sound is heard | 32 s | about 60 s |
+| 24 sounds, warm | 15 s | |
+| 64 sounds, warm | 46 s | |
+| 20 songs of 3 minutes, warm | 144 s, two thirds of it `measured` | |
+
+- On a processor with four threads a sound takes the counting judge about 1.1 s, most of it Audiobox, and a song of
+  three minutes 44 s. The engine runs on an NVIDIA card alone.
+- Very short sounds are handed over as they are. With a second of silence after them, or three times with gaps,
+  Qwen2.5-Omni ranked them worse (on the cases the benchmark keeps aside for such choices).
 
 ## The warm judge
 
