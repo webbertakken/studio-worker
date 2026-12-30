@@ -82,6 +82,7 @@ Beside every judge that talks, two models count:
 | `music.bpm` | the tempo, from what starts and comes back a beat later; null under a sureness of 0.25, 1 being a metronome |
 | `music.key` | the key whose profile (Krumhansl and Kessler) correlates best with what sounds; null under 0.6 |
 | `music.loudest`, `music.softest` | LUFS of its loud and soft passages: the 95th and the 10th place of windows of 3 s |
+| `music.shape` | 200 whole numbers of 0 to 100: the loudest sample in each of 200 equal parts, against the loudest of all |
 | `music.seam` | how many dB its last and its first 50 ms differ |
 
 - Silence reads -120 dB: JSON has no minus infinity.

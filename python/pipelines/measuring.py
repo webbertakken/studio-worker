@@ -23,6 +23,9 @@ STARTS_WITHIN = 50.0
 HIGH_HERTZ = 8_000
 # Softer than this under the whole is nothing: what a resampler or 16 bits leave.
 HIGH_NOTHING = 80.0
+# The picture of a song: so many equal parts, the loudest of all being SHAPE_TOP.
+SHAPE_PARTS = 200
+SHAPE_TOP = 100
 # Tempo and key are read at this rate, a frame every 10 ms.
 MUSIC_RATE = 22_050
 MUSIC_WINDOW = 2048
@@ -166,6 +169,17 @@ def _key(spectra, frequencies):
     return key, float(sure)
 
 
+def _shape(size):
+    """The loudest sample in each of SHAPE_PARTS equal parts, against the loudest of all."""
+    loudest = size.max(axis=1)
+    edges = np.linspace(0, len(loudest), SHAPE_PARTS + 1).astype(int)
+    # A song shorter than its parts lends a part the sample it falls on.
+    peaks = np.array([loudest[min(start, len(loudest) - 1):max(end, start + 1)].max()
+                      for start, end in zip(edges[:-1], edges[1:])])
+    top = peaks.max()
+    return [0] * SHAPE_PARTS if top == 0 else np.round(peaks / top * SHAPE_TOP).astype(int).tolist()
+
+
 def measure(channels, rate, subject):
     """`channels` is samples by channels, as the file holds them."""
     channels = channels.astype(np.float64)
@@ -191,6 +205,7 @@ def measure(channels, rate, subject):
             "loudest": round(float(np.percentile(passages, 95)), 2),
             "softest": round(float(np.percentile(passages, 10)), 2),
             "seam": round(abs(last - first), 2),
+            "shape": _shape(size),
         }
     return {
         "seconds": round(len(channels) / rate, 3),

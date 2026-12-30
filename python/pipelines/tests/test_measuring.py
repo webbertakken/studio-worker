@@ -115,6 +115,13 @@ class Music(unittest.TestCase):
         said = measured(np.concatenate([tone(20, gain=0.01), tone(20, gain=0.1)]), "music")["music"]
         self.assertAlmostEqual(said["loudest"] - said["softest"], 20, delta=0.5)
 
+    def test_the_shape_is_the_loudest_of_each_part(self):
+        shape = measured(np.concatenate([tone(5, gain=0.25), tone(5, gain=0.5)]), "music")["music"]["shape"]
+        self.assertEqual(len(shape), 200)
+        self.assertEqual((shape[0], shape[99], shape[100], shape[199]), (50, 50, 100, 100))
+        self.assertEqual(measured(silent(4), "music")["music"]["shape"], [0] * 200)
+        self.assertEqual(len(measuring._shape(np.ones((7, 1)))), 200)
+
     def test_the_seam_of_a_loop(self):
         self.assertLess(measured(tone(5), "music")["music"]["seam"], 0.1)
         fading = tone(5) * np.linspace(1, 0.01, 5 * RATE)

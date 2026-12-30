@@ -14,6 +14,8 @@ EARS_RATE = 16_000
 MOST_SECONDS = 290
 # How a very short sound is handed over (docs/engines/judges.md, "What a judge is handed").
 SHORT_FORM = "plain"
+# More threads only wait for one another where other programs keep the processor busy.
+THREADS = 4
 
 
 def _verdict(take_id, answers, counted, measured):
@@ -52,6 +54,7 @@ def hold(judge, task, counting, ears, stage):
     stage("listen")
     silence, _ = _answers(ears, _wave_for_ears(takes.silence(EARS_RATE), EARS_RATE), questions)
     for take in task["takes"]:
+        began = time.monotonic()
         try:
             if take.get("failed"):
                 raise takes.Unreadable(take["failed"])
@@ -62,9 +65,15 @@ def hold(judge, task, counting, ears, stage):
             continue
         wave = takes.prepared(channels, rate)
         ear = _wave_for_ears(wave, rate)
+        read = time.monotonic()
         answers, _ = _answers(ears, ear, questions)
-        verdict = _verdict(take["id"], answers, counting.count(wave, rate, task["captions"]),
-                           measuring.measure(channels, rate, task["subject"]))
+        answered = time.monotonic()
+        counted = counting.count(wave, rate, task["captions"])
+        ended = time.monotonic()
+        verdict = _verdict(take["id"], answers, counted, measuring.measure(channels, rate, task["subject"]))
+        common.log(f"take {take['id']!r}: {len(channels) / rate:.1f} s of sound; read {read - began:.2f} s, "
+                   f"asked {answered - read:.2f}, counted {ended - answered:.2f}, "
+                   f"measured {time.monotonic() - ended:.2f}")
         verdicts.append(verdict)
         waves[take["id"]] = ear
 
@@ -86,8 +95,11 @@ def hold(judge, task, counting, ears, stage):
 
 def run(judge, request, stage, load_ears):
     """A judge's whole run: its models, the hearing, the answer written to the request's output."""
+    import torch
+
     from . import counting
 
+    torch.set_num_threads(THREADS)
     stage("load")
     ears = common.kept(judge, load_ears)
     counts = common.kept("counting", counting.Counting)

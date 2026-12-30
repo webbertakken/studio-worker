@@ -31,6 +31,8 @@ pub const MAX_SONGS: usize = 24;
 pub const MAX_NOTES: u32 = 24;
 /// Bytes of a take's print: the sound's embedding, one signed byte a dimension.
 pub const PRINT_BYTES: usize = 512;
+/// Equal parts of a song its shape is drawn from.
+pub const SHAPE_PARTS: usize = 200;
 
 /// A hearing no judge can hold, however often it is tried: a permanent failure.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -114,6 +116,8 @@ pub struct MeasuredMusic {
     pub softest: f64,
     /// How far its last and its first 50 ms differ.
     pub seam: f64,
+    /// The loudest sample in each of [`SHAPE_PARTS`] equal parts, 0 to 100 against the loudest of all.
+    pub shape: Vec<u8>,
 }
 
 impl Verdict {
@@ -261,6 +265,13 @@ pub fn check_hearing(hearing: &Hearing, params: &AudioJudgeParams) -> Result<(),
         };
         let what = format!("take {:?}", heard.id);
         answers_all(&what, &heard.answers)?;
+        if let Some(music) = &heard.measured.music {
+            if music.shape.len() != SHAPE_PARTS || music.shape.iter().any(|loud| *loud > 100) {
+                return Err(format!(
+                    "{what} has a shape that is not {SHAPE_PARTS} numbers of 0 to 100"
+                ));
+            }
+        }
         let print = base64::engine::general_purpose::STANDARD
             .decode(&heard.print)
             .map_err(|e| format!("{what} has an unreadable print: {e}"))?;
@@ -372,6 +383,9 @@ fn synthetic_measures(bytes: &[u8], subject: JudgeSubject) -> Measured {
             loudest: -12.0,
             softest: -24.0,
             seam: 6.0 * of("seam"),
+            shape: (0..SHAPE_PARTS)
+                .map(|part| (100.0 * of(&format!("shape {part}"))).round() as u8)
+                .collect(),
         }),
     }
 }
@@ -532,6 +546,14 @@ mod tests {
             assert!(measured["music"][field].is_number(), "{field}");
         }
         assert_eq!(measured["music"]["key"], "C major");
+        assert_eq!(measured["music"]["shape"].as_array().unwrap().len(), 200);
+        let mut said = synthetic(&params).unwrap();
+        check_hearing(&said, &params).unwrap();
+        let Verdict::Heard(first) = &mut said.takes[0] else {
+            unreachable!()
+        };
+        first.measured.music.as_mut().unwrap().shape.pop();
+        assert!(check_hearing(&said, &params).unwrap_err().contains("shape"));
     }
 
     #[test]
