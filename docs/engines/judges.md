@@ -116,6 +116,9 @@ On an RTX 4090 shared with other programs, on a busy machine, through `POST /jud
 | First hearing on a machine: downloads | 3.7 GB of packages and 1.8 GB of weights |
 | Disk | 6.4 GB for the environment and 1.8 GB for the weights |
 
+- Beside a warm picture model (FLUX.2 klein 4B, held by a second worker on the same card), with the machine's
+  processor full of other work: the first sound after 55 s, 64 sounds in 13 s, 5 songs in 14 s. The judge added 2.9 GiB
+  to the card once done, and a picture then took 1.2 s, as before it.
 - Takes are read, levelled and measured four at a time beside the hearing: a song's `measured` takes a core about 2.7 s.
 - Admission asks for the main memory too (`torch::judge_host_gib`), so a judge is refused where it would push the
   machine into swap.
