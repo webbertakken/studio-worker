@@ -172,6 +172,9 @@ mod tests {
         use crate::test_support::write_program;
         use std::time::Instant;
 
+        /// Waits for the file `go` beside the stand-in, or for the end of a test that never made it.
+        const UNTIL_GO: &str = r#"here=$(dirname "$0"); while [ -d "$here" ] && [ ! -e "$here/go" ]; do sleep 0.01; done"#;
+
         fn stand_in(script: &str) -> (tempfile::TempDir, Readings, Told) {
             let dir = tempfile::tempdir().unwrap();
             let program = dir.path().join("powershell");
@@ -216,8 +219,7 @@ mod tests {
 
         #[test]
         fn a_reading_is_told_before_the_next_is_taken() {
-            let (dir, readings, told) =
-                stand_in("echo first; while [ ! -e \"$(dirname \"$0\")/go\" ]; do sleep 0.01; done; echo second");
+            let (dir, readings, told) = stand_in(&format!("echo first; {UNTIL_GO}; echo second"));
             readings.go_on();
             assert_eq!(
                 told_within_10_s(&told, 1),
@@ -230,7 +232,7 @@ mod tests {
         #[test]
         fn one_series_is_taken_at_a_time_and_another_after_it() {
             let (dir, readings, told) =
-                stand_in("echo \"$LENDING_READINGS\"; while [ ! -e \"$(dirname \"$0\")/go\" ]; do sleep 0.01; done");
+                stand_in(&format!("echo \"$LENDING_READINGS\"; {UNTIL_GO}"));
             readings.go_on();
             readings.go_on();
             assert_eq!(told_within_10_s(&told, 1), [("info".into(), "12".into())]);
