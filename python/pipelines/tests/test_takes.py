@@ -58,19 +58,5 @@ class Silence(unittest.TestCase):
         np.testing.assert_array_equal(room, takes.silence(RATE))
 
 
-class Formed(unittest.TestCase):
-    def test_a_short_take_takes_each_form(self):
-        wave = tone(0.2)
-        seconds = {form: len(takes.formed(wave, RATE, form)) / RATE for form in takes.FORMS}
-        self.assertEqual(seconds, {"plain": 0.2, "tail": 1.2, "thrice": 1.6})
-
-    def test_a_longer_take_stays_as_it_is(self):
-        self.assertEqual(len(takes.formed(tone(1), RATE, "thrice")), RATE)
-
-    def test_an_unknown_form_is_refused(self):
-        with self.assertRaises(ValueError):
-            takes.formed(tone(1), RATE, "backwards")
-
-
 if __name__ == "__main__":
     unittest.main()

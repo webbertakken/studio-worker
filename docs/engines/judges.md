@@ -5,28 +5,20 @@ the engine `torch` ([torch](torch.md)), one pipeline a judge. The studio weighs 
 answers. The contract is the studio's `docs/specs/009-generation/audio-judges.md`.
 
 Implemented in [`src/audio_judge.rs`](../../src/audio_judge.rs), [`src/engine/torch/`](../../src/engine/torch/) and
-[`python/pipelines/`](../../python/pipelines/) (`hearing.py`, `asking.py`, `ears.py`, `takes.py`, `counting.py`,
-`measuring.py`, and one file a judge).
+[`python/pipelines/`](../../python/pipelines/) (`counting_judge.py`, `hearing.py`, `asking.py`, `takes.py`,
+`counting.py`, `measuring.py`, `public_sounds.py`).
 
-## The judges
+## The judge
 
-| Judge | Pipeline | For | Weights | Licence |
-| --- | --- | --- | --- | --- |
-| Counting judge, the default for both | `counting_judge` | sounds, songs | none beside what every hearing counts with | Apache-2.0 (CLAP2), CC BY 4.0 (Audiobox Aesthetics, PAM's numbers) |
-| Qwen2.5-Omni 7B, its thinker alone | `qwen25_omni_judge` | sounds, songs | 19.9 GB | Apache-2.0 |
-| AnyAudio-Judge 7B | `anyaudio_judge` | sounds | 17.9 GB | Apache-2.0 |
-| MOSS-Audio 8B Instruct | `moss_audio_judge` | sounds | 18.1 GB | Apache-2.0 |
-| MOSS-Music 8B Instruct | `moss_music_judge` | songs | 18.1 GB | Apache-2.0 |
+The one judge is `counting-judge`, for sounds and for songs. It holds no language model: CLAP2 L compares a take with
+statements, and Audiobox Aesthetics marks how it is made. Four chat models that hear (Qwen2.5-Omni 7B, AnyAudio-Judge 7B,
+MOSS-Audio 8B, MOSS-Music 8B) were measured beside it by the studio's benchmark of judges and are not here: none beat it
+clearly on any suite, and Qwen2.5-Omni, the one measured in full, took four times its device memory.
 
-- Every hearing downloads CLAP2 L and Audiobox Aesthetics once, about 1.8 GB. A talking judge downloads its weights on
-  top, on the first hearing that asks for it.
-- MOSS-Audio's own repository holds no model code, and its code on GitHub names no licence. It has the shape of
-  MOSS-Music, so both run on the code MOSS-Music's repository carries under Apache-2.0.
-- No weights with a non-commercial licence are used: Music Flamingo, Audio Flamingo, SongEval, MuQ, MERT, CMI-RM and
-  TuneJury's main head are out.
-
-`counting-judge` is seeded in the local catalogue, switched on. Switched off there (`"enabled": false`, by `POST /models`
-or in `models.json`), this machine takes no hearing for it, from the studio either.
+- Weights: CLAP2 L (`laion/clap2-large-audioxl-s1B`, Apache-2.0) and Audiobox Aesthetics
+  (`facebook/audiobox-aesthetics`, CC BY 4.0), 1.8 GB together, downloaded by the first hearing.
+- It is seeded in the local catalogue, switched on. Switched off there (`"enabled": false`, by `POST /models` or in
+  `models.json`), this machine takes no hearing for it, from the studio either.
 
 ## Terms
 
@@ -36,11 +28,7 @@ or in `models.json`), this machine takes no hearing for it, from the studio eith
 | question | something to listen for that yes or no answers; it `wants` one of them |
 | answer | the probability of "yes", 0 to 1 |
 | silence | what the judge answers when nothing sounds, asked of a second of a faint room (-60 dBFS). It is sent for whoever reads the answers and taken off nothing |
-| talking judge | a chat model with ears: it answers in the odds of a word, and writes notes |
-| counting judge | CLAP2 alone: it answers by comparing, and writes nothing |
-| ears | the part of a talking judge that belongs to one model; everything else is shared |
 | print | a take's embedding as 512 signed bytes: near sounds have near prints |
-| notes | what the judge heard of a take, and the one change it proposes |
 
 ## The job
 
@@ -59,11 +47,12 @@ or in `models.json`), this machine takes no hearing for it, from the studio eith
 
 - One channel, cut to where it sounds: what lies 50 dB under its loudest 20 ms at either end goes, 20 ms stay.
 - One loudness: its sounding part at -23 dB under full scale, and no sample past 0.98. A sharp click stays softer.
-- 16 kHz, and at most 290 seconds of a song.
+- The whole take, at 32 kHz for CLAP2 and 16 kHz for Audiobox.
+- Nothing of the brief, of what a take was made from, or of its id.
 
-## The counting judge
+## How it answers
 
-`counting_judge` holds no language model. A question becomes the statement a yes stands for (`asking.statement`: "Is it a
+A question becomes the statement a yes stands for (`asking.statement`: "Is it a
 thud?" is "It is a thud."), and its answer is how much better CLAP2 finds that the statement fits this take than public
 recordings on average, over how far that wanders from one recording to the next, through a logistic curve. A half means
 that it fits the take as well as it fits any.
@@ -73,27 +62,11 @@ that it fits the take as well as it fits any.
 - They were counted from about 400 clips of sounds and 400 of music of PAM (Deshmukh and others, 2024,
   [Zenodo 10737388](https://zenodo.org/records/10737388), CC BY 4.0) by `scripts/public-sounds.py`, without the clips of
   the studio's benchmark. Another CLAP2 needs them counted again.
-- `heard` and `change` are always null.
-
-## How a talking judge is asked
-
-- Each take is heard once and kept in the model's cache. Each question is a short tail after it, cut off again, so no
-  question sees another and a long song is not heard twelve times.
-- An answer is read from the odds of the first word: every spelling of "yes" against every spelling of "no".
-- The judge never sees the brief while it answers. It is not told what a take was made from, nor a take's id.
-
-## Notes
-
-- A talking judge alone writes them, for the takes that meet their questions best, as many as the job asks.
-- The judge first describes what it hears, before it is shown the brief.
-- It is then given the brief and the question the take meets worst, and picks one of nine directions: length, attack,
-  tail, matter, room, pitch, brightness, density, nothing. The pick is read from the odds; one instruction follows.
-- `change` is `<direction>: <instruction>`, or the direction alone. Loudness is no direction, as every take is handed
-  over at one, and an instruction that speaks of it is dropped.
+- It writes no words: `heard` and `change` are null, however many `notes` a job asks for.
 
 ## What is counted
 
-In every hearing, whichever judge holds it, two models count:
+Two models count, in every hearing:
 
 - **CLAP2** (`laion/clap2-large-audioxl-s1B`): `likeness` is the mean cosine of the take and the captions; `print` is
   its embedding of 960 numbers folded into 512 by a fixed matrix of signs, which keeps likenesses within about 0.01.
@@ -124,12 +97,6 @@ In every hearing, whichever judge holds it, two models count:
 - Silence reads -120 dB: JSON has no minus infinity.
 - The two lines of sureness were set on 160 songs whose words say whether they have a beat: drones and beatless pieces
   lie mostly under 0.25. A tempo may still be half or double what a person taps.
-
-## Four bits
-
-The language model of a talking judge is loaded at 4 bits (`common.four_bits`: NF4, computed in BF16); its ears stay as
-they are. On 224 hearings of Qwen2.5-Omni the answers of 4 and 8 bits correlated at 0.98 and ranked the takes as well,
-at 8.1 GiB instead of 10.8 and in less than half the time.
 
 ## Measured
 

@@ -70,19 +70,10 @@ const KINDS: [TaskKind; 4] = [
     TaskKind::AudioJudge,
 ];
 /// The judges, each a pipeline of its own; the studio's registry knows one by its ending.
-pub const JUDGES: [&str; 5] = [
-    "counting_judge",
-    "qwen25_omni_judge",
-    "anyaudio_judge",
-    "moss_audio_judge",
-    "moss_music_judge",
-];
+pub const JUDGES: [&str; 1] = ["counting_judge"];
 
-/// Main memory the counting judge takes, in GiB: 5.2 measured with 20 songs of three minutes at once.
-const COUNTING_HOST_GIB: f32 = 5.5;
-/// Main memory loading a talking judge may take, in GiB: 16 GB and 10 GB of swap went while one was
-/// read, its 17 GB of weights mapped from disk.
-const TALKING_HOST_GIB: f32 = 26.0;
+/// Main memory a judge takes, in GiB: 5.2 measured with 20 songs of three minutes at once.
+const JUDGE_HOST_GIB: f32 = 5.5;
 
 /// Main memory a judge takes, for admission; `None` for every other model.
 pub fn judge_host_gib(source: &ModelSource) -> Option<f32> {
@@ -90,8 +81,7 @@ pub fn judge_host_gib(source: &ModelSource) -> Option<f32> {
         return None;
     }
     match Pipeline::parse(source.cli_defaults.pipeline.as_deref()?).ok()? {
-        Pipeline::Judge("counting_judge") => Some(COUNTING_HOST_GIB),
-        Pipeline::Judge(_) => Some(TALKING_HOST_GIB),
+        Pipeline::Judge(_) => Some(JUDGE_HOST_GIB),
         _ => None,
     }
 }

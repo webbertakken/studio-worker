@@ -373,7 +373,7 @@ exit 0
 
     fn request() -> RunRequest {
         RunRequest {
-            pipeline: "qwen25_omni_judge".into(),
+            pipeline: "counting_judge".into(),
             image: None,
             mesh: None,
             cutout: None,
@@ -402,28 +402,28 @@ exit 0
     #[test]
     fn one_runner_serves_hearing_after_hearing() {
         let bench = Bench::new();
-        assert_eq!(bench.run("qwen", DONE, None).unwrap().takes, Some(3));
-        assert!(bench.warm.holds("qwen"));
-        bench.run("qwen", DONE, None).unwrap();
+        assert_eq!(bench.run("judge", DONE, None).unwrap().takes, Some(3));
+        assert!(bench.warm.holds("judge"));
+        bench.run("judge", DONE, None).unwrap();
         assert_eq!(bench.starts(), 1);
     }
 
     #[test]
     fn another_model_replaces_it() {
         let bench = Bench::new();
-        bench.run("qwen", DONE, None).unwrap();
-        bench.run("moss", DONE, None).unwrap();
+        bench.run("judge", DONE, None).unwrap();
+        bench.run("another", DONE, None).unwrap();
         assert_eq!(bench.starts(), 2);
-        assert!(bench.warm.holds("moss") && !bench.warm.holds("qwen"));
+        assert!(bench.warm.holds("another") && !bench.warm.holds("judge"));
     }
 
     #[test]
     fn bad_input_fails_the_job_and_keeps_the_runner() {
         let bench = Bench::new();
         let say = r#"{"event":"failed","class":"bad_input","message":"no take"}"#;
-        let error = bench.run("qwen", say, None).unwrap_err();
+        let error = bench.run("judge", say, None).unwrap_err();
         assert!(matches!(&error, TorchError::BadInput(why) if why == "no take"));
-        bench.run("qwen", DONE, None).unwrap();
+        bench.run("judge", DONE, None).unwrap();
         assert_eq!(bench.starts(), 1);
     }
 
@@ -431,18 +431,18 @@ exit 0
     fn a_runner_that_fails_is_let_go() {
         let bench = Bench::new();
         let say = r#"{"event":"failed","class":"device_busy","message":"others hold it"}"#;
-        let error = bench.run("qwen", say, Some(4)).unwrap_err();
+        let error = bench.run("judge", say, Some(4)).unwrap_err();
         assert!(matches!(error, TorchError::DeviceBusy { .. }), "{error}");
-        assert!(!bench.warm.holds("qwen"));
+        assert!(!bench.warm.holds("judge"));
         assert_eq!(bench.starts(), 1, "a fresh one is not tried again");
     }
 
     #[test]
     fn a_warm_runner_that_broke_is_replaced_once() {
         let bench = Bench::new();
-        bench.run("qwen", DONE, None).unwrap();
+        bench.run("judge", DONE, None).unwrap();
         assert_eq!(
-            bench.run("qwen", "a crash", Some(1)).unwrap().takes,
+            bench.run("judge", "a crash", Some(1)).unwrap().takes,
             Some(3)
         );
         assert_eq!(bench.starts(), 2);
@@ -452,28 +452,28 @@ exit 0
     fn a_hearing_past_its_time_is_stopped() {
         let bench = Bench::new();
         let error = bench
-            .run_for("qwen", "still busy", None, Duration::from_millis(300))
+            .run_for("judge", "still busy", None, Duration::from_millis(300))
             .unwrap_err();
         assert!(matches!(error, TorchError::Timeout(_)), "{error}");
-        assert!(!bench.warm.holds("qwen"));
+        assert!(!bench.warm.holds("judge"));
     }
 
     #[test]
     fn its_time_ends_after_the_last_hearing() {
         let bench = Bench::new();
-        bench.run("qwen", DONE, None).unwrap();
+        bench.run("judge", DONE, None).unwrap();
         assert!(!bench.warm.expire_idle(Instant::now()));
         assert!(bench.warm.expire_idle(Instant::now() + LONG));
-        assert!(!bench.warm.holds("qwen"));
+        assert!(!bench.warm.holds("judge"));
     }
 
     #[test]
     fn it_can_be_evicted() {
         let bench = Bench::new();
         assert!(!bench.warm.evict("paused") && !bench.warm.evict_idle("admission"));
-        bench.run("qwen", DONE, None).unwrap();
+        bench.run("judge", DONE, None).unwrap();
         assert!(bench.warm.evict_idle("admission"));
-        bench.run("qwen", DONE, None).unwrap();
+        bench.run("judge", DONE, None).unwrap();
         assert!(bench.warm.evict("paused"));
         assert_eq!(bench.starts(), 2);
     }

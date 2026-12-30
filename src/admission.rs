@@ -342,7 +342,6 @@ mod tests {
             host_need_gib(&own)
         };
         let counting = judge("counting_judge").unwrap();
-        assert!(counting < judge("moss_music_judge").unwrap());
         assert_eq!(judge("trellis2"), None);
         assert!(admit_host(counting, 4.0).is_err());
     }

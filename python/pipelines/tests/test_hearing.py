@@ -25,16 +25,11 @@ class Counting:
         return {"likeness": None, "production": 5.0, "enjoyment": 5.0, "print": ""}, len(wave)
 
 
-class Counted:
-    """A judge that writes nothing: it answers with the length of a take, which stands for what it is."""
+class Judge:
+    """It answers with the length of a take, which stands for what it is."""
 
-    def answers(self, _wave, _rate, embedding, task):
+    def answers(self, embedding, task):
         return {q["id"]: 0.5 if isinstance(embedding, np.ndarray) else embedding / RATE for q in task["questions"]}
-
-
-class Writing(Counted):
-    def write_notes(self, verdict, _wave, _rate, _task):
-        verdict["heard"], verdict["change"] = "A tone.", "nothing"
 
 
 def read(path):
@@ -44,14 +39,14 @@ def read(path):
     return np.sin(np.arange(int(float(path) * RATE)) * 0.3).astype(np.float32)[:, None] * 0.1, RATE
 
 
-def hold(judge, task=TASK):
+def hold(task=TASK):
     with mock.patch.object(takes, "read", read):
-        return hearing.hold("a_judge", task, Counting(), judge, lambda _: None)
+        return hearing.hold("a_judge", task, Counting(), Judge(), lambda _: None)
 
 
 class Hold(unittest.TestCase):
     def test_answers_every_take_in_order_and_a_failed_one_alone(self):
-        said = hold(Counted())
+        said = hold()
         self.assertEqual([take["id"] for take in said["takes"]], ["soft", "gone", "loud", "odd"])
         self.assertEqual(said["takes"][1], {"id": "gone", "failed": "it could not be fetched"})
         self.assertEqual(said["takes"][3], {"id": "odd", "failed": "it cannot be decoded"})
@@ -59,13 +54,13 @@ class Hold(unittest.TestCase):
         self.assertEqual(said["takes"][0]["measured"]["seconds"], 0.1)
         self.assertEqual(said["silence"], {"loud": 0.5})
 
-    def test_notes_are_for_the_best_and_from_a_judge_that_writes(self):
-        self.assertEqual([take.get("heard") for take in hold(Writing())["takes"]], [None, None, "A tone.", None])
-        self.assertEqual([take.get("heard") for take in hold(Counted())["takes"]], [None] * 4)
+    def test_writes_no_words_though_notes_are_asked(self):
+        said = hold()["takes"][0]
+        self.assertEqual((said["heard"], said["change"]), (None, None))
 
     def test_a_hearing_without_one_readable_take_is_bad_input(self):
         with self.assertRaises(common.BadInput):
-            hold(Counted(), {**TASK, "takes": TASK["takes"][1:2]})
+            hold({**TASK, "takes": TASK["takes"][1:2]})
 
 
 if __name__ == "__main__":

@@ -691,12 +691,11 @@ Takes of a sound or a song in, how well each fits its brief out: heard by a [jud
 | `questions` | 1 to 16 of `{ id, ask, wants }`: `ask` is answered by yes or no in 200 characters, `wants` is `yes` or `no` |
 | `captions` | up to 6 sentences that describe the wanted sound, 400 characters each |
 | `takes` | 1 to 64 of `{ id, url }`, at most 24 songs; each `url` inline: `data:audio/...;base64,` of a WAV, FLAC, MP3 or OGG |
-| `notes` | for how many of the best takes the judge writes notes, 0 to 24; 0 when absent |
+| `notes` | 0 to 24; the counting judge writes no words, so `heard` and `change` stay null |
 | `model` | a catalogue model of kind `audio_judge`; the first switched-on one when absent |
 
 Any other field is refused (`400`). The answer is the [hearing](engines/judges.md#the-job): `{ judge, silence, takes,
-seconds }`. A take that cannot be read answers `{ id, failed }` beside the others. `counting-judge` is seeded, switched on;
-a talking judge is added with `POST /models` (its [source](runtime/model-source.md)).
+seconds }`. A take that cannot be read answers `{ id, failed }` beside the others. `counting-judge` is seeded, switched on.
 
 ```bash
 D=~/.config/minis-studio-worker/local-api.json

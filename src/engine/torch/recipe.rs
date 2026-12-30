@@ -487,9 +487,8 @@ pub const IDEOGRAM46: Recipe = Recipe {
     ],
 };
 
-/// Every judge of sounds and songs (`docs/engines/torch.md`, "The judges"): the newest torch with
-/// CUDA 12 wheels, and the last transformers 4, which MOSS's own model code is written for.
-/// Audiobox Aesthetics goes in without its command line's dependencies.
+/// The judge of sounds and songs (`docs/engines/judges.md`), on the torch `ideogram46` pins.  Audiobox
+/// Aesthetics goes in without its command line's dependencies.
 pub const LISTEN: Recipe = Recipe {
     name: "listen",
     python: "3.12.15",
@@ -497,12 +496,8 @@ pub const LISTEN: Recipe = Recipe {
     torch: &["torch==2.14.1", "torchvision==0.29.1", "torchaudio==2.11.0"],
     torch_index: "https://download.pytorch.org/whl/cu126",
     packages: &[
-        "transformers==4.57.6",
-        "tokenizers==0.22.2",
         "safetensors==0.8.0",
         "huggingface-hub==0.36.2",
-        "accelerate==1.16.0",
-        "bitsandbytes==0.51.0",
         "open_clip_torch==4.3.0",
         "timm==1.0.32",
         "numpy==2.5.5",
@@ -515,9 +510,6 @@ pub const LISTEN: Recipe = Recipe {
     builds: &[],
     imports: &[
         "torch",
-        "torchaudio",
-        "transformers",
-        "bitsandbytes",
         "open_clip",
         "soundfile",
         "soxr",

@@ -19,7 +19,8 @@ class Comparing:
     def __init__(self, counted):
         self.counted = counted
 
-    def answers(self, _wave, _rate, embedding, task):
+    def answers(self, embedding, task):
+        """The probability of yes to each question, by its id."""
         public = public_sounds.mean(task["subject"])
         answers = {}
         for question in task["questions"]:

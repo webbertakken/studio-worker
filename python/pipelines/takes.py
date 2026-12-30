@@ -1,5 +1,5 @@
-"""The takes of a hearing, made ready for a judge: read, cut to where they sound, at one loudness, and
-in the form a judge hears a very short sound best (docs/engines/judges.md, "What a judge is handed")."""
+"""The takes of a hearing, made ready for a judge: read, cut to where they sound, and at one loudness
+(docs/engines/judges.md, "What a judge is handed")."""
 
 import numpy as np
 
@@ -19,12 +19,6 @@ MARGIN_SECONDS = 0.02
 FLOOR_DB = -80.0
 # The level of the faint room that stands for silence.
 ROOM_DB = -60.0
-# A take shorter than this is very short: a judge hears it in one of FORMS.
-SHORT_SECONDS = 1.0
-# As it is; with silence after it; three times with gaps.
-FORMS = ("plain", "tail", "thrice")
-TAIL_SECONDS = 1.0
-GAP_SECONDS = 0.5
 
 
 class Unreadable(Exception):
@@ -87,18 +81,6 @@ def resampled(wave, rate, to):
     import soxr
 
     return soxr.resample(wave.astype(np.float32), rate, to).astype(np.float32)
-
-
-def formed(wave, rate, form):
-    """A very short take in `form`; any other as it is."""
-    if form not in FORMS:
-        raise ValueError(f"no form {form!r}")
-    if form == "plain" or len(wave) >= SHORT_SECONDS * rate:
-        return wave
-    if form == "tail":
-        return np.concatenate([wave, np.zeros(int(TAIL_SECONDS * rate), dtype=wave.dtype)])
-    gap = np.zeros(int(GAP_SECONDS * rate), dtype=wave.dtype)
-    return np.concatenate([wave, gap, wave, gap, wave])
 
 
 def prepared(channels, rate):
