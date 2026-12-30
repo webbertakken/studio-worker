@@ -43,18 +43,24 @@ class MossEars(Ears):
 
     def __init__(self, request, repo, revision):
         import torch
-        from transformers import BitsAndBytesConfig
+        from transformers import BitsAndBytesConfig, WhisperConfig
 
         self.torch = torch
         folder = snapshot(repo, revision)
         configuration, modeling, processing = _code(request)
         # MOSS-Audio's configuration names another type for the same shape.
         config = configuration.MossMusicConfig.from_pretrained(folder)
+        # Its encoder is built of Whisper's layers, which read their settings as Whisper's.
+        config.audio_config = WhisperConfig(**config.audio_config)
         self.model = modeling.MossMusicModel.from_pretrained(
             folder, config=config, dtype=torch.bfloat16, device_map={"": 0}, attn_implementation="sdpa",
             quantization_config=BitsAndBytesConfig(load_in_8bit=True, llm_int8_skip_modules=[
                 "audio_encoder", "audio_adapter", "deepstack_audio_merger_list", "lm_head"]),
         ).eval()
+        # A buffer the weights do not hold: worked out again, as loading leaves it empty.
+        places = self.model.audio_encoder.embed_positions
+        fresh = type(places)(config.audio_config.max_source_positions, config.audio_config.d_model)
+        places.inv_timescales = fresh.inv_timescales.to(places.inv_timescales)
         # Without its time marks the model's hearing falls apart; upstream leaves them off by default.
         self.processor = processing.MossMusicProcessor.from_pretrained(folder, enable_time_marker=True)
         self._set_words(self.processor.tokenizer)
