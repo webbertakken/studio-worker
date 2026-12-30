@@ -42,14 +42,12 @@ def thinker_folder(request, name, repo, revision):
 class QwenOmniEars(Ears):
     def __init__(self, folder):
         import torch
-        from transformers import (AutoTokenizer, BitsAndBytesConfig, Qwen2_5OmniThinkerForConditionalGeneration,
-                                  WhisperFeatureExtractor)
+        from transformers import AutoTokenizer, Qwen2_5OmniThinkerForConditionalGeneration, WhisperFeatureExtractor
 
         self.torch = torch
         self.model = Qwen2_5OmniThinkerForConditionalGeneration.from_pretrained(
             folder, dtype=torch.bfloat16, device_map={"": 0}, attn_implementation="sdpa",
-            quantization_config=BitsAndBytesConfig(
-                load_in_8bit=True, llm_int8_skip_modules=["audio_tower", "visual", "lm_head"]),
+            quantization_config=common.four_bits(["audio_tower", "visual", "lm_head"]),
         ).eval()
         del self.model.visual
         torch.cuda.empty_cache()

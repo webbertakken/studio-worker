@@ -179,6 +179,15 @@ def export_voxel_mesh(request, mesh, attr_layout, grid_size=None, voxel_size=Non
     return len(glb.faces)
 
 
+def four_bits(whole):
+    """Loads a talking judge's language model at 4 bits; the parts named `whole` stay as they are."""
+    import torch
+    from transformers import BitsAndBytesConfig
+
+    return BitsAndBytesConfig(load_in_4bit=True, bnb_4bit_quant_type="nf4",
+                              bnb_4bit_compute_dtype=torch.bfloat16, llm_int8_skip_modules=whole)
+
+
 _KEPT = {}
 
 

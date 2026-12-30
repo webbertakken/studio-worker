@@ -43,7 +43,7 @@ class MossEars(Ears):
 
     def __init__(self, request, repo, revision):
         import torch
-        from transformers import BitsAndBytesConfig, WhisperConfig
+        from transformers import WhisperConfig
 
         self.torch = torch
         folder = snapshot(repo, revision)
@@ -54,8 +54,8 @@ class MossEars(Ears):
         config.audio_config = WhisperConfig(**config.audio_config)
         self.model = modeling.MossMusicModel.from_pretrained(
             folder, config=config, dtype=torch.bfloat16, device_map={"": 0}, attn_implementation="sdpa",
-            quantization_config=BitsAndBytesConfig(load_in_8bit=True, llm_int8_skip_modules=[
-                "audio_encoder", "audio_adapter", "deepstack_audio_merger_list", "lm_head"]),
+            quantization_config=common.four_bits(
+                ["audio_encoder", "audio_adapter", "deepstack_audio_merger_list", "lm_head"]),
         ).eval()
         # A buffer the weights do not hold: worked out again, as loading leaves it empty.
         places = self.model.audio_encoder.embed_positions

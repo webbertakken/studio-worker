@@ -1,4 +1,4 @@
-"""MOSS-Audio-8B-Instruct as a judge of sounds, at 8 bits (docs/engines/judges.md, "The judges")."""
+"""MOSS-Audio-8B-Instruct as a judge of sounds, at 4 bits (docs/engines/judges.md, "The judges")."""
 
 from . import counting, hearing, moss_ears
 
