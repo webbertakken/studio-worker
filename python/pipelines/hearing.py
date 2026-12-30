@@ -28,7 +28,8 @@ def _wave_for_ears(wave, rate):
 def _answers(ears, wave, questions):
     """The probability of yes to each question, and what the judge keeps of the take."""
     memory = ears.hear(wave)
-    return {q["id"]: ears.odds(memory, q["ask"]) for q in questions}, memory
+    odds = ears.odds(memory, [q["ask"] for q in questions])
+    return {q["id"]: odd for q, odd in zip(questions, odds)}, memory
 
 
 def _write_notes(ears, verdict, wave, silence, task):

@@ -73,13 +73,13 @@ class QwenOmniEars(Ears):
                 feature_attention_mask=fed["attention_mask"].cuda())
         return heard.past_key_values
 
-    def _follow(self, ids, memory):
+    def _follow(self, rows, memory):
         torch = self.torch
         start = memory.get_seq_length()
         # A sound's tokens count one place each, as words do, so places go on from the length.
-        places = torch.arange(start, start + len(ids), device="cuda")
+        places = torch.arange(start, start + len(rows[0]), device="cuda")
         with torch.inference_mode():
             hidden = self.model.model(
-                inputs_embeds=self.model.get_input_embeddings()(torch.tensor([ids], device="cuda")),
-                position_ids=places.expand(3, 1, -1), past_key_values=memory, use_cache=True)[0]
-            return self.model.lm_head(hidden[0, -1])
+                inputs_embeds=self.model.get_input_embeddings()(torch.tensor(rows, device="cuda")),
+                position_ids=places.expand(3, len(rows), -1), past_key_values=memory, use_cache=True)[0]
+            return self.model.lm_head(hidden)

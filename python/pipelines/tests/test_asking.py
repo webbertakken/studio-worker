@@ -20,6 +20,17 @@ class YesProbability(unittest.TestCase):
         self.assertAlmostEqual(asking.yes_probability([900.0, -900.0], [0], [1]), 1.0)
 
 
+class Batches(unittest.TestCase):
+    TAILS = [[1] * 40, [2] * 30, [3] * 20]
+
+    def test_a_short_take_is_asked_everything_at_once(self):
+        self.assertEqual(asking.batches(self.TAILS, 60, 1_000), [self.TAILS])
+
+    def test_a_long_one_in_groups_and_never_in_none(self):
+        self.assertEqual([len(some) for some in asking.batches(self.TAILS, 400, 1_000)], [2, 1])
+        self.assertEqual([len(some) for some in asking.batches(self.TAILS, 4_000, 1_000)], [1, 1, 1])
+
+
 class AnswerIds(unittest.TestCase):
     def test_keeps_the_spellings_that_are_one_token(self):
         encode = {"Yes": [7], "yes": [3], " Yes": [1, 7]}.get

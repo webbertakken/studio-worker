@@ -43,6 +43,14 @@ def yes_probability(logits, yes_ids, no_ids):
     return yes / (yes + no)
 
 
+def batches(tails, before, most):
+    """`tails` in groups of which all copies of what stands `before`, with the tails, hold at most `most` tokens; one
+    at least."""
+    longest = max(map(len, tails))
+    size = max(1, most // (before + longest))
+    return [tails[start:start + size] for start in range(0, len(tails), size)]
+
+
 def answer_ids(encode, words):
     """The tokens of `words` that are one token each."""
     ids = sorted({ids[0] for ids in map(encode, words) if len(ids) == 1})

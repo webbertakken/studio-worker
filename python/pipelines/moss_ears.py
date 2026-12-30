@@ -77,8 +77,8 @@ class MossEars(Ears):
                 audio_input_mask=fed["input_ids"] == self.processor.audio_token_id)
         return heard.past_key_values
 
-    def _follow(self, ids, memory):
+    def _follow(self, rows, memory):
         torch = self.torch
         with torch.inference_mode():
-            return self.model(input_ids=torch.tensor([ids], device="cuda"), past_key_values=memory,
-                              use_cache=True).logits[0, -1]
+            return self.model(input_ids=torch.tensor(rows, device="cuda"), past_key_values=memory,
+                              use_cache=True).logits
