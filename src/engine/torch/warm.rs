@@ -9,6 +9,7 @@
 use std::io::Write as _;
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
@@ -42,7 +43,8 @@ pub struct Launch<'a> {
 
 /// A runner that serves.
 struct Serving {
-    child: Child,
+    /// Shared with [`WarmRunner::close`], which ends it while a hearing holds the rest.
+    child: Arc<Mutex<Child>>,
     requests: ChildStdin,
     lines: Receiver<(Pipe, String)>,
     tail: Tail,
@@ -54,7 +56,7 @@ impl Serving {
         let (mut child, lines) = stream::spawn(command)?;
         let requests = child.stdin.take().expect("its stdin is piped");
         Ok(Self {
-            child,
+            child: Arc::new(Mutex::new(child)),
             requests,
             lines,
             tail: Tail::default(),
@@ -88,7 +90,7 @@ impl Serving {
                 return Err(TorchError::Timeout(timeout));
             }
         }
-        let status = self.child.wait().map_err(runner::not_started)?;
+        let status = self.child.lock().wait().map_err(runner::not_started)?;
         let ended = Ended::Exited {
             status,
             tail: self.tail.text(),
@@ -103,8 +105,9 @@ impl Serving {
 
     fn stop(&mut self) {
         // Already gone is fine: the kill only has to make sure it is.
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        let mut child = self.child.lock();
+        let _ = child.kill();
+        let _ = child.wait();
     }
 }
 
@@ -128,6 +131,10 @@ pub struct WarmRunner {
     running: Mutex<Option<Running>>,
     /// The model of `running`, which a hearing locks until it ends: admission asks this instead.
     model: Mutex<Option<String>>,
+    /// The process of `running`, for the same reason.
+    child: Mutex<Option<Arc<Mutex<Child>>>>,
+    /// The worker is closing: a hearing whose runner ends is not given another.
+    is_closing: AtomicBool,
 }
 
 impl WarmRunner {
@@ -153,7 +160,9 @@ impl WarmRunner {
         let was_warm = running.is_some();
         let first = self.ask(&mut running, &key, &launch, request, timeout, keep);
         match first {
-            Err(error @ TorchError::Runner { .. }) if was_warm => {
+            Err(error @ TorchError::Runner { .. })
+                if was_warm && !self.is_closing.load(Ordering::SeqCst) =>
+            {
                 tracing::warn!(
                     target: TRACE_TARGET,
                     op = "restart",
@@ -184,10 +193,11 @@ impl WarmRunner {
                 op = "start",
                 model = %key.model,
                 pipeline = %key.pipeline,
-                pid = serving.child.id(),
+                pid = serving.child.lock().id(),
                 "warm runner started"
             );
             *self.model.lock() = Some(key.model.clone());
+            *self.child.lock() = Some(Arc::clone(&serving.child));
             *running = Some(Running {
                 key: key.clone(),
                 serving,
@@ -212,6 +222,7 @@ impl WarmRunner {
             return false;
         };
         *self.model.lock() = None;
+        *self.child.lock() = None;
         tracing::info!(
             target: TRACE_TARGET,
             op = "evict",
@@ -231,6 +242,17 @@ impl WarmRunner {
     /// Stop it, after the hearing it holds.  Whether one was stopped.
     pub fn evict(&self, reason: &str) -> bool {
         self.stop(&mut self.running.lock(), reason)
+    }
+
+    /// Stop it at once, a hearing it holds included, for a worker that closes: a first hearing may
+    /// still be downloading for a long time, and what it has is kept for the next.
+    pub fn close(&self) -> bool {
+        self.is_closing.store(true, Ordering::SeqCst);
+        if let Some(child) = self.child.lock().as_ref() {
+            // Already gone is fine: the hearing then ends by itself.
+            let _ = child.lock().kill();
+        }
+        self.evict("shutdown")
     }
 
     /// Stop it if it holds no hearing now; never waits.  Whether one was stopped.
@@ -464,6 +486,26 @@ exit 0
         bench.run("judge", DONE, None).unwrap();
         assert!(!bench.warm.expire_idle(Instant::now()));
         assert!(bench.warm.expire_idle(Instant::now() + LONG));
+        assert!(!bench.warm.holds("judge"));
+    }
+
+    #[test]
+    fn a_worker_that_closes_ends_a_hearing_at_once_and_starts_no_other() {
+        let bench = Bench::new();
+        bench.run("judge", DONE, None).unwrap();
+        let started = Instant::now();
+        std::thread::scope(|scope| {
+            let hearing = scope.spawn(|| bench.run("judge", "downloading", None));
+            while bench.warm.running.try_lock().is_some() {
+                std::thread::yield_now();
+            }
+            assert!(!bench.warm.evict_idle("admission"), "a hearing holds it");
+            bench.warm.close();
+            let error = hearing.join().unwrap().unwrap_err();
+            assert!(matches!(error, TorchError::Runner { .. }), "{error}");
+        });
+        assert!(started.elapsed() < LONG / 4);
+        assert_eq!(bench.starts(), 1);
         assert!(!bench.warm.holds("judge"));
     }
 

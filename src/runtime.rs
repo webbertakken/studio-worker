@@ -630,6 +630,10 @@ pub async fn run(config_path: Option<&str>) -> Result<()> {
 
     // Shutting down: ensure the local API thread observes `stop` and joins.
     control.stop.store(true, Ordering::SeqCst);
+    // A hearing may still be downloading its judge: it is ended, not waited for.
+    if let Some(judge) = crate::engine::torch::warm::started() {
+        judge.close();
+    }
     if let Some(handle) = local_api {
         let _ = handle.join();
     }

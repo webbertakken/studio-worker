@@ -10,7 +10,8 @@ from . import common, takes
 
 CLAP_REPO = "laion/clap2-large-audioxl-s1B"
 CLAP_REVISION = "38a427312cb449e7e07ded2f79c3ccbec3d5c727"
-CLAP_FILES = ("open_clip_config.json", "open_clip_model.safetensors", "open_clip_tiktoken/*")
+CLAP_FILES = ("open_clip_config.json", "open_clip_model.safetensors", "open_clip_tiktoken/r50k_base.json",
+              "open_clip_tiktoken/r50k_base.tiktoken")
 CLAP_RATE = 32_000
 # CLAP2 was trained on at most this much audio; a longer take is heard in windows.
 CLAP_WINDOW_SECONDS = 30
@@ -25,7 +26,7 @@ PRINT_BYTES = 512
 
 
 def prepare():
-    common.snapshot(CLAP_REPO, CLAP_REVISION, list(CLAP_FILES), needs=CLAP_FILES[:2])
+    common.snapshot(CLAP_REPO, CLAP_REVISION, list(CLAP_FILES), needs=CLAP_FILES)
     common.snapshot(AESTHETICS_REPO, AESTHETICS_REVISION, list(AESTHETICS_FILES), needs=AESTHETICS_FILES)
 
 

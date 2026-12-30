@@ -1016,6 +1016,34 @@ mod tests {
     }
 
     #[test]
+    fn a_machine_that_cannot_run_torch_is_offered_no_hearing_and_downloads_nothing() {
+        let root = tempfile::tempdir().unwrap();
+        let worker_on = |platform: Platform| {
+            crate::engine::multi::MultiEngine::new(vec![
+                Box::new(TorchEngine::with_platform(root.path(), platform)),
+                Box::new(crate::engine::SyntheticEngine::new()),
+            ])
+        };
+        let judge = crate::catalog::Catalog::seed()
+            .get("counting-judge")
+            .unwrap()
+            .source
+            .clone();
+        // The studio offers a job only to a worker that names the engine of its model.
+        assert!(worker_on(ADA).model_engines().contains(&judge.engine));
+        for reason in ["Windows", "an older card", "no card"] {
+            let worker = worker_on(Platform::Unsupported(reason.into()));
+            assert!(!worker.model_engines().contains(&judge.engine), "{reason}");
+            let hearing = Task::AudioJudge(hearing(&["data:audio/ogg;base64,T2dnUw=="]));
+            let error = worker
+                .dispatch_with_source("counting-judge", hearing, &judge)
+                .unwrap_err();
+            assert!(crate::runtime::is_permanent_failure(&error), "{error}");
+        }
+        assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 0);
+    }
+
+    #[test]
     fn mesh_and_svg_are_advertised_only_where_they_can_run() {
         let dir = tempfile::tempdir().unwrap();
         let here = TorchEngine::with_platform(dir.path(), ADA);
