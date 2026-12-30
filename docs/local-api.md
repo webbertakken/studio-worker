@@ -62,6 +62,7 @@ itself a client of this API (see [daemon control](#daemon-control)).
 | GET / PUT | `/daemon/config` | yes | PUT: the editable config              | the editable config (`400 invalid_config`, `500 config_not_saved`) |
 | POST   | `/daemon/registration/reset` | yes | —                             | `202` / `409 not_rejected` |
 | PUT    | `/daemon/lending` | yes | `{on?, onlyWhenIdle?, code?}`             | `202` the `lending` below / `400 no_lender_code`, `404 lending_unsupported`, `409 already_joined` |
+| GET    | `/daemon/lending/pass` | yes | —                                    | `200 {studio, worker, pass}`: what opens the [road](runtime/lend-to-spinner.md#through-the-studio) for this computer / `409 not_registered` |
 | POST   | `/daemon/lending/wsl` | yes | —                                     | `202`: WSL may be installed / `409 not_now` |
 | DELETE | `/daemon/lending/environment` | yes | —                             | `202`: the Linux environment goes / `409 not_now` while lending is on |
 | POST   | `/daemon/update/check`, `/daemon/update/install` | yes | —          | `202` the `update` below: look for a newer version; install it ([updates](runtime/daemon-and-tray.md#updates)) |
@@ -139,7 +140,7 @@ carries a credential:
   "update": { "phase": "idle" },             // idle | checking | upToDate{checkedAt} | unproven{version,reason} | available{version} | waitingForJob{version}
                                              // | installing{version} | restarting{version} | checkFailed{reason} | installFailed{version,reason}
   "lending": {                               // absent on a computer that cannot lend to a Spinner
-    "on": true, "onlyWhenIdle": false,
+    "on": true, "onlyWhenIdle": false, "throughStudio": false,
     "main": "Desk",                          // the Spinner it joined; null before
     "phase": "running", "jobs": 2,           // the phases: runtime/lend-to-spinner.md
     "detail": null,                          // what went wrong, or how far a step is

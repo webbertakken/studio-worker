@@ -11,14 +11,16 @@ use serde_json::json;
 use studio_worker::config::{peek, save, shared, Config};
 use studio_worker::lending::awake::Awake;
 use studio_worker::lending::keeper::{Keeper, Running, TellStudio, Timing};
-use studio_worker::lending::main_link::Computer;
+use studio_worker::lending::main_link::{fetch_image, reach, Computer, Environment};
 use studio_worker::lending::mishaps::WindowsLog;
 use studio_worker::lending::readings::Readings;
-use studio_worker::lending::wire::{LendingChange, LendingPhase, LendingStatus};
+use studio_worker::lending::road::RoadAccess;
+use studio_worker::lending::wire::{LendingChange, LendingPhase, LendingStatus, Main};
 use studio_worker::lending::Lending;
 use studio_worker::presence::{PresenceSlot, UserPresence};
 use studio_worker::runtime::{JobOutcome, JobSource, WorkerObservers};
 use studio_worker::test_support::fake_main::{Answer, FakeMain, MAIN_NAME};
+use studio_worker::test_support::fake_studio::FakeStudio;
 use studio_worker::test_support::fake_wsl::FakeWsl;
 
 const TIMING: Timing = Timing {
@@ -270,6 +272,99 @@ fn a_computer_without_wsl_goes_all_the_way_with_one_code_one_yes_and_one_restart
     scene.until("kept what the program says", |_| {
         std::fs::read_to_string(&log).unwrap() == "the program says hello\n"
     });
+}
+
+/// "Through the studio": the same steps, by a road that the studio cannot read.
+#[test]
+fn a_computer_in_another_house_joins_fetches_and_leaves_through_the_studio() {
+    let windows = FakeWsl::ready();
+    let mut scene = Scene::on(windows);
+    let studio = FakeStudio::before(&scene.spinner.address());
+    let code = |scene: &Scene| LendingChange {
+        on: Some(true),
+        code: Some(scene.spinner.pasted_code_through(&studio.address)),
+        ..LendingChange::default()
+    };
+
+    // The studio does not know this computer yet, and then may not let it lend.
+    scene.change(code(&scene));
+    let detail = |what: &'static str| {
+        move |status: &LendingStatus| status.detail.as_deref().is_some_and(|d| d.contains(what))
+    };
+    scene.until(
+        "not in yet",
+        detail("the studio has not let this computer in"),
+    );
+    studio.refuses(Some((403, "not-allowed")));
+    scene.daemon.end();
+    let mut config = scene.config();
+    config.api_base_url = format!("{}/", studio.address);
+    config.worker_id = Some("w-1".into());
+    config.auth_token = Some("the worker's token".into());
+    save(&config, &scene.dir.path().join("config.toml")).unwrap();
+    scene.restart_the_daemon();
+    scene.change(code(&scene));
+    scene.until("not allowed", detail("has not let this computer lend yet"));
+
+    studio.refuses(None);
+    let status = scene.until_phase(LendingPhase::Ready);
+    assert_eq!(status.main.as_deref(), Some(MAIN_NAME));
+    assert!(status.through_studio);
+    assert_eq!(
+        scene.spinner.routes(),
+        ["POST /api/swarm/lenders", "GET /api/swarm/lending/image"]
+    );
+    let main = scene.spinner.credential();
+    let told = &scene.heard(2)[0]["main"];
+    let pass = told["road"]["pass"].as_str().unwrap().to_string();
+    assert_eq!(told["token"], json!(main.token));
+    assert_eq!(
+        told["road"],
+        json!({ "studio": studio.address, "worker": "w-1", "pass": pass })
+    );
+    let asked = studio.asked();
+    let bearer = format!("Bearer {pass}");
+    assert!(asked
+        .iter()
+        .all(|(path, by)| path == "/graphics/api/workers/w-1/lending/lend" && *by == bearer));
+
+    // It goes on by that way after a new start of the daemon, and leaves by it.
+    scene.restart_the_daemon();
+    scene.until_phase(LendingPhase::Ready);
+    scene.turn(false);
+    scene.until("left", |status| status.main.is_none());
+    assert_eq!(
+        scene.spinner.routes().last().map(String::as_str),
+        Some("POST /api/swarm/lending/leave")
+    );
+    for secret in [main.token.as_str(), "the worker's token", "/api/swarm"] {
+        assert!(!studio.has_seen(secret), "{secret}");
+    }
+}
+
+/// An image is far more than what may be on its way at once.
+#[test]
+fn many_megabytes_come_through_the_studio_whole() {
+    let spinner = FakeMain::start();
+    let image: Vec<u8> = (0..9_000_000_u32).map(|n| (n % 253) as u8).collect();
+    spinner.serves_the_image(&image);
+    let studio = FakeStudio::before(&spinner.address());
+    let main = Main {
+        through_studio: true,
+        ..spinner.credential()
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let to = dir.path().join("image.tar");
+    let road = RoadAccess {
+        studio: studio.address.clone(),
+        worker: "w".into(),
+        pass: "p".into(),
+    };
+    reach(&main, Some(road), |main| {
+        fetch_image(main, &Environment::None, &to, &mut |_| {}, &|| false)
+    })
+    .unwrap();
+    assert!(std::fs::read(&to).unwrap() == image);
 }
 
 #[test]

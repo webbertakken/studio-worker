@@ -32,6 +32,8 @@ pub struct LenderCode {
     pub secret: String,
     /// SHA-256 of the certificate the main serves: `AB:CD:…`.
     pub fingerprint: String,
+    /// The main is in another house: `addresses` name the studio, through which it is reached.
+    pub through_studio: bool,
 }
 
 impl std::fmt::Debug for LenderCode {
@@ -42,8 +44,14 @@ impl std::fmt::Debug for LenderCode {
     }
 }
 
+/// The version of a code for the home network, and of one for the way through the studio.
+const HOME: u64 = 1;
+const STUDIO: u64 = 2;
+
 #[derive(Deserialize)]
 struct Body {
+    #[serde(default)]
+    w: String,
     #[serde(default)]
     a: Vec<String>,
     #[serde(default)]
@@ -67,16 +75,22 @@ impl LenderCode {
             .ok()
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
             .ok_or(LenderCodeError::Garbled)?;
-        if json["v"] != 1 {
-            return Err(match json["v"].as_u64() {
-                Some(v) if v > 1 => LenderCodeError::Newer,
-                _ => LenderCodeError::Garbled,
-            });
-        }
-        let Body { a, s, f } =
+        let through_studio = match json["v"].as_u64() {
+            Some(HOME) => false,
+            Some(STUDIO) => true,
+            Some(v) if v > STUDIO => return Err(LenderCodeError::Newer),
+            _ => return Err(LenderCodeError::Garbled),
+        };
+        let Body { w, a, s, f } =
             serde_json::from_value(json).map_err(|_| LenderCodeError::Garbled)?;
+        // A developer's own studio is on the loopback, without HTTPS.
+        let is_address = |address: &String| {
+            address.starts_with("https://")
+                || (through_studio && address.starts_with("http://127.0.0.1:"))
+        };
         let whole = !a.is_empty()
-            && a.iter().all(|address| address.starts_with("https://"))
+            && a.iter().all(is_address)
+            && (w == "studio") == through_studio
             && !s.is_empty()
             && is_fingerprint(&f);
         whole
@@ -84,6 +98,7 @@ impl LenderCode {
                 addresses: a,
                 secret: s,
                 fingerprint: f,
+                through_studio,
             })
             .ok_or(LenderCodeError::Garbled)
     }
@@ -133,6 +148,23 @@ mod tests {
     }
 
     #[test]
+    fn a_code_for_another_house_names_the_studio() {
+        let at = |address: &str| {
+            let mut body = body();
+            body["v"] = json!(2);
+            body["w"] = json!("studio");
+            body["a"] = json!([address]);
+            LenderCode::parse(&code_of(body))
+        };
+        let code = at("https://studio.takken.io").unwrap();
+        assert!(code.through_studio);
+        assert_eq!(code.addresses, ["https://studio.takken.io"]);
+        assert!(!LenderCode::parse(&code_of(body())).unwrap().through_studio);
+        assert!(at("http://127.0.0.1:5400").is_ok());
+        assert_eq!(at("http://studio.takken.io"), Err(LenderCodeError::Garbled));
+    }
+
+    #[test]
     fn a_code_pasted_out_of_a_chat_may_hold_line_breaks() {
         let text = code_of(body());
         let (start, end) = text.split_at(40);
@@ -171,7 +203,10 @@ mod tests {
                 with("f", json!(vec!["ab"; 32].join(":"))),
                 LenderCodeError::Garbled,
             ),
-            (with("v", json!(2)), LenderCodeError::Newer),
+            (with("v", json!(3)), LenderCodeError::Newer),
+            // Of the way through the studio, and does not say so; or says so in a code for the home network.
+            (with("v", json!(2)), LenderCodeError::Garbled),
+            (with("w", json!("studio")), LenderCodeError::Garbled),
         ] {
             assert_eq!(LenderCode::parse(&text), Err(expected), "{text}");
         }

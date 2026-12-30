@@ -37,6 +37,9 @@ pub struct Main {
     pub token: String,
     /// The only certificate authority its calls trust, as PEM.
     pub ca: String,
+    /// It is in another house: every call goes through the studio.
+    #[serde(default)]
+    pub through_studio: bool,
 }
 
 impl std::fmt::Debug for Main {
@@ -78,6 +81,9 @@ pub struct LendingStatus {
     pub only_when_idle: bool,
     /// The name of the main this computer has joined.
     pub main: Option<String>,
+    /// That main is in another house, and is reached through the studio.
+    #[serde(default)]
+    pub through_studio: bool,
     pub phase: LendingPhase,
     /// How many lent jobs run.
     pub jobs: u32,
@@ -117,6 +123,7 @@ mod tests {
     #[test]
     fn a_credential_is_kept_but_never_printed() {
         let main = Main {
+            through_studio: false,
             name: "Desk".into(),
             address: "https://desk.example:5173".into(),
             token: "tok-secret".into(),

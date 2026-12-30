@@ -267,7 +267,7 @@ impl Keeper {
             return Err(Halt::Needs(LendingPhase::NeedsCode, None));
         };
         self.lending.show(LendingPhase::Joining, 0, None);
-        match main_link::join(&code, &self.computer) {
+        match main_link::join(&code, &self.computer, self.lending.road()) {
             Ok(main) => {
                 self.keep(|kept| kept.main = Some(main.clone()));
                 tracing::info!(
@@ -375,10 +375,11 @@ impl Keeper {
         let folder = image.parent().unwrap_or(image);
         std::fs::create_dir_all(folder)
             .map_err(|e| Halt::Failed(format!("{}: {e}", folder.display())))?;
-        let fetched =
+        let fetched = main_link::reach(main, self.lending.road(), |main| {
             main_link::fetch_image(main, &environment, image, &mut |bytes| show(bytes), &|| {
                 self.ends() || !self.lending.kept().on
-            });
+            })
+        });
         match fetched {
             Ok(image) => {
                 if let Image::Fetched { bytes, .. } = &image {
@@ -408,9 +409,15 @@ impl Keeper {
         tracing::info!(target: TRACE_TARGET, op = "lending", step = "started", pid = program.id(), "the lender program runs");
         let started = Instant::now();
         let mut held = self.held_back();
-        program.tell(&serde_json::json!({
-            "main": { "address": main.address, "ca": main.ca, "token": main.token },
-        }));
+        let mut told =
+            serde_json::json!({ "address": main.address, "ca": main.ca, "token": main.token });
+        if main.through_studio {
+            let road = self.lending.road().ok_or_else(|| {
+                Halt::Failed("the studio has not let this computer in yet".into())
+            })?;
+            told["road"] = serde_json::json!(road);
+        }
+        program.tell(&serde_json::json!({ "main": told }));
         program.tell(&serde_json::json!({ "take": held.is_none() }));
 
         let mut refusal = None;
@@ -515,7 +522,7 @@ impl Keeper {
         let mut detail = farewell;
         if let Some(main) = self.lending.kept().main {
             self.lending.show(LendingPhase::Leaving, 0, None);
-            match main_link::leave(&main) {
+            match main_link::reach(&main, self.lending.road(), main_link::leave) {
                 Ok(()) => {
                     tracing::info!(target: TRACE_TARGET, op = "lending", step = "left", main = %main.name, "this computer lends no more")
                 }

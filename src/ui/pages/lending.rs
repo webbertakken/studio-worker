@@ -52,7 +52,10 @@ pub fn ask_of(status: &LendingStatus) -> Option<Ask> {
 
 /// What lending does now, in one line, and its tone.
 pub fn state_line(status: &LendingStatus) -> (String, Tone) {
-    let main = status.main.as_deref().unwrap_or("the main");
+    let main = match (status.main.as_deref(), status.through_studio) {
+        (Some(main), true) => format!("{main}, through the studio"),
+        (main, _) => main.unwrap_or("the main").to_string(),
+    };
     let with = |text: &str, tone: Tone| match &status.detail {
         Some(detail) => (format!("{text}: {detail}"), tone),
         None => (text.to_string(), tone),
@@ -281,6 +284,21 @@ mod tests {
             detail: detail.map(String::from),
             ..LendingStatus::default()
         }
+    }
+
+    #[test]
+    fn a_main_in_another_house_is_named_with_the_way_to_it() {
+        let far = LendingStatus {
+            through_studio: true,
+            ..status(LendingPhase::Ready, None)
+        };
+        assert_eq!(
+            state_line(&far).0,
+            "Ready for work from Desk, through the studio"
+        );
+        // Nobody is named before this computer has joined.
+        let alone = LendingStatus { main: None, ..far };
+        assert_eq!(state_line(&alone).0, "Ready for work from the main");
     }
 
     #[test]

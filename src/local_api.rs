@@ -1444,6 +1444,18 @@ impl LocalApi {
                     Err(_) => respond_error(request, 400, "bad_request", "no change of lending"),
                 }
             }
+            (Method::Get, "/daemon/lending/pass") => {
+                let access = crate::lending::road::RoadAccess::of(&control.cfg.lock());
+                match access {
+                    Some(access) => respond_serialised(request, 200, &access),
+                    None => respond_error(
+                        request,
+                        409,
+                        "not_registered",
+                        "the studio has not let this computer in yet",
+                    ),
+                }
+            }
             (Method::Post, "/daemon/lending/wsl") => respond_lending(request, control, |lending| {
                 lending.install_wsl().map(|()| lending.status())
             }),
@@ -3456,6 +3468,33 @@ mod tests {
             })
             .unwrap();
         client.remove_lending_environment().unwrap();
+    }
+
+    /// A main asks the studio-worker beside it for what opens the road (lend-to-spinner.md, "Through the studio").
+    #[test]
+    fn the_pass_for_the_road_is_there_once_the_studio_knows_this_computer() {
+        let ask = |known: bool| {
+            let daemon = crate::test_support::DaemonHarness::start_with(|control| {
+                let mut cfg = control.cfg.lock();
+                cfg.worker_id = known.then(|| "w-1".into());
+                cfg.auth_token = known.then(|| "the token".into());
+            });
+            let url = format!("{}/daemon/lending/pass", daemon.url);
+            let client = reqwest::blocking::Client::new();
+            assert_eq!(client.get(&url).send().unwrap().status(), 401);
+            let answer = client
+                .get(&url)
+                .bearer_auth(crate::test_support::HARNESS_TOKEN)
+                .send()
+                .unwrap();
+            (answer.status().as_u16(), answer.text().unwrap())
+        };
+        let (status, body) = ask(true);
+        assert_eq!(status, 200);
+        assert!(!body.contains("the token"));
+        let access: crate::lending::road::RoadAccess = serde_json::from_str(&body).unwrap();
+        assert_eq!(access.worker, "w-1");
+        assert_eq!(ask(false).0, 409);
     }
 
     #[test]
