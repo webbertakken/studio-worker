@@ -300,15 +300,16 @@ jobs:
       - name: "Download GitHub Artifacts"
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: artifacts-*
+          # studio-worker, hand-written: only what the builds made.  GitHub may list, and then not
+          # find, what this job uploaded a moment ago.
+          pattern: artifacts-build-*
           path: artifacts
           merge-multiple: true
       - name: Cleanup
         run: |
           # Remove the granular manifests
           rm -f artifacts/*-dist-manifest.json
-          # studio-worker, hand-written: the manifest the host step wrote, not its artifact: the
-          # artifact listing a moment after the upload can miss it.
+          # studio-worker, hand-written: the manifest the host step wrote, never its artifact.
           cp dist-manifest.json artifacts/dist-manifest.json
       # studio-worker, hand-written: workers install only what these two steps let through
       # (docs/runtime/release-origin.md).  They stay the last before the release is made.
