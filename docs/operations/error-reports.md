@@ -64,4 +64,5 @@ Reflex drops the IP address before it writes anything down.
 
 - Reflex has to have it before anybody runs the version that speaks it.
   Until then it leaves the new words out, and counts the error as unknown.
-- [`publish-crate.yml`](../../.github/workflows/publish-crate.yml) hands it over with each release.
+- [`publish-crate.yml`](../../.github/workflows/publish-crate.yml) hands it over with each release,
+  in a job of its own, so that a Reflex that is away holds no release up.
