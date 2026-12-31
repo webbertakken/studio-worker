@@ -1986,12 +1986,7 @@ mod tests {
 
     #[test]
     fn summarize_capabilities_lists_engine_kinds_models_vram_and_pause_state() {
-        let cfg = Config {
-            vram_threshold_gb: 6.0,
-            ..Config::default()
-        };
-        let engine = SyntheticEngine::new();
-        let caps = build_capabilities_with(&cfg, &engine, true, None);
+        let caps = caps_with_vram(8.0, 6.0);
         let summary = summarize_capabilities(&caps);
         // Engine name + every advertised kind is present.
         assert!(summary.contains("engine=synthetic"), "got: {summary}");
@@ -2013,8 +2008,8 @@ mod tests {
         );
         // VRAM budget (total/threshold) + unpaused state are visible.
         assert!(
-            summary.contains("6.0"),
-            "missing vram threshold in: {summary}"
+            summary.contains("vram=8.0/6.0GB threshold"),
+            "missing vram budget in: {summary}"
         );
         assert!(summary.contains("auto_enabled=true"), "got: {summary}");
     }
