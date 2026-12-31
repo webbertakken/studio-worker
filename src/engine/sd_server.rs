@@ -1177,28 +1177,13 @@ mod tests {
         }
 
         #[tokio::test(flavor = "multi_thread")]
-        async fn generate_gives_a_job_up_after_its_time() {
-            let server = server_with_job(vec![json!({ "status": "generating" })]).await;
-            assert_gives_up(&server).await;
-        }
-
-        #[tokio::test(flavor = "multi_thread")]
-        async fn generate_gives_up_a_job_whose_server_stops_answering() {
+        async fn generate_says_when_its_time_ran_out() {
             let server = MockServer::start().await;
             Mock::given(method("POST"))
-                .respond_with(ResponseTemplate::new(202).set_body_json(json!({ "id": "job-1" })))
+                .respond_with(ResponseTemplate::new(202).set_delay(PATIENCE))
                 .mount(&server)
                 .await;
-            Mock::given(method("GET"))
-                .respond_with(ResponseTemplate::new(200).set_delay(PATIENCE))
-                .mount(&server)
-                .await;
-            assert_gives_up(&server).await;
-        }
-
-        /// The error says that the time ran out, wherever in the asking it did.
-        async fn assert_gives_up(server: &MockServer) {
-            let error = generate_on(server, Duration::from_millis(60))
+            let error = generate_on(&server, Duration::from_millis(60))
                 .await
                 .unwrap_err();
             let text = format!("{error:#}");
@@ -1206,6 +1191,29 @@ mod tests {
                 text.starts_with("sd-server made no picture within"),
                 "{text}"
             );
+        }
+
+        #[tokio::test(flavor = "multi_thread")]
+        async fn a_job_still_at_work_when_no_time_is_left_is_given_up() {
+            let server = server_with_job(vec![json!({ "status": "generating" })]).await;
+            let port = port_of(&server);
+            let error = tokio::task::spawn_blocking(move || {
+                // Time for the job and one look at it.
+                let asked = std::cell::Cell::new(0);
+                let left = || {
+                    asked.set(asked.get() + 1);
+                    if asked.get() <= 3 {
+                        PATIENCE
+                    } else {
+                        Duration::ZERO
+                    }
+                };
+                HttpClient::new().picture(port, &request().body(), left)
+            })
+            .await
+            .unwrap()
+            .unwrap_err();
+            assert_eq!(error.to_string(), "its job is still at work");
         }
 
         #[tokio::test(flavor = "multi_thread")]

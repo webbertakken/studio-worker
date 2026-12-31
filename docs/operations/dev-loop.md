@@ -101,6 +101,20 @@ This is what you want when:
   replaced, so a rebuild of `target/debug/studio-worker` restarts a dev UI
   a few seconds later.
 
+## Tests on a crowded machine
+
+A CI machine can be many times slower than yours, so a test that measures its own speed fails there and holds up
+a [release](release.md#pipeline).
+
+- Wait for what is sure to come with `test_support::PATIENCE`. A test that passes never waits it out.
+- What must run out gets a time that ends long before the other side answers, never one that races it.
+- To see how a test does there, squeeze all of them onto one core, a few times over:
+
+```bash
+cargo test --no-default-features --lib --no-run   # prints the program
+taskset -c 0 nice -n 19 <program> --test-threads 48
+```
+
 ## Tailing logs
 
 ```bash
