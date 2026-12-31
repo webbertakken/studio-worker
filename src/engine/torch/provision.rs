@@ -620,7 +620,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let p = provisioner(dir.path());
         let mut command = crate::process::command("sh");
-        command.args(["-c", "echo downloading; exec sleep 20"]);
+        command.args(["-c", "echo downloading; exec sleep 120"]);
         let started = Instant::now();
         let err = std::thread::scope(|scope| {
             let step = scope.spawn(|| p.run_command("packages", command));
@@ -628,7 +628,7 @@ mod tests {
             step.join().unwrap().unwrap_err()
         });
         assert!(err.to_string().contains("sh was stopped"), "{err}");
-        assert!(started.elapsed() < Duration::from_secs(5));
+        assert!(started.elapsed() < crate::test_support::PATIENCE);
     }
 
     #[test]

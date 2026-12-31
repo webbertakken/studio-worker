@@ -35,7 +35,7 @@ use tokio_tungstenite::WebSocketStream;
 use wiremock::matchers::method;
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
-const TIMEOUT: Duration = Duration::from_secs(10);
+const TIMEOUT: Duration = studio_worker::test_support::PATIENCE;
 const WEBP: &[u8] = include_bytes!("../fixtures/lossy-vp8.webp");
 
 fn echo_subprotocol(_req: &Request, mut resp: Response) -> Result<Response, ErrorResponse> {
@@ -226,7 +226,9 @@ async fn run_jobs(
         .await
         .expect("the studio's script timed out");
     stop.store(true, std::sync::atomic::Ordering::SeqCst);
-    let _ = tokio::time::timeout(Duration::from_secs(5), session).await;
+    let _ = tokio::time::timeout(TIMEOUT, session)
+        .await
+        .expect("session loop timed out");
     ends
 }
 

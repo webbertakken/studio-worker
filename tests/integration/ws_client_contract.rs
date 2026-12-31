@@ -29,7 +29,7 @@ fn echo_subprotocol(_req: &Request, mut resp: Response) -> Result<Response, Erro
     Ok(resp)
 }
 
-const TIMEOUT: Duration = Duration::from_secs(5);
+const TIMEOUT: Duration = studio_worker::test_support::PATIENCE;
 
 fn capabilities() -> WorkerCapabilities {
     WorkerCapabilities {
@@ -351,7 +351,7 @@ async fn close_is_graceful_and_idempotent() {
     client.close(1000, "bye").await.unwrap();
     // Second close is a no-op.
     client.close(1011, "again").await.unwrap();
-    let code = tokio::time::timeout(Duration::from_secs(1), close_rx.recv())
+    let code = tokio::time::timeout(TIMEOUT, close_rx.recv())
         .await
         .expect("close frame")
         .expect("channel ok");
@@ -653,7 +653,7 @@ async fn split_sender_close_is_observed_by_the_server() {
     let client = connect(&base, "w-split", "t").await.unwrap();
     let (sender, _receiver) = client.split();
     sender.close(1000, "bye").await.unwrap();
-    let code = tokio::time::timeout(Duration::from_secs(1), close_rx.recv())
+    let code = tokio::time::timeout(TIMEOUT, close_rx.recv())
         .await
         .expect("close frame")
         .expect("channel ok");

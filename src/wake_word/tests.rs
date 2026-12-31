@@ -12,6 +12,7 @@ use crate::engine::torch::platform::ComputeCapability;
 use crate::engine::torch::provision::Environment;
 use crate::job_gate::JobGate;
 use crate::runtime::{JobOutcome, WorkerObservers};
+use crate::test_support::PATIENCE;
 use crate::types::TaskKind;
 
 /// The trainer's stages, faked: `FAKE_FAIL=<stage>:<class>:<exit>` fails a stage,
@@ -203,12 +204,12 @@ fn spec() -> request::TrainingSpec {
 }
 
 fn wait_until_ended(h: &Harness, id: &str) -> Training {
-    let deadline = Instant::now() + Duration::from_secs(20);
+    let deadline = Instant::now() + PATIENCE;
     loop {
         let training = h.service.get(id).expect("the training is listed");
         if training.state != State::Running {
             // The job is recorded right after the state ends; give it the moment.
-            let recorded = Instant::now() + Duration::from_secs(2);
+            let recorded = Instant::now() + PATIENCE;
             while h.observers.local_jobs.lock().iter().all(|j| j.job_id != id)
                 && Instant::now() < recorded
             {
@@ -368,7 +369,7 @@ fn a_cancelled_training_stops_its_stage_and_ends_cancelled() {
         ..Default::default()
     });
     let started = h.service.start(spec()).unwrap();
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + PATIENCE;
     while h.service.get(&started.id).unwrap().stage != Phase::Train {
         assert!(Instant::now() < deadline, "never reached train");
         std::thread::sleep(Duration::from_millis(20));
@@ -661,7 +662,7 @@ fn a_stage_waits_for_memory_then_the_training_goes_on() {
         ..Default::default()
     });
     let started = h.service.start(spec()).unwrap();
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + PATIENCE;
     let mut saw_waiting = false;
     while h.service.get(&started.id).unwrap().state == State::Running {
         saw_waiting |= h.service.get(&started.id).unwrap().stage == Phase::WaitingForMemory;

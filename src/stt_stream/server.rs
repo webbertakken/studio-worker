@@ -507,7 +507,7 @@ mod tests {
     use std::time::Duration;
     use tungstenite::Message;
 
-    const WAIT: Duration = Duration::from_secs(5);
+    const WAIT: Duration = crate::test_support::PATIENCE;
 
     fn stt(id: &str) -> CatalogModel {
         CatalogModel {

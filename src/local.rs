@@ -681,7 +681,7 @@ mod tests {
         host.wait_for(
             "chat",
             crate::lifecycle::ModelState::serves,
-            std::time::Duration::from_secs(5),
+            crate::test_support::PATIENCE,
         )
         .expect("loaded");
         let observers = WorkerObservers::default();

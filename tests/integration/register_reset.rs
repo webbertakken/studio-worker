@@ -65,7 +65,7 @@ async fn bare_register_does_not_touch_network() {
     let cfg_path_str = cfg_path.to_string_lossy().to_string();
 
     let result = tokio::time::timeout(
-        std::time::Duration::from_secs(2),
+        studio_worker::test_support::PATIENCE,
         runtime::register(Some(&cfg_path_str), runtime::RegisterArgs::default()),
     )
     .await;

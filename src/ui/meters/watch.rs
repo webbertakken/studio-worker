@@ -186,7 +186,7 @@ mod tests {
 
     #[track_caller]
     fn until(what: &str, holds: impl Fn() -> bool) {
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + crate::test_support::PATIENCE;
         while !holds() {
             assert!(Instant::now() < deadline, "never {what}");
             std::thread::sleep(Duration::from_millis(1));

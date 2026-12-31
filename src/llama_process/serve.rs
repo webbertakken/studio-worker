@@ -268,7 +268,7 @@ mod tests {
                 return Err(crate::vision::ImageRefusal::TooMany { count: 99 }.into());
             }
             if text == "wait" {
-                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+                let deadline = std::time::Instant::now() + crate::test_support::PATIENCE;
                 while !cancelled() {
                     assert!(std::time::Instant::now() < deadline, "never cancelled");
                     std::thread::sleep(std::time::Duration::from_millis(5));

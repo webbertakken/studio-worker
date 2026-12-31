@@ -4,7 +4,6 @@
 use std::io::Cursor;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
 
 use base64::Engine as _;
 use parking_lot::Mutex;
@@ -176,7 +175,11 @@ fn a_loaded_model_answers_while_another_job_holds_the_gate() {
     let api = Api::start(vision_catalog());
     api.host.load("md").unwrap();
     api.host
-        .wait_for("md", ModelState::serves, Duration::from_secs(5))
+        .wait_for(
+            "md",
+            ModelState::serves,
+            studio_worker::test_support::PATIENCE,
+        )
         .expect("loaded");
     let _studio_job = api.gate.try_reserve().unwrap();
     let (status, _) = json(

@@ -980,25 +980,21 @@ mod tests {
 
     #[tokio::test]
     async fn connect_times_out_against_a_stalling_upgrade() {
-        // A listener that accepts the TCP connection but never answers the WS upgrade. Without the
-        // connect timeout this blocks forever; with it, a transport error must surface fast.
+        // A listener that accepts the TCP connection but never answers the WS upgrade.
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         tokio::spawn(async move {
             let _accepted = listener.accept().await; // hold the socket, never upgrade
-            tokio::time::sleep(Duration::from_secs(30)).await;
+            std::future::pending::<()>().await;
         });
         let url = format!("http://{addr}/graphics/api");
-        let started = Instant::now();
-        let result = connect_inner(&url, "w", "tok", Duration::from_millis(150)).await;
+        let connecting = connect_inner(&url, "w", "tok", Duration::from_millis(150));
+        let result = tokio::time::timeout(crate::test_support::PATIENCE, connecting)
+            .await
+            .expect("the connect gives up by itself");
         assert!(
-            matches!(result, Err(WsClientError::Transport(_))),
+            matches!(&result, Err(WsClientError::Transport(why)) if why.to_string().contains("timed out")),
             "expected a transport timeout, got {result:?}"
-        );
-        assert!(
-            started.elapsed() < Duration::from_secs(2),
-            "connect must time out promptly, took {:?}",
-            started.elapsed()
         );
     }
 

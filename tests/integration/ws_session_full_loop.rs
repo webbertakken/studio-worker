@@ -38,7 +38,7 @@ use tokio_tungstenite::tungstenite::http::HeaderValue;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::WebSocketStream;
 
-const TIMEOUT: Duration = Duration::from_secs(10);
+const TIMEOUT: Duration = studio_worker::test_support::PATIENCE;
 
 fn echo_subprotocol(_req: &Request, mut resp: Response) -> Result<Response, ErrorResponse> {
     resp.headers_mut().insert(
@@ -363,7 +363,7 @@ async fn ws_session_walks_through_two_json_offers_and_then_disconnects() {
     // listener.
     tokio::time::sleep(Duration::from_millis(200)).await;
     stop.store(true, std::sync::atomic::Ordering::SeqCst);
-    let _ = tokio::time::timeout(Duration::from_secs(5), session_handle)
+    let _ = tokio::time::timeout(TIMEOUT, session_handle)
         .await
         .expect("session loop timed out");
 
@@ -446,7 +446,7 @@ async fn ws_session_logs_a_breadcrumb_when_json_result_is_sent() {
 
     tokio::time::sleep(Duration::from_millis(200)).await;
     stop.store(true, std::sync::atomic::Ordering::SeqCst);
-    let _ = tokio::time::timeout(Duration::from_secs(5), session_handle)
+    let _ = tokio::time::timeout(TIMEOUT, session_handle)
         .await
         .expect("session loop timed out");
 
@@ -552,7 +552,7 @@ async fn ws_session_heartbeats_pick_up_live_config_changes() {
     .expect("no heartbeat carried the updated vram threshold within the timeout");
 
     stop.store(true, std::sync::atomic::Ordering::SeqCst);
-    let _ = tokio::time::timeout(Duration::from_secs(5), session_handle)
+    let _ = tokio::time::timeout(TIMEOUT, session_handle)
         .await
         .expect("session loop timed out");
 }
@@ -598,7 +598,7 @@ async fn ws_session_recovers_from_a_silent_half_open_connection() {
     // Before the fix this times out: the worker blocks on the dead-but-open socket and the session
     // loop never returns. After the fix the reader idle-times-out, reconnects (refused), hits the
     // 1-attempt cap, and the loop returns Err within the window.
-    let outcome = tokio::time::timeout(Duration::from_secs(8), session_handle).await;
+    let outcome = tokio::time::timeout(TIMEOUT, session_handle).await;
     stop.store(true, std::sync::atomic::Ordering::SeqCst);
     assert!(
         outcome.is_ok(),
@@ -665,7 +665,7 @@ async fn ws_session_logs_advertised_capabilities_on_handshake() {
 
     tokio::time::sleep(Duration::from_millis(200)).await;
     stop.store(true, std::sync::atomic::Ordering::SeqCst);
-    let _ = tokio::time::timeout(Duration::from_secs(5), session_handle)
+    let _ = tokio::time::timeout(TIMEOUT, session_handle)
         .await
         .expect("session loop timed out");
 
@@ -774,7 +774,9 @@ async fn ws_session_ships_pause_and_resume_transitions_to_operator_logs() {
     );
 
     stop.store(true, std::sync::atomic::Ordering::SeqCst);
-    let _ = tokio::time::timeout(Duration::from_secs(5), session_handle).await;
+    let _ = tokio::time::timeout(TIMEOUT, session_handle)
+        .await
+        .expect("session loop timed out");
 }
 
 fn llm_offer(job_id: &str) -> Message {
@@ -885,7 +887,7 @@ async fn ws_session_only_when_idle_turns_offers_down_while_the_person_is_active(
         .expect("server task panicked")
         .expect("server returned err");
     stop.store(true, std::sync::atomic::Ordering::SeqCst);
-    let _ = tokio::time::timeout(Duration::from_secs(5), session)
+    let _ = tokio::time::timeout(TIMEOUT, session)
         .await
         .expect("session loop timed out");
 }
@@ -995,7 +997,7 @@ async fn ws_session_rejects_an_offer_that_does_not_fit_next_to_the_resident_mode
         .expect("server task panicked")
         .expect("server returned err");
     stop.store(true, std::sync::atomic::Ordering::SeqCst);
-    let _ = tokio::time::timeout(Duration::from_secs(5), session)
+    let _ = tokio::time::timeout(TIMEOUT, session)
         .await
         .expect("session loop timed out");
 }
@@ -1061,7 +1063,7 @@ async fn ws_session_turns_offers_away_while_an_update_waits() {
         .expect("server task panicked")
         .expect("server returned err");
     stop.store(true, std::sync::atomic::Ordering::SeqCst);
-    let _ = tokio::time::timeout(Duration::from_secs(5), session)
+    let _ = tokio::time::timeout(TIMEOUT, session)
         .await
         .expect("session loop timed out");
 }
@@ -1169,7 +1171,7 @@ async fn ws_session_announces_and_runs_sound_only_once_the_operator_switches_it_
         .expect("server task panicked")
         .expect("server returned err");
     stop.store(true, std::sync::atomic::Ordering::SeqCst);
-    let _ = tokio::time::timeout(Duration::from_secs(5), session)
+    let _ = tokio::time::timeout(TIMEOUT, session)
         .await
         .expect("session loop timed out");
 }
@@ -1236,7 +1238,7 @@ async fn ws_session_says_while_other_work_holds_the_gpu() {
         .expect("server task panicked")
         .expect("server returned err");
     stop.store(true, std::sync::atomic::Ordering::SeqCst);
-    let _ = tokio::time::timeout(Duration::from_secs(5), session)
+    let _ = tokio::time::timeout(TIMEOUT, session)
         .await
         .expect("session loop timed out");
 
@@ -1331,7 +1333,7 @@ async fn ws_session_turns_offers_away_while_the_gpu_pool_is_full() {
         .expect("server task panicked")
         .expect("server returned err");
     stop.store(true, std::sync::atomic::Ordering::SeqCst);
-    let _ = tokio::time::timeout(Duration::from_secs(5), session)
+    let _ = tokio::time::timeout(TIMEOUT, session)
         .await
         .expect("session loop timed out");
 

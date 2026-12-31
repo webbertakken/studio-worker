@@ -739,7 +739,7 @@ mod tests {
     use std::sync::atomic::AtomicUsize;
     use std::time::Duration;
 
-    const WAIT: Duration = Duration::from_secs(5);
+    const WAIT: Duration = crate::test_support::PATIENCE;
 
     struct FakeLoaded {
         id: String,
