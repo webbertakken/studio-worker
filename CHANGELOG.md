@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.89](https://github.com/webbertakken/studio-worker/compare/studio-worker-v0.4.88...studio-worker-v0.4.89) (2026-12-31)
+
+
+### Bug Fixes
+
+* a failed music start says its real cause ([#447](https://github.com/webbertakken/studio-worker/issues/447)) ([e31c07b](https://github.com/webbertakken/studio-worker/commit/e31c07b7b5fa79e7c2854242c2432367de8132fe))
+
 ## [0.4.88](https://github.com/webbertakken/studio-worker/compare/studio-worker-v0.4.87...studio-worker-v0.4.88) (2026-12-31)
 
 
