@@ -11,6 +11,9 @@ permissions:
 
 jobs:
   build:
+    # Not for a merged release PR: its checks built this very code, and release.yml builds it again.
+    # Only five Macs run at once, and that release waits for two of them.
+    if: "!startsWith(github.event.head_commit.message, 'chore(main): release ')"
     name: Build (${{ matrix.name }})
     runs-on: ${{ matrix.os }}
     strategy:
@@ -51,6 +54,7 @@ jobs:
   # UI + llama + candle + media on macOS.  Linux is covered by
   # checks.yml's `all-backends` entry.
   build-all-backends:
+    if: "!startsWith(github.event.head_commit.message, 'chore(main): release ')"
     name: All backends (${{ matrix.name }})
     runs-on: ${{ matrix.os }}
     strategy:
