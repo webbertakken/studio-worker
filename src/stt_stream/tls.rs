@@ -7,6 +7,7 @@
 //! file and is never logged.
 
 use anyhow::Context as _;
+use jiff::{civil::Date, tz::TimeZone, Timestamp, ToSpan};
 use rustls::pki_types::pem::PemObject as _;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use sha2::{Digest, Sha256};
@@ -22,7 +23,7 @@ pub const KEY_FILE: &str = "stream-key.pem";
 pub const CERT_NAMES: [&str; 4] = ["studio-worker", "localhost", "127.0.0.1", "::1"];
 /// How long a made certificate is valid.  Rotation is deliberate (delete the
 /// pair), never by expiry.  Safe range 1..=50 years.
-pub const CERT_VALIDITY_YEARS: i32 = 25;
+pub const CERT_VALIDITY_YEARS: i16 = 25;
 const TRACE_TARGET: &str = "studio_worker::stt_stream";
 
 /// The listener's certificate and key, loaded or made.
@@ -123,10 +124,8 @@ impl StreamCertificate {
         params
             .distinguished_name
             .push(rcgen::DnType::CommonName, CERT_NAMES[0]);
-        use chrono::Datelike as _;
-        let ymd =
-            |d: chrono::NaiveDate| rcgen::date_time_ymd(d.year(), d.month() as u8, d.day() as u8);
-        let (not_before, not_after) = validity(chrono::Utc::now().date_naive());
+        let ymd = |d: Date| rcgen::date_time_ymd(d.year().into(), d.month() as u8, d.day() as u8);
+        let (not_before, not_after) = validity(TimeZone::UTC.to_datetime(Timestamp::now()).date());
         params.not_before = ymd(not_before);
         params.not_after = ymd(not_after);
         let cert = params
@@ -154,13 +153,11 @@ pub fn dir_for(config_path: &Path) -> PathBuf {
 
 /// From the day before `today` (a client's clock may lag) to
 /// [`CERT_VALIDITY_YEARS`] after it.
-fn validity(today: chrono::NaiveDate) -> (chrono::NaiveDate, chrono::NaiveDate) {
-    use chrono::Datelike as _;
-    let start = today.pred_opt().unwrap_or(today);
-    // 29 February has no twin in most years: fall back to 28 February.
+fn validity(today: Date) -> (Date, Date) {
+    let start = today.yesterday().unwrap_or(today);
+    // 29 February has no twin in most years: jiff falls back to 28 February.
     let end = start
-        .with_year(start.year() + CERT_VALIDITY_YEARS)
-        .or_else(|| (start - chrono::Days::new(1)).with_year(start.year() + CERT_VALIDITY_YEARS))
+        .checked_add(i64::from(CERT_VALIDITY_YEARS).years())
         .unwrap_or(start);
     (start, end)
 }
@@ -292,7 +289,7 @@ mod tests {
 
     #[test]
     fn validity_runs_from_yesterday_for_the_set_years() {
-        let day = |y, m, d| chrono::NaiveDate::from_ymd_opt(y, m, d).unwrap();
+        use jiff::civil::date as day;
         let (from, to) = validity(day(2026, 3, 1));
         assert_eq!(from, day(2026, 2, 28));
         assert_eq!(to, day(2026 + CERT_VALIDITY_YEARS, 2, 28));

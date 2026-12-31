@@ -171,7 +171,7 @@ impl OnnxImageEngine {
         let stem = format!(
             "onnx-{}-{}",
             std::process::id(),
-            chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+            jiff::Timestamp::now().as_nanosecond()
         );
         // Every exit path (an unusable mask, a decode or onnx error, even
         // a panic mid-removal) removes the scratch pictures.

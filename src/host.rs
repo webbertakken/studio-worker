@@ -11,7 +11,7 @@ use crate::catalog::{Catalog, CatalogModel};
 use crate::engine::warm::{StartedWarm, WarmHold};
 use crate::lifecycle::{Command, Lifecycle, ModelState};
 use crate::residency::Residency;
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use parking_lot::{Condvar, Mutex, MutexGuard};
 use std::any::Any;
 use std::collections::HashMap;
@@ -96,7 +96,7 @@ pub struct ModelStatus {
     pub id: String,
     pub state: ModelState,
     pub resident: bool,
-    pub since: DateTime<Utc>,
+    pub since: Timestamp,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -138,7 +138,7 @@ impl Lane {
 
 struct Entry {
     lifecycle: Lifecycle,
-    since: DateTime<Utc>,
+    since: Timestamp,
     loaded: Option<(Arc<dyn LoadedModel>, Arc<Lane>)>,
 }
 
@@ -146,7 +146,7 @@ impl Entry {
     fn new() -> Self {
         Self {
             lifecycle: Lifecycle::new(),
-            since: Utc::now(),
+            since: Timestamp::now(),
             loaded: None,
         }
     }
@@ -584,7 +584,7 @@ impl ModelHost {
         if &to == from {
             return;
         }
-        e.since = Utc::now();
+        e.since = Timestamp::now();
         match error {
             None => tracing::info!(
                 target: TRACE_TARGET,

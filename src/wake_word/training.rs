@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use parking_lot::Mutex;
 use serde::Serialize;
 
@@ -84,8 +84,8 @@ pub struct Training {
     pub phrase: String,
     pub state: State,
     pub stage: Phase,
-    pub started_at: DateTime<Utc>,
-    pub finished_at: Option<DateTime<Utc>>,
+    pub started_at: Timestamp,
+    pub finished_at: Option<Timestamp>,
     pub output_dir: PathBuf,
     pub failure: Option<Failure>,
     pub result: Option<TrainingResult>,
@@ -387,7 +387,7 @@ impl WakeWords {
             phrase: spec.phrase.clone(),
             state: State::Running,
             stage: Phase::Provision,
-            started_at: Utc::now(),
+            started_at: Timestamp::now(),
             finished_at: None,
             output_dir: inner.paths.output(&spec.name, &id),
             failure: None,
@@ -557,7 +557,7 @@ impl WakeWords {
             return;
         };
         let training = &mut entry.training;
-        training.finished_at = Some(Utc::now());
+        training.finished_at = Some(Timestamp::now());
         match outcome {
             Ok(result) => {
                 training.state = State::Completed;
@@ -589,7 +589,7 @@ impl WakeWords {
         spec: TrainingSpec,
         claim: Claim,
         capability: ComputeCapability,
-        started_at: DateTime<Utc>,
+        started_at: Timestamp,
         cancel: &AtomicBool,
     ) {
         let job = JobRun::begin(
@@ -656,7 +656,7 @@ impl WakeWords {
         spec: &TrainingSpec,
         own: Option<&OwnVoice>,
         capability: ComputeCapability,
-        started_at: DateTime<Utc>,
+        started_at: Timestamp,
         cancel: &AtomicBool,
     ) -> Result<TrainingResult, TrainingError> {
         let inner = &self.inner;
@@ -818,7 +818,7 @@ impl WakeWords {
         id: &str,
         spec: &TrainingSpec,
         run_dir: &Path,
-        started_at: DateTime<Utc>,
+        started_at: Timestamp,
         phonemes: Vec<Phonemes>,
         timings: &mut Vec<StageTiming>,
         started: Instant,
@@ -890,7 +890,7 @@ impl WakeWords {
             id,
             spec,
             started_at,
-            finished_at: Utc::now(),
+            finished_at: Timestamp::now(),
             evaluation: &evaluation,
             choice: &choice,
             phonemes,

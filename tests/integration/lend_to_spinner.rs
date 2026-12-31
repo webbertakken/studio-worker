@@ -482,8 +482,8 @@ fn it_stays_awake_while_it_lends_and_not_while_paused_or_off() {
 }
 
 fn hours_ago(hours: i64) -> String {
-    let at = chrono::Utc::now() - chrono::TimeDelta::hours(hours);
-    at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+    let at = jiff::Timestamp::now() - jiff::SignedDuration::from_hours(hours);
+    format!("{at:.0}")
 }
 
 fn hang_at(at: &str) -> [(String, String); 2] {

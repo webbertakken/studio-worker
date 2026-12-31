@@ -318,7 +318,7 @@ impl SdCppEngine {
         let stem = format!(
             "out-{}-{}",
             std::process::id(),
-            chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+            jiff::Timestamp::now().as_nanosecond()
         );
         // sd-cli picks the encoder from the output file extension, so honour the
         // requested `ext` (png/jpg/webp); anything else falls back to webp.

@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use parking_lot::Mutex;
 use serde::Serialize;
 
@@ -48,7 +48,7 @@ pub struct SetSummary {
     pub speech: u32,
     pub seconds: f64,
     pub bytes: u64,
-    pub updated_at: Option<DateTime<Utc>>,
+    pub updated_at: Option<Timestamp>,
     pub in_training: bool,
 }
 
@@ -267,7 +267,7 @@ impl VoiceSamples {
                 let modified = std::fs::metadata(&file.path)
                     .and_then(|m| m.modified())
                     .ok()
-                    .map(DateTime::<Utc>::from);
+                    .and_then(|at| Timestamp::try_from(at).ok());
                 summary.updated_at = summary.updated_at.max(modified);
             }
             sets.push(summary);

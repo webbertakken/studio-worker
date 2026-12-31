@@ -1,7 +1,7 @@
 //! The worker's pulse: what the header always says.  Pure data built from
 //! the replica, so what the header says is tested without egui.
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 
 use crate::auto_register::RegistrationState;
 use crate::daemon_api::ModelEntry;
@@ -190,7 +190,7 @@ pub struct PulseInputs<'a> {
     pub active: &'a [CurrentJob],
     pub models: &'a [ModelEntry],
     pub vram_total_gb: f32,
-    pub now: DateTime<Utc>,
+    pub now: Timestamp,
 }
 
 impl Pulse {
@@ -219,7 +219,7 @@ fn activity(i: &PulseInputs<'_>, connected: bool) -> Activity {
         return Activity::Running {
             kind: first.kind.as_str().to_string(),
             model: first.model.clone(),
-            elapsed: format_duration(i.now.signed_duration_since(first.started_at)),
+            elapsed: format_duration(i.now.duration_since(first.started_at)),
             more: i.active.len() - 1,
         };
     }
@@ -305,13 +305,13 @@ mod tests {
         }
     }
 
-    fn job(id: &str, model: &str, secs_ago: i64, now: DateTime<Utc>) -> CurrentJob {
+    fn job(id: &str, model: &str, secs_ago: i64, now: Timestamp) -> CurrentJob {
         CurrentJob {
             job_id: id.into(),
             kind: TaskKind::Image,
             model: model.into(),
             prompt: String::new(),
-            started_at: now - chrono::Duration::seconds(secs_ago),
+            started_at: now - jiff::SignedDuration::from_secs(secs_ago),
             source: JobSource::Local,
         }
     }
@@ -344,7 +344,7 @@ mod tests {
         paused: bool,
         active: Vec<CurrentJob>,
         models: Vec<ModelEntry>,
-        now: DateTime<Utc>,
+        now: Timestamp,
     }
 
     impl Default for Given {
@@ -358,7 +358,7 @@ mod tests {
                 paused: false,
                 active: Vec::new(),
                 models: Vec::new(),
-                now: Utc::now(),
+                now: Timestamp::now(),
             }
         }
     }
@@ -392,7 +392,7 @@ mod tests {
 
     #[test]
     fn the_oldest_running_job_leads_and_the_rest_are_counted() {
-        let now = Utc::now();
+        let now = Timestamp::now();
         let g = Given {
             active: vec![job("b", "young", 3, now), job("a", "sdxl", 72, now)],
             now,
@@ -477,7 +477,7 @@ mod tests {
         let label = |g: &Given| pulse(g).studio.label;
         let waiting = pulse(&unregistered(RegistrationState::Pending {
             request_id: "r".into(),
-            since: Utc::now(),
+            since: Timestamp::now(),
         }));
         assert_eq!(waiting.studio.label, "Awaiting approval");
         assert_eq!(waiting.join_code, Some(join_code("r")));

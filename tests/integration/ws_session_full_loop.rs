@@ -388,7 +388,7 @@ async fn ws_session_walks_through_two_json_offers_and_then_disconnects() {
         [(TaskKind::Llm, 1), (TaskKind::AudioStt, 1)].into();
     assert_eq!(tally.total, total);
     assert_eq!(tally.today, today);
-    assert_eq!(tally.since, chrono::NaiveDate::from_ymd_opt(2026, 5, 1));
+    assert_eq!(tally.since, Some(jiff::civil::date(2026, 5, 1)));
 }
 
 #[tokio::test]

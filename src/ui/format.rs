@@ -1,14 +1,14 @@
 //! How the UI writes durations, ages, days and times.
 
-use chrono::{DateTime, Datelike, NaiveDate, TimeZone, Utc};
+use jiff::{civil::Date, tz::TimeZone, Timestamp};
 
 /// `118 ms`, `12s`, `3m 04s`, `1h 12m`.
-pub fn format_duration(d: chrono::Duration) -> String {
-    let millis = d.num_milliseconds().max(0);
+pub fn format_duration(d: jiff::SignedDuration) -> String {
+    let millis = d.as_millis().max(0);
     if millis < 1000 {
         return format!("{millis} ms");
     }
-    let secs = d.num_seconds().max(0);
+    let secs = d.as_secs().max(0);
     if secs < 60 {
         return format!("{secs}s");
     }
@@ -23,8 +23,8 @@ pub fn format_duration(d: chrono::Duration) -> String {
 }
 
 /// `5s ago`, `5m 12s ago`, `2h 05m ago`; a time ahead of `now` is `just now`.
-pub fn format_age(now: DateTime<Utc>, when: DateTime<Utc>) -> String {
-    let secs = now.signed_duration_since(when).num_seconds();
+pub fn format_age(now: Timestamp, when: Timestamp) -> String {
+    let secs = now.duration_since(when).as_secs();
     if secs < 0 {
         return "just now".into();
     }
@@ -81,42 +81,37 @@ pub fn format_bytes_pair(used: u64, total: u64) -> String {
 
 /// The heading of a day of jobs: `Today`, `Yesterday`, `Mon 21 Sep`, or
 /// `21 Sep 2025` for another year.
-pub fn day_label(day: NaiveDate, today: NaiveDate) -> String {
+pub fn day_label(day: Date, today: Date) -> String {
     if day == today {
         "Today".into()
-    } else if Some(day) == today.pred_opt() {
+    } else if Some(day) == today.yesterday().ok() {
         "Yesterday".into()
     } else if day.year() == today.year() {
-        day.format("%a %-d %b").to_string()
+        day.strftime("%a %-d %b").to_string()
     } else {
-        day.format("%-d %b %Y").to_string()
+        day.strftime("%-d %b %Y").to_string()
     }
 }
 
 /// `when` as `HH:MM:SS` in `tz`.
-pub fn clock<Tz: TimeZone>(when: DateTime<Utc>, tz: &Tz) -> String
-where
-    Tz::Offset: std::fmt::Display,
-{
-    when.with_timezone(tz).format("%H:%M:%S").to_string()
+pub fn clock(when: Timestamp, tz: &TimeZone) -> String {
+    tz.to_datetime(when).strftime("%H:%M:%S").to_string()
 }
 
 /// `when` as `HH:MM:SS` when it is on `now`'s day in `tz`, else as
 /// `2026-01-02 03:04`.
-pub fn moment<Tz: TimeZone>(when: DateTime<Utc>, now: DateTime<Utc>, tz: &Tz) -> String
-where
-    Tz::Offset: std::fmt::Display,
-{
-    if when.with_timezone(tz).date_naive() == now.with_timezone(tz).date_naive() {
+pub fn moment(when: Timestamp, now: Timestamp, tz: &TimeZone) -> String {
+    if tz.to_datetime(when).date() == tz.to_datetime(now).date() {
         clock(when, tz)
     } else {
-        when.with_timezone(tz).format("%Y-%m-%d %H:%M").to_string()
+        tz.to_datetime(when).strftime("%Y-%m-%d %H:%M").to_string()
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use jiff::civil::date;
 
     #[test]
     fn counts_separate_their_thousands() {
@@ -130,9 +125,9 @@ mod tests {
 
     #[test]
     fn durations_cover_every_range() {
-        let s = chrono::Duration::seconds;
+        let s = jiff::SignedDuration::from_secs;
         assert_eq!(
-            format_duration(chrono::Duration::milliseconds(118)),
+            format_duration(jiff::SignedDuration::from_millis(118)),
             "118 ms"
         );
         assert_eq!(format_duration(s(12)), "12s");
@@ -143,7 +138,10 @@ mod tests {
 
     #[test]
     fn ages_cover_every_range() {
-        let at = |h, m, s| Utc.with_ymd_and_hms(2026, 5, 25, h, m, s).unwrap();
+        let at = |h, m, s| {
+            let then = date(2026, 5, 25).at(h, m, s, 0);
+            TimeZone::UTC.to_timestamp(then).unwrap()
+        };
         assert_eq!(format_age(at(12, 0, 30), at(12, 0, 18)), "12s ago");
         assert_eq!(format_age(at(12, 5, 30), at(12, 0, 18)), "5m 12s ago");
         assert_eq!(format_age(at(14, 5, 0), at(12, 0, 0)), "2h 05m ago");
@@ -152,28 +150,27 @@ mod tests {
 
     #[test]
     fn days_read_relative_to_today() {
-        let d = |y, m, day| NaiveDate::from_ymd_opt(y, m, day).unwrap();
-        let today = d(2026, 9, 26);
+        let today = date(2026, 9, 26);
         assert_eq!(day_label(today, today), "Today");
-        assert_eq!(day_label(d(2026, 9, 25), today), "Yesterday");
-        assert_eq!(day_label(d(2026, 9, 21), today), "Mon 21 Sep");
-        assert_eq!(day_label(d(2025, 12, 31), today), "31 Dec 2025");
+        assert_eq!(day_label(date(2026, 9, 25), today), "Yesterday");
+        assert_eq!(day_label(date(2026, 9, 21), today), "Mon 21 Sep");
+        assert_eq!(day_label(date(2025, 12, 31), today), "31 Dec 2025");
     }
 
     #[test]
     fn a_moment_is_a_clock_today_and_a_date_before() {
-        let now = Utc.with_ymd_and_hms(2026, 1, 2, 12, 0, 0).unwrap();
-        let today = Utc.with_ymd_and_hms(2026, 1, 2, 3, 4, 5).unwrap();
-        let before = Utc.with_ymd_and_hms(2026, 1, 1, 23, 4, 5).unwrap();
-        assert_eq!(moment(today, now, &Utc), "03:04:05");
-        assert_eq!(moment(before, now, &Utc), "2026-01-01 23:04");
+        let now = "2026-01-02T12:00:00Z".parse::<Timestamp>().unwrap();
+        let today = "2026-01-02T03:04:05Z".parse::<Timestamp>().unwrap();
+        let before = "2026-01-01T23:04:05Z".parse::<Timestamp>().unwrap();
+        assert_eq!(moment(today, now, &TimeZone::UTC), "03:04:05");
+        assert_eq!(moment(before, now, &TimeZone::UTC), "2026-01-01 23:04");
     }
 
     #[test]
     fn times_read_in_the_given_zone() {
-        let when = Utc.with_ymd_and_hms(2026, 1, 2, 3, 4, 5).unwrap();
-        assert_eq!(clock(when, &Utc), "03:04:05");
-        let plus_two = chrono::FixedOffset::east_opt(2 * 3600).unwrap();
+        let when = "2026-01-02T03:04:05Z".parse::<Timestamp>().unwrap();
+        assert_eq!(clock(when, &TimeZone::UTC), "03:04:05");
+        let plus_two = TimeZone::fixed(jiff::tz::offset(2));
         assert_eq!(clock(when, &plus_two), "05:04:05");
     }
 

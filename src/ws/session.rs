@@ -990,7 +990,7 @@ fn handle_offer(ctx: &SessionContext, claim: JobOfferClaim) {
     // row — mangling every operator-facing prompt in the DB.
     let full_prompt = prompt_for(&job.task);
     let prompt_preview = truncate_prompt(&full_prompt);
-    let started_at = chrono::Utc::now();
+    let started_at = jiff::Timestamp::now();
 
     let ctx = ctx.clone();
     tokio::spawn(async move {
@@ -1572,7 +1572,7 @@ fn spawn_heartbeat_pump(
 fn record_heartbeat(observers: &WorkerObservers, outcome: HeartbeatOutcome) {
     *observers.last_heartbeat.lock() = Some(HeartbeatStatus {
         outcome,
-        last_attempt_at: chrono::Utc::now(),
+        last_attempt_at: jiff::Timestamp::now(),
     });
 }
 
@@ -1963,9 +1963,9 @@ mod tests {
         let hb = observers.last_heartbeat.lock().clone().expect("recorded");
         assert_eq!(hb.outcome, HeartbeatOutcome::Ok);
         assert!(
-            chrono::Utc::now()
-                .signed_duration_since(hb.last_attempt_at)
-                .num_seconds()
+            jiff::Timestamp::now()
+                .duration_since(hb.last_attempt_at)
+                .as_secs()
                 < 5
         );
         record_heartbeat(
@@ -1991,7 +1991,7 @@ mod tests {
             kind: crate::types::TaskKind::Image,
             model: "synthetic".into(),
             prompt: "prompt".into(),
-            started_at: chrono::Utc::now(),
+            started_at: jiff::Timestamp::now(),
             source: crate::runtime::JobSource::Studio,
         });
         assert_eq!(

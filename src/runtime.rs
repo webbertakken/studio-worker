@@ -12,7 +12,7 @@ use crate::{
     update, AGENT_VERSION,
 };
 use anyhow::{anyhow, Result};
-use chrono::{DateTime, SecondsFormat, Utc};
+use jiff::Timestamp;
 use parking_lot::Mutex;
 use std::{
     collections::VecDeque,
@@ -88,7 +88,7 @@ pub struct CurrentJob {
     pub kind: TaskKind,
     pub model: String,
     pub prompt: String,
-    pub started_at: DateTime<Utc>,
+    pub started_at: Timestamp,
     pub source: JobSource,
 }
 
@@ -108,8 +108,8 @@ pub struct RecentJob {
     pub model: String,
     pub prompt: String,
     pub outcome: JobOutcome,
-    pub started_at: DateTime<Utc>,
-    pub finished_at: DateTime<Utc>,
+    pub started_at: Timestamp,
+    pub finished_at: Timestamp,
     pub source: JobSource,
 }
 
@@ -173,7 +173,7 @@ impl SessionState {
 pub struct HeartbeatStatus {
     #[serde(flatten)]
     pub outcome: HeartbeatOutcome,
-    pub last_attempt_at: DateTime<Utc>,
+    pub last_attempt_at: Timestamp,
 }
 
 /// Bundle of in-process observation slots the WS session writes to and
@@ -395,7 +395,7 @@ pub fn record_local_job(observers: &WorkerObservers, entry: RecentJob) {
 /// tests can pin the ring-capacity contract cheaply.
 #[doc(hidden)]
 pub fn push_recent_job_for_tests(observers: &WorkerObservers, job_id: &str) {
-    let now = Utc::now();
+    let now = Timestamp::now();
     record_recent_job(
         observers,
         RecentJob {
@@ -1493,7 +1493,7 @@ pub fn push_log_with_observers(
     job_id: Option<String>,
 ) {
     let entry = LogEntry {
-        ts: Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true),
+        ts: crate::moment::to_the_millisecond(Timestamp::now()),
         level: level.to_string(),
         category: category.to_string(),
         message: message.to_string(),
@@ -1518,7 +1518,7 @@ pub fn push_log_with_observers(
             let overflow = queue.len() + 2 - LOG_SHIP_QUEUE_CAP;
             queue.drain(0..overflow);
             queue.push(LogEntry {
-                ts: Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true),
+                ts: crate::moment::to_the_millisecond(Timestamp::now()),
                 level: "warn".to_string(),
                 category: "logs".to_string(),
                 message: format!(
@@ -1626,7 +1626,7 @@ mod tests {
 
     fn entry(message: &str) -> LogEntry {
         LogEntry {
-            ts: Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true),
+            ts: crate::moment::to_the_millisecond(Timestamp::now()),
             level: "info".into(),
             category: "test".into(),
             message: message.into(),

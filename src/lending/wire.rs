@@ -21,7 +21,7 @@ pub struct LendingConfig {
     pub image: Option<String>,
     /// When the last mishap was that the studio was told of.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub mishaps_told: Option<chrono::DateTime<chrono::Utc>>,
+    pub mishaps_told: Option<jiff::Timestamp>,
     /// Which look told it: another one starts from the beginning.
     #[serde(default)]
     pub mishaps_look: u32,

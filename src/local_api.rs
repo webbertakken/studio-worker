@@ -1113,7 +1113,7 @@ impl LocalApi {
                 ) {
                     obj.insert("state".into(), status.state.name().into());
                     obj.insert("resident".into(), status.resident.into());
-                    obj.insert("since".into(), status.since.to_rfc3339().into());
+                    obj.insert("since".into(), status.since.to_string().into());
                     obj.insert("loadable".into(), self.services.host.can_load(model).into());
                     if let ModelState::Failed { reason } = &status.state {
                         obj.insert("error".into(), reason.clone().into());
@@ -1276,12 +1276,13 @@ impl LocalApi {
                 &serde_json::json!({ "error": "stream_listener_down" }),
             );
         };
-        let ttl =
-            chrono::Duration::seconds(parsed.ttl_secs.unwrap_or(DEFAULT_STREAM_TOKEN_TTL_SECS));
+        let ttl = jiff::SignedDuration::from_secs(
+            parsed.ttl_secs.unwrap_or(DEFAULT_STREAM_TOKEN_TTL_SECS),
+        );
         let grant = self
             .services
             .tokens
-            .mint(&model.id, ttl, chrono::Utc::now());
+            .mint(&model.id, ttl, jiff::Timestamp::now());
         let host = match (self.services.lan_address)() {
             Ok(address) => Some(address.to_string()),
             Err(why) => {
@@ -1309,7 +1310,7 @@ impl LocalApi {
             &serde_json::json!({
                 "token": grant.token,
                 "model": grant.model,
-                "expiresAt": grant.expires_at.to_rfc3339(),
+                "expiresAt": grant.expires_at.to_string(),
                 "scheme": crate::stt_stream::server::STREAM_SCHEME,
                 "host": host,
                 "port": endpoint.port,
@@ -1338,8 +1339,8 @@ impl LocalApi {
                     "prompt": job.prompt,
                     "status": status,
                     "reason": reason,
-                    "startedAt": job.started_at.to_rfc3339(),
-                    "finishedAt": job.finished_at.to_rfc3339(),
+                    "startedAt": job.started_at.to_string(),
+                    "finishedAt": job.finished_at.to_string(),
                 })
             })
             .collect();
@@ -1681,7 +1682,7 @@ fn status_json(status: &ModelStatus) -> serde_json::Value {
         "id": status.id,
         "state": status.state.name(),
         "resident": status.resident,
-        "since": status.since.to_rfc3339(),
+        "since": status.since.to_string(),
     });
     if let ModelState::Failed { reason } = &status.state {
         body["error"] = reason.clone().into();
@@ -2657,7 +2658,7 @@ mod tests {
         assert_eq!(body["certPem"], test_stream_endpoint().cert_pem);
         assert!(body["expiresAt"].is_string());
         assert_eq!(
-            h.services.tokens.check(token, chrono::Utc::now()),
+            h.services.tokens.check(token, jiff::Timestamp::now()),
             Ok("stt-a".to_string()),
             "the listener accepts it"
         );

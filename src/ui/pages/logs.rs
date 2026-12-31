@@ -7,6 +7,7 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 
 use eframe::egui;
+use jiff::tz::TimeZone;
 use parking_lot::Mutex;
 
 use crate::types::LogEntry;
@@ -140,7 +141,7 @@ pub fn render(ui: &mut egui::Ui, buffer: &Arc<Mutex<VecDeque<LogEntry>>>, filter
     let lines: Vec<LogLine> = view
         .entries
         .iter()
-        .map(|e| LogLine::from_entry(e, &chrono::Local))
+        .map(|e| LogLine::from_entry(e, &TimeZone::system()))
         .collect();
     let composed = log_view::compose(&lines);
 

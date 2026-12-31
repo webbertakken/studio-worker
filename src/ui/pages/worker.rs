@@ -2,8 +2,8 @@
 
 use std::path::{Path, PathBuf};
 
-use chrono::{DateTime, Utc};
 use eframe::egui::{self, Align, Layout, RichText};
+use jiff::Timestamp;
 
 use crate::auto_register::RegistrationState;
 use crate::config::Config;
@@ -31,7 +31,7 @@ pub enum RegistrationView {
     /// Waiting for the studio's owner, who compares the code with the one the studio shows.
     Pending {
         code: String,
-        since: DateTime<Utc>,
+        since: Timestamp,
     },
     /// The operator said no; a reset asks again.
     Rejected {
@@ -66,7 +66,7 @@ impl RegistrationView {
 /// The last heartbeat, as the page says it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct HeartbeatSummary {
-    pub when: DateTime<Utc>,
+    pub when: Timestamp,
     pub ok: bool,
     pub reason: Option<String>,
 }
@@ -85,7 +85,7 @@ impl HeartbeatSummary {
     }
 
     /// `ok · 5s ago` or `error · 5s ago · <reason>`.
-    pub fn line(&self, now: DateTime<Utc>) -> (String, Tone) {
+    pub fn line(&self, now: Timestamp) -> (String, Tone) {
         let when = format_age(now, self.when);
         if self.ok {
             (format!("ok \u{00b7} {when}"), Tone::Good)
@@ -203,7 +203,7 @@ pub struct UpdateRow {
 
 impl UpdateRow {
     /// The button looks for updates until one is there, then installs it.
-    pub fn build(status: Option<&UpdateStatus>, version: &str, now: DateTime<Utc>) -> Self {
+    pub fn build(status: Option<&UpdateStatus>, version: &str, now: Timestamp) -> Self {
         let check = |request, line: String, tone| Self {
             button: "Check for updates".into(),
             request,
@@ -447,7 +447,7 @@ fn registration_card(ui: &mut egui::Ui, facts: &WorkerFacts) -> Option<WorkerAct
                     widgets::pill(ui, "Waiting for approval", Tone::Busy);
                     ui.label(widgets::muted(
                         ui,
-                        format!("waiting {}", format_duration(Utc::now() - *since)),
+                        format!("waiting {}", format_duration(Timestamp::now() - *since)),
                     ));
                 });
                 ui.add_space(4.0);
@@ -520,7 +520,7 @@ fn studio_card(ui: &mut egui::Ui, facts: &WorkerFacts) {
             match &facts.heartbeat {
                 None => rows.text("Last heartbeat", "never"),
                 Some(h) => {
-                    let (line, tone) = h.line(Utc::now());
+                    let (line, tone) = h.line(Timestamp::now());
                     rows.toned("Last heartbeat", line, tone);
                 }
             }
@@ -598,7 +598,7 @@ fn about_card(ui: &mut egui::Ui, view: &AboutView) -> Option<UpdateRequest> {
     });
     ui.add_space(8.0);
     let daemon_version = view.daemon_version.as_deref().unwrap_or(view.version);
-    let row = UpdateRow::build(view.update.as_ref(), daemon_version, Utc::now());
+    let row = UpdateRow::build(view.update.as_ref(), daemon_version, Timestamp::now());
     let mut asked = None;
     ui.horizontal(|ui| {
         let enabled = row.request.is_some();
@@ -660,7 +660,6 @@ pub fn unreachable_card(ui: &mut egui::Ui, offline: &Offline) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::TimeZone;
 
     fn registered_cfg() -> Config {
         Config {
@@ -679,7 +678,7 @@ mod tests {
             RegistrationView::build(&cfg, false, &RegistrationState::Pristine),
             RegistrationView::Initialising
         );
-        let since = Utc::now();
+        let since = Timestamp::now();
         assert_eq!(
             RegistrationView::build(
                 &cfg,
@@ -715,7 +714,7 @@ mod tests {
             true,
             &RegistrationState::Pending {
                 request_id: "rr-stale".into(),
-                since: Utc::now(),
+                since: Timestamp::now(),
             },
         );
         assert_eq!(
@@ -728,8 +727,8 @@ mod tests {
 
     #[test]
     fn a_heartbeat_reads_ok_or_its_error() {
-        let now = Utc.with_ymd_and_hms(2026, 5, 25, 12, 0, 30).unwrap();
-        let then = Utc.with_ymd_and_hms(2026, 5, 25, 12, 0, 18).unwrap();
+        let now = "2026-05-25T12:00:30Z".parse::<Timestamp>().unwrap();
+        let then = "2026-05-25T12:00:18Z".parse::<Timestamp>().unwrap();
         let ok = HeartbeatSummary::from(&HeartbeatStatus {
             last_attempt_at: then,
             outcome: HeartbeatOutcome::Ok,
@@ -763,7 +762,7 @@ mod tests {
 
     fn facts(registered: bool, registration: RegistrationState) -> WorkerFacts {
         let hb = HeartbeatStatus {
-            last_attempt_at: Utc::now(),
+            last_attempt_at: Timestamp::now(),
             outcome: HeartbeatOutcome::Ok,
         };
         let gpu = GpuRuntimeStatus {
@@ -841,7 +840,7 @@ mod tests {
             (Some(UpdateStatus::Checking), look, None, "Checking"),
             (
                 Some(UpdateStatus::UpToDate {
-                    checked_at: Utc::now(),
+                    checked_at: Timestamp::now(),
                 }),
                 look,
                 check,
@@ -903,7 +902,7 @@ mod tests {
     #[test]
     fn the_update_button_looks_for_a_version_until_there_is_one_to_install() {
         for (status, button, request, line) in phases() {
-            let row = UpdateRow::build(status.as_ref(), "0.4.1", Utc::now());
+            let row = UpdateRow::build(status.as_ref(), "0.4.1", Timestamp::now());
             assert_eq!(row.button, button, "{status:?}");
             assert_eq!(row.request, request, "{status:?}");
             assert!(row.line.contains(line), "{status:?}: {}", row.line);
@@ -912,8 +911,8 @@ mod tests {
 
     #[test]
     fn a_check_that_found_nothing_is_good_and_one_that_failed_is_bad() {
-        let tone = |status| UpdateRow::build(Some(&status), "0.4.1", Utc::now()).tone;
-        let now = Utc::now();
+        let tone = |status| UpdateRow::build(Some(&status), "0.4.1", Timestamp::now()).tone;
+        let now = Timestamp::now();
         assert_eq!(tone(UpdateStatus::UpToDate { checked_at: now }), Tone::Good);
         let reason = String::new();
         assert_eq!(tone(UpdateStatus::CheckFailed { reason }), Tone::Bad);
@@ -928,7 +927,7 @@ mod tests {
                 false,
                 RegistrationState::Pending {
                     request_id: "rr".into(),
-                    since: Utc::now(),
+                    since: Timestamp::now(),
                 },
             ),
             facts(

@@ -6,12 +6,13 @@
 
 use std::ops::Range;
 
-use chrono::{DateTime, TimeZone};
 use eframe::egui::{self, text::LayoutJob, CornerRadius, Frame, Margin, TextFormat};
+use jiff::tz::TimeZone;
 
 use crate::job_log::JobLogLine;
 use crate::types::LogEntry;
 
+use super::format::clock;
 use super::theme::{Palette, Tone, CONTROL_RADIUS};
 
 /// One line of a log, normalised from a job log or the worker log.
@@ -28,12 +29,9 @@ pub struct LogLine {
 
 impl LogLine {
     /// A job log line, its time in `tz`.
-    pub fn from_job_line<Tz: TimeZone>(line: &JobLogLine, tz: &Tz) -> Self
-    where
-        Tz::Offset: std::fmt::Display,
-    {
+    pub fn from_job_line(line: &JobLogLine, tz: &TimeZone) -> Self {
         Self {
-            time: line.ts.with_timezone(tz).format("%H:%M:%S").to_string(),
+            time: clock(line.ts, tz),
             level: line.level.clone(),
             source: short_target(&line.target).to_string(),
             message: line.message.clone(),
@@ -42,10 +40,7 @@ impl LogLine {
     }
 
     /// A worker log entry, its time in `tz` when it parses.
-    pub fn from_entry<Tz: TimeZone>(entry: &LogEntry, tz: &Tz) -> Self
-    where
-        Tz::Offset: std::fmt::Display,
-    {
+    pub fn from_entry(entry: &LogEntry, tz: &TimeZone) -> Self {
         Self {
             time: local_time(&entry.ts, tz),
             level: entry.level.clone(),
@@ -62,12 +57,9 @@ pub fn short_target(target: &str) -> &str {
 }
 
 /// An RFC 3339 timestamp as local `HH:MM:SS`; anything else unchanged.
-pub fn local_time<Tz: TimeZone>(ts: &str, tz: &Tz) -> String
-where
-    Tz::Offset: std::fmt::Display,
-{
-    DateTime::parse_from_rfc3339(ts)
-        .map(|t| t.with_timezone(tz).format("%H:%M:%S").to_string())
+pub fn local_time(ts: &str, tz: &TimeZone) -> String {
+    ts.parse()
+        .map(|at| clock(at, tz))
         .unwrap_or_else(|_| ts.to_string())
 }
 
@@ -201,7 +193,6 @@ pub fn show(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::Utc;
 
     fn line(level: &str, message: &str, job: Option<&str>) -> LogLine {
         LogLine {
@@ -260,7 +251,7 @@ mod tests {
             target: "studio_worker::engine::sdcpp".into(),
             message: "loaded".into(),
         };
-        let l = LogLine::from_job_line(&job_line, &Utc);
+        let l = LogLine::from_job_line(&job_line, &TimeZone::UTC);
         assert_eq!(
             (l.time.as_str(), l.source.as_str()),
             ("03:04:05", "engine::sdcpp")
@@ -273,10 +264,10 @@ mod tests {
             message: "late".into(),
             job_id: Some("j-9".into()),
         };
-        let l = LogLine::from_entry(&entry, &Utc);
+        let l = LogLine::from_entry(&entry, &TimeZone::UTC);
         assert_eq!(l.time, "03:04:05");
         assert_eq!(l.job_id.as_deref(), Some("j-9"));
-        assert_eq!(local_time("not a time", &Utc), "not a time");
+        assert_eq!(local_time("not a time", &TimeZone::UTC), "not a time");
         assert_eq!(short_target("other::x"), "other::x");
     }
 

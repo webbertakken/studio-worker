@@ -57,6 +57,7 @@ pub mod local_vision;
 pub mod log_trim;
 pub mod machine_id;
 pub mod memory_ceiling;
+pub mod moment;
 pub mod multipart;
 pub mod music;
 pub mod net;

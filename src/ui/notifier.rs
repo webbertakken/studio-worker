@@ -117,10 +117,10 @@ mod tests {
     use super::*;
     use crate::runtime::JobOutcome;
     use crate::types::TaskKind;
-    use chrono::Utc;
+    use jiff::Timestamp;
 
     fn completed_job() -> RecentJob {
-        let now = Utc::now();
+        let now = Timestamp::now();
         RecentJob {
             job_id: "j-1".into(),
             kind: TaskKind::Image,

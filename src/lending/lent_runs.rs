@@ -5,7 +5,7 @@
 
 use std::collections::HashMap;
 
-use chrono::Utc;
+use jiff::Timestamp;
 
 use crate::job_run::JobRun;
 use crate::runtime::{truncate_prompt, CurrentJob, JobOutcome, JobSource, WorkerObservers};
@@ -49,7 +49,7 @@ impl<'a> LentRuns<'a> {
             kind: TaskKind::Tests,
             model: started.repository.clone(),
             prompt: truncate_prompt(&started.name),
-            started_at: Utc::now(),
+            started_at: Timestamp::now(),
             source: JobSource::Spinner,
         };
         let run = JobRun::begin(self.observers, job);

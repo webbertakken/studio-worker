@@ -8,11 +8,13 @@
 use std::fmt;
 use std::path::PathBuf;
 
-use chrono::{DateTime, NaiveDate, NaiveDateTime, SecondsFormat, TimeDelta, Utc};
+use jiff::civil::{Date, DateTime, Time};
+use jiff::{tz::TimeZone, SignedDuration, Timestamp};
 use quick_xml::events::{BytesStart, Event as Xml};
 
 use super::wsl::QUESTION;
 use super::{Lending, TRACE_TARGET};
+use crate::moment::{to_the_millisecond, to_the_second};
 use crate::process::{one_line, run};
 
 /// NVIDIA's driver, under its own name.
@@ -65,7 +67,7 @@ const PROCESSOR: (&str, &[u32]) = ("Microsoft-Windows-Kernel-Processor-Power", &
 /// [`LOOK_BACK`] again.
 const LOOK: u32 = 5;
 /// How far such a first look goes back.  Safe range 1..=30 days.
-const LOOK_BACK: TimeDelta = TimeDelta::days(30);
+const LOOK_BACK: SignedDuration = SignedDuration::from_hours(30 * 24);
 /// How many events of one writer are read, the newest first: a failing part writes thousands.
 /// Safe range 100..=5000.
 const MOST: usize = 500;
@@ -127,8 +129,8 @@ pub struct Mishap {
     codes: Vec<String>,
     /// What the hardware left of an error, in hexadecimal.
     record: Option<String>,
-    first: DateTime<Utc>,
-    last: DateTime<Utc>,
+    first: Timestamp,
+    last: Timestamp,
     times: usize,
 }
 
@@ -136,12 +138,12 @@ impl fmt::Display for Mishap {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{} {}", self.writer, self.number)?;
         match self.times {
-            1 => write!(f, " at {}", moment(self.last))?,
+            1 => write!(f, " at {}", to_the_second(self.last))?,
             times => write!(
                 f,
                 ", {times} times from {} to {}",
-                moment(self.first),
-                moment(self.last)
+                to_the_second(self.first),
+                to_the_second(self.last)
             )?,
         }
         if !self.codes.is_empty() {
@@ -155,7 +157,7 @@ impl fmt::Display for Mishap {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LastWords {
     /// When Windows started after it.
-    start: DateTime<Utc>,
+    start: Timestamp,
     /// The newest first.
     events: Vec<Mishap>,
     /// When the screens went off or on before it, the newest first.
@@ -164,7 +166,7 @@ pub struct LastWords {
 
 impl fmt::Display for LastWords {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let start = moment(self.start);
+        let start = to_the_second(self.start);
         let words: Vec<_> = self
             .events
             .iter()
@@ -174,7 +176,7 @@ impl fmt::Display for LastWords {
                     "{} {} at {}",
                     event.writer,
                     event.number,
-                    moment(event.last)
+                    to_the_second(event.last)
                 )
             })
             .collect();
@@ -190,7 +192,13 @@ impl fmt::Display for LastWords {
             .screens
             .iter()
             .rev()
-            .map(|change| format!("at {} ({})", moment(change.last), change.codes.join(", ")))
+            .map(|change| {
+                format!(
+                    "at {} ({})",
+                    to_the_second(change.last),
+                    change.codes.join(", ")
+                )
+            })
             .collect();
         write!(f, ". Its screens changed last: {}", changes.join(", "))
     }
@@ -199,7 +207,7 @@ impl fmt::Display for LastWords {
 /// Tell the studio, by `tell` with a level and a line, what Windows wrote down since it was told
 /// last.
 pub fn tell_the_studio(lending: &Lending, log: &WindowsLog, tell: &dyn Fn(&str, &str)) {
-    let earliest = Utc::now() - LOOK_BACK;
+    let earliest = Timestamp::now() - LOOK_BACK;
     let kept = lending.kept();
     let after = kept
         .mishaps_told
@@ -221,7 +229,7 @@ pub fn tell_the_studio(lending: &Lending, log: &WindowsLog, tell: &dyn Fn(&str, 
         ),
     }
     let Some(newest) = found.iter().map(|mishap| mishap.last).max() else {
-        let since = moment(after);
+        let since = to_the_second(after);
         return tell(
             "info",
             &format!("Windows wrote down no hang and no hardware error since {since}"),
@@ -239,7 +247,7 @@ pub fn tell_the_studio(lending: &Lending, log: &WindowsLog, tell: &dyn Fn(&str, 
         match log.last_words(start) {
             Ok(words) => tell("info", &words.to_string()),
             Err(why) => {
-                let start = moment(start);
+                let start = to_the_second(start);
                 tell(
                     "warn",
                     &format!("Nothing is known of before {start}: {why}"),
@@ -262,7 +270,7 @@ impl WindowsLog {
     }
 
     /// Every mishap after `after`, each by itself.
-    pub fn mishaps_after(&self, after: DateTime<Utc>) -> Result<Vec<Mishap>, String> {
+    pub fn mishaps_after(&self, after: Timestamp) -> Result<Vec<Mishap>, String> {
         let mut found = self.read(&MISHAPS, after)?;
         let reported = question(REPORTS, &[1001], after);
         let reports = format!("*[System[{reported}] and EventData[Data='LiveKernelEvent']]");
@@ -273,16 +281,16 @@ impl WindowsLog {
     }
 
     /// How the processor might rest at each start after `after`: one line for each setting it had.
-    pub fn processor_since(&self, after: DateTime<Utc>) -> Result<Vec<Mishap>, String> {
+    pub fn processor_since(&self, after: Timestamp) -> Result<Vec<Mishap>, String> {
         Ok(kinds(self.read(&[PROCESSOR], after)?))
     }
 
     /// What Windows wrote last before the start that noticed a hang at `noticed`.
-    pub fn last_words(&self, noticed: DateTime<Utc>) -> Result<LastWords, String> {
+    pub fn last_words(&self, noticed: Timestamp) -> Result<LastWords, String> {
         let first_of_a_start =
             "Provider[@Name='Microsoft-Windows-Kernel-General'] and (EventID=12)";
         // The question is asked in milliseconds.
-        let until = question_moment(noticed + TimeDelta::milliseconds(1));
+        let until = to_the_millisecond(noticed + SignedDuration::from_millis(1));
         let started = self.newest(
             1,
             &format!("{first_of_a_start} and TimeCreated[@SystemTime<='{until}']"),
@@ -290,7 +298,7 @@ impl WindowsLog {
         let start = started.first().ok_or("its start is not in the log")?.last;
         let events = self.newest(
             LAST_WORDS,
-            &format!("TimeCreated[@SystemTime<'{}']", question_moment(start)),
+            &format!("TimeCreated[@SystemTime<'{}']", to_the_millisecond(start)),
         )?;
         if events.is_empty() {
             return Err("the log begins there".into());
@@ -300,7 +308,7 @@ impl WindowsLog {
             LAST_CHANGES,
             &format!(
                 "Provider[@Name='{writer}'] and (EventID={number}) and TimeCreated[@SystemTime<'{}']",
-                question_moment(start)
+                to_the_millisecond(start)
             ),
         )?;
         Ok(LastWords {
@@ -310,7 +318,7 @@ impl WindowsLog {
         })
     }
 
-    fn read(&self, sought: &[(&str, &[u32])], after: DateTime<Utc>) -> Result<Vec<Mishap>, String> {
+    fn read(&self, sought: &[(&str, &[u32])], after: Timestamp) -> Result<Vec<Mishap>, String> {
         let mut found = Vec::new();
         for (writer, numbers) in sought {
             found.extend(self.newest(MOST, &question(writer, numbers, after))?);
@@ -336,21 +344,17 @@ impl WindowsLog {
 }
 
 /// In the XPath that Windows' log is asked in.
-fn question(writer: &str, numbers: &[u32], after: DateTime<Utc>) -> String {
+fn question(writer: &str, numbers: &[u32], after: Timestamp) -> String {
     let numbers: Vec<_> = numbers.iter().map(|n| format!("EventID={n}")).collect();
     format!(
         "Provider[@Name='{writer}'] and ({}) and TimeCreated[@SystemTime>='{}']",
         numbers.join(" or "),
-        question_moment(after)
+        to_the_millisecond(after)
     )
 }
 
-fn question_moment(at: DateTime<Utc>) -> String {
-    at.to_rfc3339_opts(SecondsFormat::Millis, true)
-}
-
 /// When Windows noticed that it had not shut down, the newest first.
-fn starts_after_a_hang(events: &[Mishap]) -> Vec<DateTime<Utc>> {
+fn starts_after_a_hang(events: &[Mishap]) -> Vec<Timestamp> {
     let mut starts: Vec<_> = events
         .iter()
         .filter(|event| event.number == 41)
@@ -377,7 +381,7 @@ fn records(events: &[Mishap]) -> Vec<String> {
             "The record of {} {} at {}, {} bytes",
             event.writer,
             event.number,
-            moment(event.last),
+            to_the_second(event.last),
             record.len() / 2
         );
         (0..parts)
@@ -460,7 +464,7 @@ impl Noted {
             }
             "AttachedFiles" if self.is_hardware_report() => {
                 self.codes.extend(dumped(text).map(|at| {
-                    let at = at.format("%Y-%m-%d %H:%M");
+                    let at = at.strftime("%Y-%m-%d %H:%M");
                     format!("dumped at {at} by its own clock")
                 }));
             }
@@ -482,9 +486,9 @@ impl Noted {
                 .is_some_and(|code| code == HARDWARE_REPORT)
     }
 
-    fn note_time(&mut self, what: &str, at: Option<DateTime<Utc>>) {
+    fn note_time(&mut self, what: &str, at: Option<Timestamp>) {
         self.codes
-            .extend(at.map(|at| format!("{what} at {}", moment(at))));
+            .extend(at.map(|at| format!("{what} at {}", to_the_second(at))));
     }
 
     fn mishap(self) -> Result<Mishap, String> {
@@ -517,30 +521,32 @@ fn is_code(text: &str) -> bool {
 }
 
 /// When the dump among `files` was written, which Windows puts in its name: `WHEA-20261228-0410.dmp`.
-fn dumped(files: &str) -> Option<NaiveDateTime> {
+fn dumped(files: &str) -> Option<DateTime> {
     const MOMENT: &str = "20261228-0410";
     let (dump, _) = files.split_once(".dmp")?;
     let moment = dump.get(dump.len().checked_sub(MOMENT.len())?..)?;
-    NaiveDateTime::parse_from_str(moment, "%Y%m%d-%H%M").ok()
+    DateTime::strptime("%Y%m%d-%H%M", moment).ok()
 }
 
 /// A time as Windows counts it, in units of 100 ns since 1601.  Zero is none.
-fn file_time(text: &str) -> Option<DateTime<Utc>> {
+fn file_time(text: &str) -> Option<Timestamp> {
     const SECONDS_UNTIL_1970: i64 = 11_644_473_600;
     let units = text.parse::<i64>().ok().filter(|units| *units > 0)?;
-    DateTime::from_timestamp(units / 10_000_000 - SECONDS_UNTIL_1970, 0)
+    Timestamp::from_second(units / 10_000_000 - SECONDS_UNTIL_1970).ok()
 }
 
 /// The second of the two times in event 6008, the one in UTC: year, month, day of the week, day,
 /// hour, minute, second and millisecond, two bytes each.
-fn last_alive(hexadecimal: &str) -> Option<DateTime<Utc>> {
+fn last_alive(hexadecimal: &str) -> Option<Timestamp> {
     let part = |index: usize| {
         let bytes = hexadecimal.get(32 + index * 4..36 + index * 4)?;
-        u16::from_str_radix(bytes, 16).ok().map(u16::swap_bytes)
+        let number = u16::from_str_radix(bytes, 16).ok()?.swap_bytes();
+        i16::try_from(number).ok()
     };
-    let date = NaiveDate::from_ymd_opt(part(0)?.into(), part(1)?.into(), part(3)?.into())?;
-    let time = date.and_hms_opt(part(4)?.into(), part(5)?.into(), part(6)?.into())?;
-    Some(time.and_utc())
+    let small = |index| i8::try_from(part(index)?).ok();
+    let date = Date::new(part(0)?, small(1)?, small(3)?).ok()?;
+    let time = Time::new(small(4)?, small(5)?, small(6)?, 0).ok()?;
+    TimeZone::UTC.to_timestamp(date.to_datetime(time)).ok()
 }
 
 /// The events of one kind as one, in the order in which the first of each came.
@@ -562,10 +568,6 @@ fn kinds(mut events: Vec<Mishap>) -> Vec<Mishap> {
     kinds
 }
 
-fn moment(at: DateTime<Utc>) -> String {
-    at.to_rfc3339_opts(SecondsFormat::Secs, true)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -582,7 +584,7 @@ mod tests {
         format!("<Event xmlns='http://schemas.microsoft.com/win/2004/08/events/event'><System><Provider Name='Microsoft-Windows-WHEA-Logger' Guid='{{c26c4f3c-3f66-4e99-8f8a-39405cfed220}}'/><EventID>19</EventID><TimeCreated SystemTime='{at}'/><Computer>GUEST-PC</Computer></System><EventData><Data Name='ErrorSource'>1</Data><Data Name='ApicId'>6</Data><Data Name='MCABank'>0</Data><Data Name='MciStat'>{status}</Data><Data Name='ErrorType'>Someone's words</Data><Data Name='Length'>936</Data><Data Name='RawData'>435045521002</Data></EventData></Event>")
     }
 
-    fn at(text: &str) -> DateTime<Utc> {
+    fn at(text: &str) -> Timestamp {
         text.parse().unwrap()
     }
 
@@ -918,7 +920,7 @@ mod tests {
         assert_eq!(log.read(&[("EventLog", &[6005])], since), Ok(Vec::new()));
         log.mishaps_after(long_ago).unwrap();
         log.processor_since(long_ago).unwrap();
-        let words = log.last_words(Utc::now()).unwrap();
+        let words = log.last_words(Timestamp::now()).unwrap();
         assert_eq!(words.events.len(), LAST_WORDS, "{words}");
         assert!(
             words.start <= since,
@@ -934,7 +936,7 @@ mod tests {
     #[test]
     fn a_log_that_cannot_be_read_says_why() {
         let nowhere = WindowsLog::new("no-such-wevtutil".into());
-        let why = nowhere.mishaps_after(Utc::now()).unwrap_err();
+        let why = nowhere.mishaps_after(Timestamp::now()).unwrap_err();
         assert!(
             why.starts_with("no-such-wevtutil cannot be started"),
             "{why}"

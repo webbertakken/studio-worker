@@ -5,7 +5,7 @@
 
 use std::path::PathBuf;
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use crate::auto_register::RegistrationState;
@@ -111,9 +111,9 @@ pub struct JobWire {
     pub status: JobStatus,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
-    pub started_at: DateTime<Utc>,
+    pub started_at: Timestamp,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub finished_at: Option<DateTime<Utc>>,
+    pub finished_at: Option<Timestamp>,
     /// `GET /jobs/:id/thumbnail` answers an image.
     #[serde(default)]
     pub has_thumbnail: bool,
@@ -258,7 +258,7 @@ pub struct ModelEntry {
     pub state: String,
     #[serde(default)]
     pub resident: bool,
-    pub since: Option<DateTime<Utc>>,
+    pub since: Option<Timestamp>,
     #[serde(default)]
     pub error: Option<String>,
     /// The daemon has an in-process loader for the model's engine.
@@ -351,7 +351,7 @@ mod tests {
     }
 
     fn finished(outcome: JobOutcome) -> RecentJob {
-        let now = Utc::now();
+        let now = Timestamp::now();
         RecentJob {
             job_id: "j-1".into(),
             kind: TaskKind::Image,
@@ -389,7 +389,7 @@ mod tests {
             kind: TaskKind::Llm,
             model: "m".into(),
             prompt: "p".into(),
-            started_at: Utc::now(),
+            started_at: Timestamp::now(),
             source: JobSource::Stream,
         };
         let wire = JobWire::running(&job, false);
@@ -406,7 +406,7 @@ mod tests {
     fn runtime_states_round_trip_through_the_wire() {
         let registration = RegistrationState::Pending {
             request_id: "rr-1".into(),
-            since: Utc::now(),
+            since: Timestamp::now(),
         };
         let json = serde_json::to_value(&registration).unwrap();
         assert_eq!(json["state"], "pending");
@@ -431,7 +431,7 @@ mod tests {
             outcome: crate::runtime::HeartbeatOutcome::Err {
                 reason: "timeout".into(),
             },
-            last_attempt_at: Utc::now(),
+            last_attempt_at: Timestamp::now(),
         };
         let json = serde_json::to_value(&heartbeat).unwrap();
         assert_eq!(json["outcome"], "err");

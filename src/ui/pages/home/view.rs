@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use chrono::{Days, NaiveDate};
+use jiff::{civil::Date, ToSpan};
 
 use crate::job_tally::{sum, DayTally, TallySnapshot, HISTORY_DAYS};
 use crate::runtime::JobSource;
@@ -25,12 +25,12 @@ pub enum Lens {
 /// The days this machine worked for the studio, up to today.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct History {
-    days: BTreeMap<NaiveDate, DayTally>,
-    pub today: NaiveDate,
+    days: BTreeMap<Date, DayTally>,
+    pub today: Date,
 }
 
 impl History {
-    pub fn new(days: &[DayTally], today: NaiveDate) -> Self {
+    pub fn new(days: &[DayTally], today: Date) -> Self {
         Self {
             days: days
                 .iter()
@@ -41,16 +41,16 @@ impl History {
         }
     }
 
-    pub fn day(&self, day: NaiveDate) -> Option<&DayTally> {
+    pub fn day(&self, day: Date) -> Option<&DayTally> {
         self.days.get(&day)
     }
 
-    pub fn jobs_on(&self, day: NaiveDate) -> u64 {
+    pub fn jobs_on(&self, day: Date) -> u64 {
         self.day(day).map_or(0, |d| sum(&d.jobs))
     }
 
     /// What `lens` measures on `day`.
-    pub fn value(&self, day: NaiveDate, lens: Lens) -> u64 {
+    pub fn value(&self, day: Date, lens: Lens) -> u64 {
         let Some(tally) = self.day(day) else {
             return 0;
         };
@@ -63,7 +63,7 @@ impl History {
 
     /// How brightly each day with something to show under `lens` lights, 1
     /// to 4: its quarter among those days, so one huge day never dims the rest.
-    pub fn levels(&self, lens: Lens) -> BTreeMap<NaiveDate, u8> {
+    pub fn levels(&self, lens: Lens) -> BTreeMap<Date, u8> {
         let mut values: Vec<u64> = self
             .days
             .keys()
@@ -82,7 +82,7 @@ impl History {
     }
 
     /// The day with the most jobs, the latest of equals.
-    pub fn best(&self) -> Option<(NaiveDate, u64)> {
+    pub fn best(&self) -> Option<(Date, u64)> {
         self.days
             .keys()
             .map(|day| (*day, self.jobs_on(*day)))
@@ -91,13 +91,13 @@ impl History {
 
     /// First and last day of the unbroken run that reaches today, or
     /// yesterday while today has no job yet.
-    pub fn streak(&self) -> Option<(NaiveDate, NaiveDate)> {
-        let last = [Some(self.today), self.today.pred_opt()]
+    pub fn streak(&self) -> Option<(Date, Date)> {
+        let last = [Some(self.today), self.today.yesterday().ok()]
             .into_iter()
             .flatten()
             .find(|day| self.days.contains_key(day))?;
         let mut first = last;
-        while let Some(before) = first.pred_opt().filter(|d| self.days.contains_key(d)) {
+        while let Some(before) = first.yesterday().ok().filter(|d| self.days.contains_key(d)) {
             first = before;
         }
         Some((first, last))
@@ -106,7 +106,7 @@ impl History {
     /// Length of [`Self::streak`], in days.
     pub fn streak_days(&self) -> u64 {
         self.streak()
-            .map_or(0, |(first, last)| (last - first).num_days() as u64 + 1)
+            .map_or(0, |(first, last)| (last - first).get_days() as u64 + 1)
     }
 
     pub fn days_worked(&self) -> u64 {
@@ -118,15 +118,15 @@ impl History {
     }
 
     /// The first day whose time was counted, when earlier days have jobs only.
-    fn time_counted_from(&self) -> Option<NaiveDate> {
+    fn time_counted_from(&self) -> Option<Date> {
         let first = self.days.values().find(|d| d.worked_ms > 0)?.day;
         (self.days.keys().next() != Some(&first)).then_some(first)
     }
 
     /// Jobs per day over the last seven days before today.
     fn weekly_pace(&self) -> f64 {
-        let jobs: u64 = (1..=7)
-            .filter_map(|back| self.today.checked_sub_days(Days::new(back)))
+        let jobs: u64 = (1..=7i64)
+            .filter_map(|back| self.today.checked_sub(back.days()).ok())
             .map(|day| self.jobs_on(day))
             .sum();
         jobs as f64 / 7.0
@@ -269,7 +269,7 @@ impl Stat {
     }
 
     /// Whether `day` is one of this stat's days; `None` when it singles none out.
-    pub fn lights(self, history: &History, day: NaiveDate) -> Option<bool> {
+    pub fn lights(self, history: &History, day: Date) -> Option<bool> {
         match self {
             Stat::Today => Some(day == history.today),
             Stat::Best => Some(history.best().is_some_and(|(best, _)| best == day)),
@@ -319,7 +319,7 @@ pub struct HomeInputs<'a> {
     pub registration: &'a RegistrationView,
     pub paused: bool,
     /// Today on this machine's clock.
-    pub today: NaiveDate,
+    pub today: Date,
 }
 
 const THANKS: &str = "Thank you for lending it to the studio.";
@@ -456,15 +456,15 @@ pub fn count_jobs(n: u64) -> String {
 }
 
 /// `14 Nov`.
-fn short_day(day: NaiveDate) -> String {
-    day.format("%-d %b").to_string()
+fn short_day(day: Date) -> String {
+    day.strftime("%-d %b").to_string()
 }
 
 /// `2h 14m`; `0h` for none.
 pub fn worked(ms: u64) -> String {
     match ms {
         0 => "0h".into(),
-        ms => format_duration(chrono::Duration::milliseconds(ms as i64)),
+        ms => format_duration(jiff::SignedDuration::from_millis(ms as i64)),
     }
 }
 
@@ -569,15 +569,15 @@ pub mod tests {
     use crate::job_tally::KindCounts;
     use crate::runtime::{JobOutcome, RecentJob, WorkerObservers};
 
-    pub fn day(m: u32, d: u32) -> NaiveDate {
-        NaiveDate::from_ymd_opt(2026, m, d).unwrap()
+    pub fn day(m: i8, d: i8) -> Date {
+        jiff::civil::date(2026, m, d)
     }
 
     pub fn counts(pairs: &[(TaskKind, u64)]) -> KindCounts {
         pairs.iter().copied().collect()
     }
 
-    fn images(day: NaiveDate, jobs: u64) -> DayTally {
+    fn images(day: Date, jobs: u64) -> DayTally {
         DayTally {
             day,
             jobs: counts(&[(TaskKind::Image, jobs)]),
@@ -586,7 +586,7 @@ pub mod tests {
     }
 
     /// A tally whose total and today follow from its days.
-    pub fn tally(days: Vec<DayTally>, today: NaiveDate) -> TallySnapshot {
+    pub fn tally(days: Vec<DayTally>, today: Date) -> TallySnapshot {
         let mut total = KindCounts::new();
         for (kind, jobs) in days.iter().flat_map(|d| &d.jobs) {
             *total.entry(*kind).or_default() += jobs;
@@ -609,7 +609,7 @@ pub mod tests {
         }
     }
 
-    fn build(tally: &TallySnapshot, today: NaiveDate) -> HomeView {
+    fn build(tally: &TallySnapshot, today: Date) -> HomeView {
         HomeView::build(HomeInputs {
             tally,
             jobs: &JobsView::build(&WorkerObservers::default()),
@@ -682,7 +682,7 @@ pub mod tests {
         };
         let pending = RegistrationView::Pending {
             code: "BCDF-GHJK".into(),
-            since: chrono::Utc::now(),
+            since: jiff::Timestamp::now(),
         };
         assert!(note(pending, false).1.contains("BCDF-GHJK"));
         assert!(note(RegistrationView::Initialising, false)
@@ -757,8 +757,7 @@ pub mod tests {
             images(day(5, 4), 2),
         ];
         let history = History::new(&days, day(5, 4));
-        let lit = |stat: Stat| -> Vec<u32> {
-            use chrono::Datelike;
+        let lit = |stat: Stat| -> Vec<i8> {
             (1..=4)
                 .map(|d| day(5, d))
                 .filter(|d| stat.lights(&history, *d) == Some(true))
@@ -802,7 +801,7 @@ pub mod tests {
         .into_iter()
         .enumerate()
         {
-            let at = chrono::Utc::now() + chrono::Duration::seconds(n as i64);
+            let at = jiff::Timestamp::now() + jiff::SignedDuration::from_secs(n as i64);
             observers.recent_jobs.lock().push_front(RecentJob {
                 job_id: id.into(),
                 kind: TaskKind::Image,

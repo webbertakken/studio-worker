@@ -4,7 +4,7 @@
 
 use std::io::{Read, Write};
 
-use chrono::Utc;
+use jiff::Timestamp;
 use serde_json::json;
 
 use super::take::{parse_path, MAX_TAKE_BYTES};
@@ -169,7 +169,7 @@ fn precheck(
     if head.method != "PUT" {
         return Err(refusal(405, "method_not_allowed", "upload a take with PUT"));
     }
-    match head.bearer().map(|t| tokens.check(t, Utc::now())) {
+    match head.bearer().map(|t| tokens.check(t, Timestamp::now())) {
         Some(Ok(_)) => {}
         Some(Err(rejection)) => {
             return Err(refusal(
@@ -395,7 +395,11 @@ mod tests {
         let store = VoiceSamples::new(dir.path().join("voice-samples"));
         let tokens = StreamTokens::default();
         let token = tokens
-            .mint("voice-samples", chrono::Duration::minutes(5), Utc::now())
+            .mint(
+                "voice-samples",
+                jiff::SignedDuration::from_mins(5),
+                Timestamp::now(),
+            )
             .token;
         Fixture {
             _dir: dir,

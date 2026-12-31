@@ -1,10 +1,10 @@
 //! The stage and the last ten jobs beside it.  The stage shows the running
 //! job, or the last one; pointing at a job in the list puts it on the stage.
 
-use chrono::{DateTime, Utc};
 use eframe::egui::{
     self, pos2, vec2, Align, Align2, Color32, CornerRadius, Layout, Rect, RichText, Sense, Vec2,
 };
+use jiff::Timestamp;
 
 use super::super::super::format::{format_age, format_duration};
 use super::super::super::icons::{self, Icon};
@@ -52,10 +52,10 @@ pub struct Pace {
 }
 
 impl Pace {
-    pub fn of(job: &JobCard, view: &JobsView, now: DateTime<Utc>) -> Option<Self> {
+    pub fn of(job: &JobCard, view: &JobsView, now: Timestamp) -> Option<Self> {
         let usual = view.usual_duration(job)?;
         let elapsed = job.elapsed(now);
-        let ms = |d: chrono::Duration| d.num_milliseconds().max(0) as f32;
+        let ms = |d: jiff::SignedDuration| d.as_millis().max(0) as f32;
         let over = job.state == JobCardState::InFlight && elapsed > usual;
         let lead = if over {
             "longer than the usual"
@@ -70,7 +70,7 @@ impl Pace {
 }
 
 /// `Running now`, `Done 12s ago`, `Failed 5m 12s ago`.
-pub fn state_line(job: &JobCard, now: DateTime<Utc>) -> (String, Tone) {
+pub fn state_line(job: &JobCard, now: Timestamp) -> (String, Tone) {
     let ago = job.finished_at.map(|at| format_age(now, at));
     match (&job.state, ago) {
         (JobCardState::Failed(_), Some(ago)) => (format!("Failed {ago}"), Tone::Bad),
@@ -99,7 +99,7 @@ pub fn stage(
     rect: Rect,
     job: &JobCard,
     look: &StageLook,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> egui::Response {
     let p = *Palette::of_ui(ui);
     let response = ui
@@ -214,7 +214,7 @@ fn stage_words(
     look: &StageLook,
     state: &str,
     tone: Tone,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) {
     let p = *Palette::of_ui(ui);
     let bounds = ui.max_rect();
@@ -301,8 +301,8 @@ pub fn empty_stage(ui: &mut egui::Ui, rect: Rect) {
 }
 
 /// `now`, `5m`, `2h`, `3d`: an age that fits a narrow column.
-pub fn short_age(now: DateTime<Utc>, when: DateTime<Utc>) -> String {
-    let mins = now.signed_duration_since(when).num_minutes();
+pub fn short_age(now: Timestamp, when: Timestamp) -> String {
+    let mins = now.duration_since(when).as_mins();
     match mins {
         ..1 => "now".into(),
         1..60 => format!("{mins}m"),
@@ -316,7 +316,7 @@ pub fn row(
     ui: &mut egui::Ui,
     job: &JobCard,
     texture: Option<&egui::TextureHandle>,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> egui::Response {
     let p = *Palette::of_ui(ui);
     let (rect, response) =
@@ -404,12 +404,12 @@ mod tests {
     use crate::runtime::JobSource;
     use crate::types::TaskKind;
 
-    fn now() -> DateTime<Utc> {
-        DateTime::UNIX_EPOCH + chrono::Duration::days(20_000)
+    fn now() -> Timestamp {
+        Timestamp::UNIX_EPOCH + jiff::SignedDuration::from_hours(20_000 * 24)
     }
 
     fn job(id: &str, state: JobCardState, started_secs_ago: i64, took_secs: i64) -> JobCard {
-        let started_at = now() - chrono::Duration::seconds(started_secs_ago);
+        let started_at = now() - jiff::SignedDuration::from_secs(started_secs_ago);
         JobCard {
             job_id: id.into(),
             kind: TaskKind::Image,
@@ -417,7 +417,7 @@ mod tests {
             prompt: "a fox".into(),
             source: JobSource::Studio,
             finished_at: (state != JobCardState::InFlight)
-                .then(|| started_at + chrono::Duration::seconds(took_secs)),
+                .then(|| started_at + jiff::SignedDuration::from_secs(took_secs)),
             state,
             started_at,
             has_thumbnail: false,
@@ -506,7 +506,7 @@ mod tests {
     #[test]
     fn ages_fit_a_narrow_column() {
         let now = now();
-        let age = |mins| short_age(now, now - chrono::Duration::minutes(mins));
+        let age = |mins| short_age(now, now - jiff::SignedDuration::from_mins(mins));
         assert_eq!(age(-3), "now");
         assert_eq!(age(0), "now");
         assert_eq!(age(59), "59m");

@@ -812,10 +812,7 @@ fn outbound_welcome_carries_the_studio_contribution() {
     let contribution = contribution.as_ref().expect("contribution");
     assert_eq!(contribution.total["image"], 1204);
     assert_eq!(contribution.days.values().next().unwrap()["image"], 4);
-    assert_eq!(
-        contribution.since,
-        chrono::NaiveDate::from_ymd_opt(2026, 5, 12)
-    );
+    assert_eq!(contribution.since, Some(jiff::civil::date(2026, 5, 12)));
     assert_eq!(serde_json::to_value(&parsed).unwrap(), json);
 }
 
