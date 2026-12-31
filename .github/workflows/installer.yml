@@ -44,6 +44,10 @@ jobs:
             exit 1
           fi
           grep -q 'gh release create.* --verify-tag' "$release"
+          if ! grep -A5 'name: "Download GitHub Artifacts"' "$release" | grep 'pattern: artifacts-build-\*'; then
+            echo "::error::the release job downloads its own upload: see docs/operations/release.md"
+            exit 1
+          fi
           if [ "$(grep -c 'run: scripts/release/install-dist.sh' "$release")" != 2 ]; then
             echo "::error::both 'Install dist' steps ask again: see docs/operations/release.md"
             exit 1

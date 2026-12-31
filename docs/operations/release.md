@@ -201,14 +201,15 @@ variant: `studio-worker 0.4.13 (cuda)`.
 ### After a cargo-dist upgrade
 
 `release.yml` is generated, and `allow-dirty = ["ci"]` lets it carry what cargo-dist cannot generate:
-the installer step, the signing steps, the attempts at installing cargo-dist, and one line `host`'s `Cleanup` adds. After `dist init` or `dist generate`:
+the installer step, the signing steps, the attempts at installing cargo-dist, and what `host` downloads. After `dist init` or `dist generate`:
 
 1. temporarily remove `allow-dirty` (dist refuses to regenerate with it), regenerate, restore it;
 2. re-add the `studio-worker` step and its `${{ steps.studio-worker.outputs.paths }}` upload path
    to `build-global-artifacts` (git shows them as removed);
-3. re-add the `cp dist-manifest.json artifacts/dist-manifest.json` line to `host`'s `Cleanup`:
-   the artifact listing just after `artifacts-dist-manifest` is uploaded can miss it, and the
-   release then ships without the manifest;
+3. in `host`'s `Download GitHub Artifacts`, set `pattern: artifacts-build-*`, and re-add the
+   `cp dist-manifest.json artifacts/dist-manifest.json` line to its `Cleanup`: just after
+   `artifacts-dist-manifest` is uploaded GitHub can leave it out of the list, and the release then ships
+   without the manifest, or list it and not find it, and the job then fails;
 4. re-add `host`'s `permissions` and its two steps after `Cleanup` (`sign`, and the one that runs
    `prove-release.sh`), and drop `secrets: inherit` from `custom-build-cuda`, which needs none;
 5. in `host`'s `gh release create`, replace `--target "$RELEASE_COMMIT"` with `--verify-tag` and drop
