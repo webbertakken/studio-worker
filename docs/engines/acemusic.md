@@ -246,7 +246,10 @@ Target `studio_worker::engine::acemusic`, field `op`:
 | `service` | the service's output (`info` for its launch configuration and errors, else `debug`) |
 | `song`, `generate` | a song asked, made (seed, seconds, bytes, time) or failed |
 
-The model workers write their own logs to `<models_root>/acemusic/songs/logs/` (`lm.log`, ...).
+The model processes write their own logs to `<models_root>/acemusic/songs/logs/` (`lm.log`, `audio.log`).
+vLLM says why it did not start there and nowhere else, so a start that fails quotes the first exception
+that each log got since the start, ahead of the service's own last lines (`model_logs.rs`):
+`the music service failed to load its models: lm: ValueError: Free memory on device ... | ...`.
 
 ## Failure modes
 
@@ -255,5 +258,5 @@ The model workers write their own logs to `<models_root>/acemusic/songs/logs/` (
 | `no model of kind music` (local API `400`) | the operator switched the seed off | switch it back on |
 | `ACE Music needs an NVIDIA GPU here` | no NVIDIA driver | install it, or serve music from another machine |
 | `downloading ACE Music's weights` | no network on the first song | the next song resumes the download |
-| `the music service failed to load its models: ...` | out of device memory, a broken environment | free device memory; read `songs/logs/lm.log` |
+| `the music service failed to load its models: ...` | out of device memory, a broken environment | free device memory; the error names the cause, the rest is in `songs/logs/lm.log` |
 | `the song ended failed: ...` | the model failed on this song | try another seed; read the service's log |

@@ -367,6 +367,7 @@ fn the_first_song_prepares_and_sizes_the_service_then_makes_the_song() {
         Some(Some("12".into()))
     );
     assert!(state.join("songs").is_dir());
+    assert_eq!(launches[0].logs, state.join("songs").join("logs"));
     let body = &rig.service.bodies.lock()[0];
     assert_eq!(body["caption"], "synth pop");
     assert_eq!(body["duration"], 30.0);

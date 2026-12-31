@@ -19,6 +19,7 @@ use serde_json::Value;
 use tracing::{debug, info, warn};
 
 use super::api::Progress;
+use super::model_logs::ModelLogs;
 use super::TRACE_TARGET;
 use crate::music::Refusal;
 
@@ -62,6 +63,8 @@ pub type EnvChanges = Vec<(OsString, Option<OsString>)>;
 pub struct Launch {
     pub args: Vec<OsString>,
     pub env: EnvChanges,
+    /// The folder its model processes write their logs to.
+    pub logs: PathBuf,
 }
 
 /// A song finished: its file and what the model planned for it.
@@ -371,6 +374,7 @@ impl WarmMusicService {
         let mut serve = Launch {
             args: vec!["serve".into(), "--port".into(), port.to_string().into()],
             env: launch.env.clone(),
+            logs: launch.logs.clone(),
         };
         serve.args.extend(launch.args.iter().cloned());
         info!(
@@ -382,28 +386,34 @@ impl WarmMusicService {
             env = ?launch.env.iter().filter(|(_, v)| v.is_some()).collect::<Vec<_>>(),
             "starting the music service"
         );
+        let model_logs = ModelLogs::before_start(&launch.logs);
+        let with_causes = |tail: String| {
+            let mut said = model_logs.causes();
+            said.push(tail);
+            said.join(" | ")
+        };
         let mut process = self.launcher.spawn(tool, &serve)?;
         loop {
             match self.client.readiness(port).as_deref() {
                 Some("ready") => break,
                 Some("failed") => {
-                    let tail = process.output_tail();
+                    let why = with_causes(process.output_tail());
                     process.kill();
-                    bail!("the music service failed to load its models: {tail}");
+                    bail!("the music service failed to load its models: {why}");
                 }
                 _ => {}
             }
             if let Some(how) = process.exited() {
                 bail!(
                     "the music service exited while starting ({how}): {}",
-                    process.output_tail()
+                    with_causes(process.output_tail())
                 );
             }
             if started.elapsed() >= self.timings.start_timeout {
-                let tail = process.output_tail();
+                let why = with_causes(process.output_tail());
                 process.kill();
                 bail!(
-                    "the music service was not ready within {} s: {tail}",
+                    "the music service was not ready within {} s: {why}",
                     self.timings.start_timeout.as_secs()
                 );
             }
@@ -949,6 +959,12 @@ mod tests {
         fn spawn(&self, _tool: &Path, launch: &Launch) -> Result<Box<dyn ServiceProcess>> {
             self.0.spawned.fetch_add(1, Ordering::SeqCst);
             self.0.launches.lock().push(launch.clone());
+            if launch.logs.is_dir() {
+                std::fs::write(
+                    launch.logs.join("lm.log"),
+                    "ValueError: No available memory\n",
+                )?;
+            }
             Ok(Box::new(FakeProcess {
                 script: Arc::clone(&self.0),
                 exits: self.0.exits_while_starting.load(Ordering::SeqCst),
@@ -1053,6 +1069,7 @@ mod tests {
         Launch {
             args: vec!["--models".into(), "/m/ace".into()],
             env: vec![("ACEMUSIC_SIMULATE_VRAM_GIB".into(), Some("12".into()))],
+            logs: PathBuf::new(),
         }
     }
 
@@ -1143,6 +1160,45 @@ mod tests {
             let text = err.to_string();
             assert!(text.contains("CUDA out of memory"), "{flag}: {text}");
             assert!(!service.holds("ace"), "{flag}");
+        }
+    }
+
+    #[test]
+    fn a_failed_start_says_first_what_its_model_process_logged() {
+        let logs = tempfile::tempdir().unwrap();
+        for (flag, says) in [
+            ("fails", "the music service failed to load its models: "),
+            (
+                "exits",
+                "the music service exited while starting (exit status: 1): ",
+            ),
+            ("never", "the music service was not ready within 0 s: "),
+        ] {
+            let (service, script) = service();
+            match flag {
+                "fails" => script.fails_to_load.store(true, Ordering::SeqCst),
+                "exits" => script.exits_while_starting.store(true, Ordering::SeqCst),
+                _ => script.never_ready.store(true, Ordering::SeqCst),
+            }
+            let started = service.start(
+                Path::new("/bin/acemusic"),
+                &key("ace"),
+                &Launch {
+                    logs: logs.path().to_path_buf(),
+                    ..launch()
+                },
+                Duration::ZERO,
+            );
+            let Err(error) = started else {
+                panic!("{flag}: the service cannot have started");
+            };
+            assert_eq!(
+                error.to_string(),
+                format!(
+                    "{says}lm: ValueError: No available memory | Traceback: CUDA out of memory"
+                )
+            );
+            std::fs::remove_file(logs.path().join("lm.log")).unwrap();
         }
     }
 
