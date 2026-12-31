@@ -11,6 +11,7 @@
 //! service has its own ([`service::ServiceLauncher`], [`service::ServiceClient`]).
 
 pub mod api;
+mod model_logs;
 pub mod provision;
 pub mod service;
 mod weights;
@@ -134,6 +135,7 @@ impl Commands for Process {
             &Launch {
                 args: args.to_vec(),
                 env: env.to_vec(),
+                ..Launch::default()
             },
         );
         let mut stdout = String::new();
@@ -313,6 +315,7 @@ impl AceMusicEngine {
         Ok(Launch {
             args: launch_args,
             env: launch_env,
+            logs: self.layout.logs(),
         })
     }
 

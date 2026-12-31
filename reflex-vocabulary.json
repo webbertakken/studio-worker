@@ -1907,6 +1907,7 @@
     "src/daemon_lock.rs",
     "src/engine/acemusic/api.rs",
     "src/engine/acemusic/mod.rs",
+    "src/engine/acemusic/model_logs.rs",
     "src/engine/acemusic/provision.rs",
     "src/engine/acemusic/service.rs",
     "src/engine/acemusic/tests.rs",
