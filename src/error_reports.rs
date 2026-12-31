@@ -1,7 +1,7 @@
 //! What the worker tells its makers of what goes wrong: `docs/operations/error-reports.md`.
 //!
 //! Reflex hears of every `tracing::error!`, every panic and every failed job, in the words of
-//! `reflex-vocabulary.json` alone.  A person who runs a worker is asked once, in the tray UI, and
+//! the vocabulary alone.  A person who runs a worker is asked once, in the tray UI, and
 //! nothing is told before they said yes.
 
 use std::sync::OnceLock;
@@ -19,8 +19,8 @@ const TRACE_TARGET: &str = "studio_worker::error_reports";
 /// The address of this project at Reflex.  It is no secret: whoever posts there is not known by it.
 const PROJECT: &str = "https://reflex.webber.workers.dev/webbertakken/studio-worker";
 
-/// All that may be told, generated from the source (`tests/integration/reflex_vocabulary.rs`).
-const VOCABULARY: &str = include_str!("../reflex-vocabulary.json");
+/// All that may be told, which the build reads out of the source (`build/error_vocabulary.rs`).
+const VOCABULARY: &str = include_str!(concat!(env!("OUT_DIR"), "/error-vocabulary.json"));
 
 /// The page that says what is sent.
 pub const ABOUT: &str =

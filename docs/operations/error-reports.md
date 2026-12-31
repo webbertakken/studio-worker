@@ -39,8 +39,7 @@ This is all of it, for a model that could not be loaded:
   for each word that is filled in. An error without a known sentence is sent without `words`.
 - `by` is `person`, or `agent` or `pipeline` when one of those started the worker.
 - `runs` is 1 for an hour in which the worker did a job, or else 0. The same error is sent once an hour.
-- [`reflex-vocabulary.json`](../../reflex-vocabulary.json) lists every step and every sentence there is.
-  Nothing else can be sent.
+- Nothing else can be sent than the steps and the sentences of [the vocabulary](#the-vocabulary).
 
 Never sent: prompts, pictures, sounds, texts, model names, file names, paths, addresses, the name of the computer or
 of its user, the worker id, or anything else that is filled into a message.
@@ -55,11 +54,13 @@ Reflex drops the IP address before it writes anything down.
 
 ## The vocabulary
 
-- It is generated from the source, so a new `bail!`, `context`, `#[error]` or `error!` is known by itself.
-  A test fails while it differs from the source:
+- It lists every step and every sentence that can be sent.
+- The build reads it out of the source, so a new `bail!`, `context`, `#[error]` or `error!` is known by itself
+  ([`build/error_vocabulary.rs`](../../build/error_vocabulary.rs)). Nobody keeps a list.
+- This prints it, without building the worker:
 
   ```bash
-  UPDATE_REFLEX_VOCABULARY=1 cargo test --test integration reflex_vocabulary
+  rustc --edition 2021 -o print-vocabulary build/print_error_vocabulary.rs && ./print-vocabulary src
   ```
 
 - Reflex has to have it before anybody runs the version that speaks it.
