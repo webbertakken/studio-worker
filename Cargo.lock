@@ -33,7 +33,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ee2b2e91eb5db869ce567ad25f44ac14e1e3d1017d9866214b4314c108909860"
 dependencies = [
  "cfg-if",
- "getrandom 0.3.4",
  "getrandom 0.4.4",
  "once_cell",
  "serde",
@@ -5048,6 +5047,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "reflex-telemetry"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c553f20c3eaed9765b165be61117239e8fc50b795c14363f431665786da0a825"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "regex"
 version = "1.13.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6106,6 +6117,7 @@ dependencies = [
  "quick-xml 0.43.0",
  "raw-window-handle",
  "rcgen",
+ "reflex-telemetry",
  "reqwest",
  "rfd",
  "ring",

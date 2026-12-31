@@ -435,6 +435,7 @@ impl Updater {
                 // "update blocked by the OS: …" when the OS refused the swap.
                 let reason = crate::self_install::describe_failure(&e);
                 self.log_trouble("error", &reason);
+                crate::error_reports::update_failed(&reason);
                 UpdateStatus::InstallFailed { version, reason }
             }
         }

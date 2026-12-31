@@ -27,6 +27,9 @@ pub struct EditableConfig {
     pub auto_start: bool,
     pub start_minimised: bool,
     pub only_when_idle: bool,
+    /// `None` until the person was asked; an edit without it leaves their answer alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub report_errors: Option<bool>,
     pub models_root: PathBuf,
 }
 
@@ -47,6 +50,7 @@ impl EditableConfig {
             auto_start: cfg.auto_start,
             start_minimised: cfg.start_minimised,
             only_when_idle: cfg.only_when_idle,
+            report_errors: cfg.report_errors,
             models_root: cfg.models_root.clone(),
         }
     }
@@ -59,6 +63,7 @@ impl EditableConfig {
         cfg.auto_start = self.auto_start;
         cfg.start_minimised = self.start_minimised;
         cfg.only_when_idle = self.only_when_idle;
+        cfg.report_errors = self.report_errors.or(cfg.report_errors);
         cfg.models_root = self.models_root.clone();
     }
 
@@ -325,6 +330,17 @@ mod tests {
         assert_eq!(cfg.worker_id.as_deref(), Some("w-1"));
         assert_eq!(cfg.auth_token.as_deref(), Some("secret"));
         assert_eq!(EditableConfig::from_config(&cfg), edit);
+    }
+
+    #[test]
+    fn an_edit_that_knows_no_answer_leaves_the_one_there_is() {
+        let mut cfg = Config::default();
+        assert_eq!(cfg.report_errors, None, "nobody was asked yet");
+        let mut edit = editable();
+        edit.report_errors = Some(false);
+        edit.apply_to(&mut cfg);
+        editable().apply_to(&mut cfg);
+        assert_eq!(cfg.report_errors, Some(false));
     }
 
     /// A field name and a way to break it.

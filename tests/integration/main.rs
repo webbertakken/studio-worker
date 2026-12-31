@@ -35,6 +35,7 @@ mod real_torch_mesh;
 mod real_torch_svg;
 mod real_vision;
 mod real_whisper;
+mod reflex_vocabulary;
 mod register_reset;
 mod registration_gate;
 mod release_origin;
