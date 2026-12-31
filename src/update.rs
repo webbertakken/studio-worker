@@ -702,6 +702,7 @@ pub fn restart_self() -> ! {
             "exec into updated binary failed"
         );
         eprintln!("[studio-worker] exec failed: {err}");
+        crate::error_reports::before_exit();
         std::process::exit(1);
     }
     #[cfg(not(unix))]
@@ -716,6 +717,7 @@ pub fn restart_self() -> ! {
                     "spawn-restart of updated binary failed"
                 );
                 eprintln!("[studio-worker] spawn-restart failed: {err}");
+                crate::error_reports::before_exit();
                 std::process::exit(1);
             }
         }

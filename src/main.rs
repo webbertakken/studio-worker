@@ -4,7 +4,7 @@
 
 use anyhow::Result;
 use clap::Parser;
-use studio_worker::{cli, run_cli, telemetry};
+use studio_worker::{cli, config, error_reports, run_cli, telemetry};
 use tracing_subscriber::layer::SubscriberExt as _;
 use tracing_subscriber::util::SubscriberInitExt as _;
 
@@ -20,6 +20,12 @@ fn main() -> Result<()> {
     #[cfg(windows)]
     let left_console = cli_args.command == cli::Command::Ui && studio_worker::console::leave_own();
 
+    // The person's answer to the one question of the tray UI, and nothing is told without it.
+    let answer = config::resolve_path(cli_args.config.as_deref())
+        .ok()
+        .and_then(|path| config::peek(&path).report_errors);
+    let reflex = error_reports::start(answer);
+
     // Install the tracing subscriber first so that the telemetry init
     // banner (and any warning about an invalid `SENTRY_DSN`) actually
     // surfaces.  The `sentry-tracing` layer is added now too; it uses
@@ -33,6 +39,7 @@ fn main() -> Result<()> {
         .with(tracing_subscriber::fmt::layer().with_target(false))
         .with(studio_worker::ui_log::layer())
         .with(telemetry::tracing_layer())
+        .with(error_reports::layer(reflex))
         .with(studio_worker::job_log::JobLogLayer::global())
         .with(studio_worker::job_log::WorkerLogLayer::global())
         .init();
@@ -68,6 +75,8 @@ fn main() -> Result<()> {
     let result = runtime.block_on(run_cli(cli_args));
     if let Err(e) = &result {
         tracing::error!("{e:#}");
+        error_reports::command_failed(e);
     }
+    error_reports::before_exit();
     result
 }

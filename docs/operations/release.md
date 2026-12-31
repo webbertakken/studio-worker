@@ -229,6 +229,7 @@ Two workflows hold a key. Both run from `main` and name the environment `product
 | --- | --- | --- |
 | `RELEASE_TOKEN` | [`release-please.yml`](../../.github/workflows/release-please.yml) | `main` moves |
 | `CARGO_REGISTRY_TOKEN` | [`publish-crate.yml`](../../.github/workflows/publish-crate.yml) | a merged release PR changes `.release-please-manifest.json` |
+| `REFLEX_KEY` | the same | the same; it hands `reflex-vocabulary.json` to Reflex ([error reports](error-reports.md)) |
 
 `release.yml` holds none. It runs from the tag, because a signature names the ref it was made at, and
 the tag is what ties a build to its version. Workers ask for a commit on `main` themselves.

@@ -1,0 +1,67 @@
+# Error reports
+
+What a worker tells its makers when something breaks, and who decides about it.
+
+- They go to [Reflex](https://github.com/webbertakken/reflex), at `reflex.webber.workers.dev`.
+- [`src/error_reports.rs`](../../src/error_reports.rs) sends them, by the crate `reflex-telemetry`.
+
+## Who decides
+
+- The tray UI asks once, above whatever page is open. Nothing is sent before somebody said yes.
+- **Config > When something breaks** changes the answer at any time (`report_errors` in `config.toml`).
+- The environment overrules both, for the daemon and the tray UI alike:
+
+| Variable                 | What happens                                           |
+| ------------------------ | ------------------------------------------------------ |
+| `REFLEX_TELEMETRY=1`     | sent, and nobody is asked: for a machine of the makers |
+| `REFLEX_TELEMETRY=0`     | never sent, and nobody is asked                        |
+| `DO_NOT_TRACK=1`         | the same                                               |
+| `REFLEX_TELEMETRY=print` | written on the error output instead of sent            |
+
+- What `cargo test` and `cargo run` start sends nothing. A command in a pipeline, such as `verify-release`, does.
+
+## What is sent
+
+This is all of it, for a model that could not be loaded:
+
+```json
+{
+  "place": "machine",
+  "version": "1.2.3",
+  "by": "person",
+  "runs": 1,
+  "errors": [{ "step": "job image", "words": "loading onnx model", "on": { "linux": "6.8.0" } }]
+}
+```
+
+- `step` is what the worker was doing: a kind of job, a part of the worker, or the source file of a panic.
+- `words` is the fixed part of an error message, as it stands in the worker's source, with a blank such as `[model]`
+  for each word that is filled in. An error without a known sentence is sent without `words`.
+- `by` is `person`, or `agent` or `pipeline` when one of those started the worker.
+- `runs` is 1 for an hour in which the worker did a job, or else 0. The same error is sent once an hour.
+- [`reflex-vocabulary.json`](../../reflex-vocabulary.json) lists every step and every sentence there is.
+  Nothing else can be sent.
+
+Never sent: prompts, pictures, sounds, texts, model names, file names, paths, addresses, the name of the computer or
+of its user, the worker id, or anything else that is filled into a message.
+Reflex drops the IP address before it writes anything down.
+
+## Which errors
+
+- Every `tracing::error!`, every panic, every failed job and every update that could not be installed.
+- Of a lent test run only that it ran: what fails there is the test's.
+- What the person or their computer brought about, such as a full disk, a network that is away or a cancelled job, is
+  counted and makes no work for the makers (`"owner": "user"`).
+
+## The vocabulary
+
+- It is generated from the source, so a new `bail!`, `context`, `#[error]` or `error!` is known by itself.
+  A test fails while it differs from the source:
+
+  ```bash
+  UPDATE_REFLEX_VOCABULARY=1 cargo test --test integration reflex_vocabulary
+  ```
+
+- Reflex has to have it before anybody runs the version that speaks it.
+  Until then it leaves the new words out, and counts the error as unknown.
+- [`publish-crate.yml`](../../.github/workflows/publish-crate.yml) hands it over with each release.

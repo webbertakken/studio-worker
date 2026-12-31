@@ -19,6 +19,7 @@ use crate::{
 
 use super::{
     actions::ActionRunner,
+    ask::{self, Ask},
     chrome,
     first_frame::FirstFrame,
     meters::{self, watch::Watch},
@@ -113,6 +114,8 @@ pub struct AppDeps {
     pub config_path: PathBuf,
     /// How busy this computer is.
     pub meters: Watch,
+    /// Whether the person decides about error reports: nothing in the environment did.
+    pub asks_about_errors: bool,
 }
 
 /// Installs (`auto_start`) or removes the tray UI's login entry, under the saved memory ceiling.
@@ -127,6 +130,8 @@ pub struct App {
     config_draft: ConfigDraft,
     lending_card: LendingCard,
     pending_save: PendingSave,
+    /// The question about error reports, while nobody answered it.
+    ask: Arc<Mutex<Ask>>,
     log_filter: LogFilter,
     home: HomeState,
     jobs: JobsState,
@@ -175,6 +180,7 @@ impl App {
             config_draft,
             lending_card: LendingCard::default(),
             pending_save: Arc::default(),
+            ask: Arc::default(),
             log_filter: LogFilter::default(),
             home: HomeState::default(),
             jobs: JobsState::default(),
@@ -328,6 +334,7 @@ impl App {
                 let meters = meters::meters(readings.as_ref());
                 chrome::status_bar(ui, &link.summary(), feedback.as_ref(), &meters);
             });
+        self.ask_about_errors(ui, &link, &p);
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::new()
@@ -344,6 +351,60 @@ impl App {
             IDLE_FRAME
         };
         ctx.request_repaint_after(frame);
+    }
+
+    /// Ask once whether errors may be told to the makers, above whatever page is open.
+    fn ask_about_errors(&mut self, ui: &mut egui::Ui, link: &LinkState, p: &Palette) {
+        let replica = &self.deps.replica;
+        let answer = replica.cfg.lock().report_errors;
+        let has_config = link.is_connected() && replica.status.lock().is_some();
+        if !ask::is_due(has_config, answer, self.deps.asks_about_errors) {
+            return;
+        }
+        let state = self.ask.lock().clone();
+        let frame = egui::Frame::new().fill(p.page).inner_margin(egui::Margin {
+            left: 20,
+            right: 20,
+            top: 20,
+            bottom: 0,
+        });
+        let pressed = egui::Panel::top("ask")
+            .resizable(false)
+            .show_separator_line(false)
+            .frame(frame)
+            .show(ui, |ui| {
+                // As wide as the pages below, which leave room for a scroll bar.
+                let width = (ui.available_width() - SCROLL_BAR_ROOM).min(READING_WIDTH);
+                ui.scope(|ui| {
+                    ui.set_max_width(width);
+                    ask::render(ui, &state)
+                })
+                .inner
+            })
+            .inner;
+        if let Some(yes) = pressed {
+            self.answer_about_errors(yes);
+        }
+    }
+
+    /// Hand the person's answer to the daemon, which keeps it.  What they are editing on the Config
+    /// page stays as it is.
+    fn answer_about_errors(&mut self, yes: bool) {
+        *self.ask.lock() = Ask::Saving;
+        let (ask, cfg) = (self.ask.clone(), self.deps.replica.cfg.clone());
+        let path = self.deps.config_path.clone();
+        let mut edit = EditableConfig::from_config(&cfg.lock());
+        edit.report_errors = Some(yes);
+        std::thread::spawn(move || {
+            *ask.lock() = match crate::daemon_link::save_config(&path, &edit) {
+                Ok(saved) => {
+                    saved.apply_to(&mut cfg.lock());
+                    crate::error_reports::turn(saved.report_errors);
+                    Ask::Open
+                }
+                Err(why) => Ask::NotSaved(why),
+            };
+        });
     }
 
     fn render_page(&mut self, ui: &mut egui::Ui, link: &LinkState, pulse: &Pulse, glow: f32) {
@@ -675,6 +736,7 @@ impl App {
         match result {
             Ok(saved) => {
                 (self.deps.login_entry)(&saved);
+                crate::error_reports::turn(saved.report_errors);
                 let mut cfg = self.deps.replica.cfg.lock();
                 saved.apply_to(&mut cfg);
                 self.config_draft.saved(&cfg);
@@ -683,6 +745,9 @@ impl App {
         }
     }
 }
+
+/// What a scrolling page keeps free at its right, in points.
+const SCROLL_BAR_ROOM: f32 = 28.0;
 
 /// A vertically scrolling column no wider than [`READING_WIDTH`].
 fn reading_column(ui: &mut egui::Ui, id: &str, add: impl FnOnce(&mut egui::Ui)) {
@@ -724,6 +789,7 @@ mod tests {
             replica,
             start_minimised: true,
             login_entry: Arc::new(|_: &EditableConfig| {}),
+            asks_about_errors: true,
             config_path,
             meters: Watch::that_says(Readings::default()),
         }
@@ -1052,6 +1118,112 @@ mod tests {
             on_failure: false,
         });
         assert!(app.notification_prefs().on_completion);
+    }
+
+    /// Every text of one frame.
+    fn texts(app: &mut App) -> String {
+        fn read(shape: &egui::Shape, into: &mut String) {
+            match shape {
+                egui::Shape::Text(text) => {
+                    into.push_str(text.galley.text());
+                    into.push('\n');
+                }
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| read(shape, into)),
+                _ => {}
+            }
+        }
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1240.0, 820.0));
+        let input = || egui::RawInput {
+            screen_rect: Some(screen),
+            ..Default::default()
+        };
+        // egui measures in the first frame and draws in the second.
+        let mut first = ctx.run_ui(input(), |ui| app.render(ui));
+        first.textures_delta.clear();
+        let mut frame = ctx.run_ui(input(), |ui| app.render(ui));
+        frame.textures_delta.clear();
+        let mut said = String::new();
+        for clipped in &frame.shapes {
+            read(&clipped.shape, &mut said);
+        }
+        said
+    }
+
+    /// The window once the daemon said how it is.
+    fn informed(app: &App) {
+        let daemon = crate::test_support::DaemonHarness::start();
+        app.deps
+            .replica
+            .apply_status(daemon.client().status().unwrap());
+        connected(&app.deps);
+    }
+
+    const QUESTION: &str = "Tell the makers when something breaks?";
+
+    #[test]
+    fn every_page_asks_once_about_error_reports() {
+        let deps = mock_deps();
+        let mut app = App::new(deps);
+        assert!(
+            !texts(&mut app).contains(QUESTION),
+            "no daemon to keep the answer"
+        );
+        connected(&app.deps);
+        assert!(!texts(&mut app).contains(QUESTION), "it said nothing yet");
+        informed(&app);
+        for page in Page::ALL {
+            app.page = page;
+            assert!(texts(&mut app).contains(QUESTION), "{page:?}");
+        }
+        app.deps.asks_about_errors = false;
+        assert!(
+            !texts(&mut app).contains(QUESTION),
+            "the environment answered"
+        );
+        app.deps.asks_about_errors = true;
+        app.deps.replica.cfg.lock().report_errors = Some(false);
+        assert!(!texts(&mut app).contains(QUESTION), "a no is an answer");
+    }
+
+    fn answered(app: &mut App, yes: bool) {
+        app.answer_about_errors(yes);
+        let since = std::time::Instant::now();
+        while *app.ask.lock() == Ask::Saving {
+            assert!(since.elapsed() < Duration::from_secs(30), "no answer");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn the_daemon_keeps_the_answer_and_an_edit_under_way_stays() {
+        for yes in [true, false] {
+            let daemon = crate::test_support::DaemonHarness::start();
+            let mut app = App::new(AppDeps {
+                config_path: daemon.config_path.clone(),
+                ..mock_deps()
+            });
+            app.config_draft.current.vram_threshold_gb = 3.0;
+            answered(&mut app, yes);
+            assert_eq!(daemon.control.cfg.lock().report_errors, Some(yes));
+            let kept = crate::config::peek(&daemon.config_path);
+            assert_eq!(kept.report_errors, Some(yes));
+            assert_eq!(app.deps.replica.cfg.lock().report_errors, Some(yes));
+            assert_eq!(app.config_draft.current.vram_threshold_gb, 3.0);
+        }
+    }
+
+    #[test]
+    fn an_answer_that_was_not_kept_is_asked_again() {
+        let mut app = App::new(mock_deps());
+        informed(&app);
+        answered(&mut app, true);
+        assert!(matches!(*app.ask.lock(), Ask::NotSaved(_)));
+        let said = texts(&mut app);
+        assert!(
+            said.contains(QUESTION) && said.contains("Not saved: "),
+            "{said}"
+        );
     }
 
     #[test]

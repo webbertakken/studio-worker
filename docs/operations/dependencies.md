@@ -27,6 +27,11 @@ How a crate version gets into `Cargo.lock`, and how old it must be.
   makes the pull request adds it. The line goes once the version is old enough.
 - Read what changed in the published code first: that takes the place of the wait.
 
+### A crate of our own
+
+- `reflex-telemetry` is made by the makers of this worker, and published by a workflow that crates.io trusts.
+  A young version of it gets a line in `.cargo/crate-age-exceptions` as well. The line goes once it is old enough.
+
 ## Advisories
 
 - **A pull request fails `cargo audit` for a finding it adds**, never for one `main` has already

@@ -30,6 +30,13 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
 
+      # Reflex leaves out what it does not know, so it knows the words before anybody runs the version.
+      - name: Hand the vocabulary of error reports to Reflex
+        env:
+          REFLEX_URL: https://reflex.webber.workers.dev
+          REFLEX_KEY: ${{ secrets.REFLEX_KEY }}
+        run: npx --yes @webbertakken/reflex@0.19.0 vocabulary webbertakken/studio-worker reflex-vocabulary.json
+
       - name: Publish to crates.io (skip if already published)
         env:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}

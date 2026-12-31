@@ -199,6 +199,7 @@ src/
 │                     keeps the build variant (CPU or CUDA).
 ├── variant.rs        The build variant (`cpu` or `cuda`) and the release target of this binary.
 ├── job_progress.rs   The stage a running job is in: an engine reports it, the session sends it on.
+├── error_reports.rs  What Reflex is told of errors, once the person said yes.
 ├── telemetry.rs      Sentry init (opt-in via SENTRY_DSN env var) + tracing-subscriber layer.
 ├── test_support.rs   #[doc(hidden)] tracing capture + host doubles for tests.
 │
@@ -658,6 +659,7 @@ never reads them in-process.
 | `memory_max_gb` | `32` | Linux: memory ceiling of the worker and its jobs ([memory ceiling](../runtime/memory-ceiling.md)) |
 | `auto_start` | `true` | Tray UI starts at login (Start with my machine) |
 | `start_minimised` | `true` | Tray UI window starts [in the system tray](../runtime/daemon-and-tray.md#out-of-the-way) |
+| `report_errors` | absent until asked | Tell the makers of errors ([error reports](../operations/error-reports.md)) |
 | `only_when_idle` | `false` | Experimental: take studio work only while the person is away |
 | `models_root` | `~/models` (resolved at load) | Where downloaded model files live |
 
@@ -847,6 +849,8 @@ trait — they're excluded from the 90% coverage gate
 - **Per-job logs**: every job runs in a `job` span; the events inside it
   (engine downloads, loads, generation) are kept per job and served by
   `GET /jobs/:id/log`.
+- **Error reports (asked first)**: errors, panics and failed jobs go to Reflex in known words
+  alone, once the person said yes ([error reports](../operations/error-reports.md)).
 - **Sentry (opt-in)**: set `SENTRY_DSN` (and optionally
   `SENTRY_ENVIRONMENT`) before launch.  Captures panics, forwards
   `tracing::error!` events, attaches preceding `warn!` events as

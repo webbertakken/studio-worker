@@ -196,6 +196,9 @@ impl DaemonControl {
         if changed_fields.contains(&"memory_max_gb") {
             (self.apply_ceiling)(ceiling);
         }
+        if changed_fields.contains(&"report_errors") {
+            crate::error_reports::turn(self.cfg.lock().report_errors);
+        }
         tracing::info!(
             target: TRACE_TARGET,
             op = "control",

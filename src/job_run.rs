@@ -102,6 +102,7 @@ impl JobRun {
                 "job finished"
             ),
         });
+        crate::error_reports::job_ended(self.job.kind, &outcome);
         let recent = RecentJob {
             job_id: self.job.job_id.clone(),
             kind: self.job.kind,
