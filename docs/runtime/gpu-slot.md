@@ -49,6 +49,7 @@ The ticket is `~/.spinner/slots/gpu/<15-digit ms>-<daemon pid>-<random>.json`, w
 ```json
 {
   "pid": 4242,
+  "pidNamespace": "4026531836",
   "pool": "gpu",
   "label": "qwen-image-2512 image",
   "holder": "studio-worker",
@@ -63,6 +64,9 @@ The ticket is `~/.spinner/slots/gpu/<15-digit ms>-<daemon pid>-<random>.json`, w
 
 - `pid` and `takerStart` name the daemon (its start time on Linux, from `/proc/<pid>/stat`), so a daemon
   that crashed leaves a ticket Spinner removes, and a recycled pid never looks like the holder.
+- `pidNamespace` is the PID namespace that `pid` belongs to (Linux, the inode of `/proc/self/ns/pid`; empty elsewhere).
+  An agent's sandbox has a namespace of its own, where the daemon's pid is nobody's: without this field a Spinner
+  reader in there takes the daemon for dead, ends its ticket, and starts another model beside the running job.
 - `label` is the job's model and kind.
 - `holder` is `studio-worker`: Spinner's gaming mode never freezes these jobs, it pauses the worker instead.
 - `heldSinceMs` is written (a temporary file, then a rename) once the ticket holds a slot.
@@ -80,6 +84,13 @@ free slots in order.
 A ticket is live while its taker runs with the same start time, or, unless it was attached, while any
 process carries its mark (`SPINNER_SLOT_GPU=<ticket name>` in its environment).
 A ticket that cannot be parsed is live while the pid in its name runs.
+The taker of a ticket from another `pidNamespace` is found as Spinner finds it:
+
+- On the host, whose namespace sees every process, by the host pid of the process that has the ticket's pid in the
+  ticket's namespace (`/proc/<pid>/ns/pid`, and the last of `NSpid` in `/proc/<pid>/status`).
+- A worker that itself runs in a sandbox cannot look into another one, so there the ticket is live.
+- A ticket without a `pidNamespace` goes by its pid alone.
+
 On macOS and Windows the worker cannot read another process's start time or environment, so every
 ticket counts as live; Spinner's own readers remove the ones whose work has ended.
 

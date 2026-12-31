@@ -55,7 +55,7 @@ pub enum OfferSlot {
 pub struct GpuTicket {
     path: PathBuf,
     log: PathBuf,
-    body: TicketBody,
+    body: Box<TicketBody>,
 }
 
 /// A ticket file's body, in Spinner's format (`TicketBody` in its slots core).
@@ -63,6 +63,9 @@ pub struct GpuTicket {
 #[serde(rename_all = "camelCase")]
 struct TicketBody {
     pid: u32,
+    /// The PID namespace `pid` means something in; empty from an older taker.
+    #[serde(default)]
+    pid_namespace: String,
     #[serde(default)]
     pool: String,
     #[serde(default)]
@@ -184,6 +187,11 @@ trait ProcessTable {
     fn start_of(&self, pid: u32) -> Option<String>;
     /// Whether any process carries `SPINNER_SLOT_GPU=<ticket>`; `None` where this cannot be read.
     fn marked(&self, ticket: &str) -> Option<bool>;
+    /// The PID namespace this worker runs in; empty where there is none or it cannot be read.
+    fn namespace(&self) -> String;
+    /// The pid this worker knows a process by that another namespace numbered `pid`; `None` when
+    /// none runs.  Only the host sees the processes of every namespace.
+    fn pid_in(&self, namespace: &str, pid: u32) -> Option<u32>;
 }
 
 /// Linux: `/proc`, as Spinner reads it.
@@ -216,6 +224,41 @@ impl ProcessTable for Proc {
                 })
         }))
     }
+
+    fn namespace(&self) -> String {
+        fs::read_link("/proc/self/ns/pid")
+            .ok()
+            .and_then(|link| namespace_from_link(&link))
+            .unwrap_or_default()
+    }
+
+    fn pid_in(&self, namespace: &str, pid: u32) -> Option<u32> {
+        fs::read_dir("/proc").ok()?.flatten().find_map(|entry| {
+            let here: u32 = entry.file_name().to_str()?.parse().ok()?;
+            let link = fs::read_link(entry.path().join("ns/pid")).ok()?;
+            if namespace_from_link(&link)? != namespace {
+                return None;
+            }
+            let status = fs::read_to_string(entry.path().join("status")).ok()?;
+            (innermost_pid(&status)? == pid).then_some(here)
+        })
+    }
+}
+
+/// The inode a `/proc/<pid>/ns/pid` link names: `4026531836` of `pid:[4026531836]`.
+#[cfg(any(target_os = "linux", test))]
+fn namespace_from_link(link: &Path) -> Option<String> {
+    let inode = link.to_str()?.strip_prefix("pid:[")?.strip_suffix(']')?;
+    Some(inode.to_string())
+}
+
+/// The pid a process has in its own namespace: the last of `NSpid` in its `/proc/<pid>/status`.
+#[cfg(any(target_os = "linux", test))]
+fn innermost_pid(status: &str) -> Option<u32> {
+    let pids = status
+        .lines()
+        .find_map(|line| line.strip_prefix("NSpid:"))?;
+    pids.split_whitespace().last()?.parse().ok()
 }
 
 /// The start time (field 22) of a `/proc/<pid>/stat` line, whose command name may hold spaces and
@@ -242,18 +285,57 @@ impl ProcessTable for Proc {
     fn marked(&self, _ticket: &str) -> Option<bool> {
         None
     }
+
+    fn namespace(&self) -> String {
+        String::new()
+    }
+
+    fn pid_in(&self, _namespace: &str, _pid: u32) -> Option<u32> {
+        None
+    }
 }
 
-/// Whether a ticket's lease is live (Spinner's `leaseLive`): its taker runs, or, unless the work was
-/// attached, a process still carries its mark.  A body that cannot be parsed is judged by its name.
+/// The host's PID namespace, the first one, which sees every process (Spinner's `HOST_PID_NAMESPACE`).
+const HOST_PID_NAMESPACE: &str = "4026531836";
+
+/// A ticket's taker, as this worker sees it.
+enum Taker {
+    Pid(u32),
+    Gone,
+    /// It runs, or ran, in a namespace this worker cannot look into.
+    OutOfSight,
+}
+
+/// The taker a ticket names, by the pid this worker knows it by (Spinner's `takerHere`).
+fn taker_of(body: &TicketBody, table: &dyn ProcessTable) -> Taker {
+    if body.pid_namespace.is_empty() {
+        return Taker::Pid(body.pid);
+    }
+    let own = table.namespace();
+    if own.is_empty() || own == body.pid_namespace {
+        return Taker::Pid(body.pid);
+    }
+    if own != HOST_PID_NAMESPACE {
+        return Taker::OutOfSight;
+    }
+    table
+        .pid_in(&body.pid_namespace, body.pid)
+        .map_or(Taker::Gone, Taker::Pid)
+}
+
+/// Whether a ticket's lease is live (Spinner's `leaseLive`): its taker runs or cannot be seen from
+/// here, or, unless the work was attached, a process still carries its mark.  A body that cannot be
+/// parsed is judged by its name.
 fn lease_live(name: &str, body: Option<&TicketBody>, table: &dyn ProcessTable) -> bool {
     let Some(body) = body else {
         return pid_of_ticket(name).is_some_and(|pid| table.start_of(pid).is_some());
     };
-    if is_taker(&body.taker_start, table.start_of(body.pid).as_deref()) {
-        return true;
-    }
-    !body.attached && table.marked(name).unwrap_or(true)
+    let runs = match taker_of(body, table) {
+        Taker::Pid(pid) => is_taker(&body.taker_start, table.start_of(pid).as_deref()),
+        Taker::Gone => false,
+        Taker::OutOfSight => true,
+    };
+    runs || !body.attached && table.marked(name).unwrap_or(true)
 }
 
 fn now_ms() -> u64 {
@@ -422,6 +504,7 @@ fn take(
     let path = dir.join(&name);
     let body = TicketBody {
         pid,
+        pid_namespace: table.namespace(),
         pool: POOL.to_string(),
         label: label.to_string(),
         holder: HOLDER.to_string(),
@@ -443,7 +526,11 @@ fn take(
         return Taking::Ungated(format!("cannot write a ticket in {}: {err}", dir.display()));
     }
     let job = || serde_json::json!({ "pool": POOL, "label": label, "pid": pid, "cwd": cwd });
-    let mut ticket = GpuTicket { path, log, body };
+    let mut ticket = GpuTicket {
+        path,
+        log,
+        body: Box::new(body),
+    };
     if matches!(waiting, Waiting::InLine) {
         append_log(&ticket.log, "queued", job());
     }
@@ -603,6 +690,9 @@ mod tests {
     struct Table {
         starts: HashMap<u32, String>,
         marks: Option<HashSet<String>>,
+        namespace: String,
+        /// The host pids of the processes in the sandbox, by the pid they have there.
+        sandboxed: HashMap<u32, u32>,
     }
 
     impl Table {
@@ -611,7 +701,20 @@ mod tests {
             Self {
                 starts: HashMap::from([(std::process::id(), "1".to_string())]),
                 marks: Some(HashSet::new()),
+                namespace: HOST_PID_NAMESPACE.into(),
+                sandboxed: HashMap::new(),
             }
+        }
+
+        fn in_namespace(mut self, namespace: &str) -> Self {
+            self.namespace = namespace.into();
+            self
+        }
+
+        /// A process that `SANDBOX` numbers `pid` and the host `host_pid`.
+        fn sandboxed(mut self, pid: u32, host_pid: u32, start: &str) -> Self {
+            self.sandboxed.insert(pid, host_pid);
+            self.running(host_pid, start)
         }
 
         fn running(mut self, pid: u32, start: &str) -> Self {
@@ -627,6 +730,15 @@ mod tests {
 
         fn marked(&self, ticket: &str) -> Option<bool> {
             self.marks.as_ref().map(|marks| marks.contains(ticket))
+        }
+
+        fn namespace(&self) -> String {
+            self.namespace.clone()
+        }
+
+        fn pid_in(&self, namespace: &str, pid: u32) -> Option<u32> {
+            assert_eq!(namespace, SANDBOX);
+            self.sandboxed.get(&pid).copied()
         }
     }
 
@@ -648,16 +760,36 @@ mod tests {
         fn marked(&self, ticket: &str) -> Option<bool> {
             self.table.marked(ticket)
         }
+
+        fn namespace(&self) -> String {
+            self.table.namespace()
+        }
+
+        fn pid_in(&self, namespace: &str, pid: u32) -> Option<u32> {
+            self.table.pid_in(namespace, pid)
+        }
     }
+
+    /// The PID namespace of an agent's sandbox.
+    const SANDBOX: &str = "4026533885";
 
     const QUICK: Pace = Pace {
         settle: Duration::ZERO,
         poll: Duration::from_millis(1),
     };
 
+    /// A ticket taken inside an agent's sandbox.
+    fn sandboxed_body(pid: u32, label: &str, start: &str, held: bool) -> TicketBody {
+        TicketBody {
+            pid_namespace: SANDBOX.into(),
+            ..body(pid, label, start, held)
+        }
+    }
+
     fn body(pid: u32, label: &str, start: &str, held: bool) -> TicketBody {
         TicketBody {
             pid,
+            pid_namespace: String::new(),
             pool: POOL.into(),
             label: label.into(),
             holder: "spinner slot".into(),
@@ -850,6 +982,54 @@ mod tests {
     }
 
     #[test]
+    fn the_host_judges_a_sandboxed_ticket_by_the_host_pid_of_its_taker() {
+        let ticket = sandboxed_body(7, "x", "50", true);
+        let live = |table: &Table| lease_live("t", Some(&ticket), table);
+
+        assert!(live(&Table::with_self().sandboxed(7, 5007, "50")));
+        assert!(
+            !live(&Table::with_self().running(7, "50")),
+            "pid 7 of the host is another process"
+        );
+        assert!(
+            !live(&Table::with_self().sandboxed(7, 5007, "49")),
+            "recycled host pid"
+        );
+
+        let mut marked = Table::with_self();
+        marked.marks.as_mut().unwrap().insert("t".into());
+        assert!(live(&marked), "marked work outlives its taker");
+    }
+
+    #[test]
+    fn a_ticket_of_a_namespace_out_of_sight_lives() {
+        let attached = TicketBody {
+            attached: true,
+            ..sandboxed_body(7, "x", "50", true)
+        };
+        let elsewhere = Table::with_self().in_namespace("4026533999");
+        assert!(lease_live("t", Some(&attached), &elsewhere));
+    }
+
+    #[test]
+    fn a_ticket_of_the_same_sandbox_is_judged_by_its_own_pid() {
+        let ticket = sandboxed_body(7, "x", "50", true);
+        let inside = Table::with_self().in_namespace(SANDBOX);
+        assert!(!lease_live("t", Some(&ticket), &inside));
+        assert!(lease_live("t", Some(&ticket), &inside.running(7, "50")));
+    }
+
+    #[test]
+    fn a_ticket_or_a_worker_without_a_namespace_goes_by_the_pid_alone() {
+        let older = body(7, "x", "50", true);
+        let host = Table::with_self().running(7, "50");
+        assert!(lease_live("t", Some(&older), &host));
+
+        let ticket = sandboxed_body(7, "x", "50", true);
+        assert!(lease_live("t", Some(&ticket), &host.in_namespace("")));
+    }
+
+    #[test]
     fn an_unparseable_ticket_lives_while_the_pid_in_its_name_runs() {
         let table = Table::with_self().running(7, "50");
         assert!(lease_live("001797000000000-7-ab.json", None, &table));
@@ -878,6 +1058,7 @@ mod tests {
         assert_eq!(written.holder, HOLDER);
         assert_eq!(written.label, "qwen image");
         assert_eq!(written.taker_start, "1");
+        assert_eq!(written.pid_namespace, HOST_PID_NAMESPACE);
         assert!(!written.attached);
         assert!(written.held_since_ms.is_some());
         assert_eq!(ticket.label(), "qwen image");
@@ -916,6 +1097,25 @@ mod tests {
             log_events(&home).is_empty(),
             "a turned-away offer writes no line"
         );
+    }
+
+    /// A server a sandboxed agent attached carries no mark, so only its pid tells that it runs.
+    #[test]
+    fn an_offer_is_turned_away_while_a_sandboxed_agent_holds_the_slot() {
+        let attached = TicketBody {
+            attached: true,
+            ..sandboxed_body(7, "Pixal3D 1024", "50", true)
+        };
+        let home = home_with(&[("000000000000001-7-aa.json", attached)]);
+        let table = Table::with_self().sandboxed(7, 5007, "50");
+        assert_eq!(held(&home, &table), Some(vec!["Pixal3D 1024".to_string()]));
+    }
+
+    /// Spinner's readers look for this name; one inside a sandbox ends a ticket without it.
+    #[test]
+    fn a_ticket_names_its_namespace_as_spinner_reads_it() {
+        let written = serde_json::to_value(sandboxed_body(7, "x", "50", true)).unwrap();
+        assert_eq!(written["pidNamespace"], SANDBOX);
     }
 
     #[test]
@@ -1148,6 +1348,37 @@ mod tests {
         let pool = GpuPool::at(home.path().to_path_buf());
         assert!(matches!(pool.offer("x"), OfferSlot::Ungated));
         assert!(pool.wait("x").is_none());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn proc_finds_a_process_by_its_namespace_and_the_pid_it_has_there() {
+        let namespace = Proc.namespace();
+        assert!(
+            !namespace.is_empty() && namespace.bytes().all(|b| b.is_ascii_digit()),
+            "{namespace}"
+        );
+        let own = std::process::id();
+        assert_eq!(Proc.pid_in(&namespace, own), Some(own));
+        assert_eq!(Proc.pid_in(&namespace, u32::MAX), None);
+        assert_eq!(Proc.pid_in("1", own), None, "no such namespace");
+    }
+
+    #[test]
+    fn a_namespace_goes_by_the_inode_its_link_names() {
+        let named = |link: &str| namespace_from_link(Path::new(link));
+        assert_eq!(named("pid:[4026531836]").as_deref(), Some("4026531836"));
+        assert_eq!(named("net:[4026531836]"), None);
+        assert_eq!(named("pid:4026531836"), None);
+    }
+
+    #[test]
+    fn the_pid_a_namespace_gave_is_the_last_of_nspid() {
+        let status = |pids: &str| format!("Name:\tvitest\nPid:\t20\nNSpid:\t{pids}\nThreads:\t1\n");
+        assert_eq!(innermost_pid(&status("20")), Some(20));
+        assert_eq!(innermost_pid(&status("20\t7")), Some(7));
+        assert_eq!(innermost_pid(&status("")), None);
+        assert_eq!(innermost_pid("Name:\tan older kernel\n"), None);
     }
 
     #[cfg(target_os = "linux")]
