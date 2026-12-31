@@ -272,7 +272,7 @@ fn a_process_that_ignores_cancel_is_killed() {
     let started = Instant::now();
     let err = process.chat(params(), &|| true, &mut |_| {}).unwrap_err();
     assert!(matches!(err, LlamaProcessError::Unresponsive), "{err:?}");
-    assert!(started.elapsed() < Duration::from_secs(5));
+    assert!(started.elapsed() < crate::test_support::PATIENCE);
     assert!(process.has_ended());
 }
 
@@ -301,7 +301,7 @@ fn dropping_kills_a_process_that_does_not_exit() {
     let process = start(&program);
     let started = Instant::now();
     let logs = crate::test_support::capture(move || drop(process));
-    assert!(started.elapsed() < Duration::from_secs(5));
+    assert!(started.elapsed() < crate::test_support::PATIENCE);
     assert!(logs.contains("op=\"stop\""), "{logs}");
     assert!(logs.contains("killed"), "{logs}");
 }

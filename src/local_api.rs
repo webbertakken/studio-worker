@@ -2022,7 +2022,7 @@ mod tests {
             "it waited for the slot"
         );
         // The handler answers, then drops its hold: wait for the ticket's `end`, not for the clock.
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let deadline = std::time::Instant::now() + crate::test_support::PATIENCE;
         while !logged(&log_path, "\"end\"") && std::time::Instant::now() < deadline {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
@@ -2069,7 +2069,7 @@ mod tests {
     }
 
     fn wait_state(h: &Harness, id: &str, want: &str) -> serde_json::Value {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let deadline = std::time::Instant::now() + crate::test_support::PATIENCE;
         loop {
             let (status, body) = json(h.get(&format!("/models/{id}/state")).send().unwrap());
             assert_eq!(status, 200, "{body}");
@@ -2184,7 +2184,7 @@ mod tests {
         let unloaded = h.host.wait_for(
             "synthetic-img",
             |s| *s == crate::lifecycle::ModelState::Unloaded,
-            std::time::Duration::from_secs(5),
+            crate::test_support::PATIENCE,
         );
         assert!(unloaded.is_some(), "weights freed after delete");
         assert_eq!(h.host.loaded_gib(), 0.0);
@@ -3645,7 +3645,7 @@ mod tests {
                 .post(format!("{gen_url}/image"))
                 .bearer_auth(TEST_TOKEN)
                 .json(&serde_json::json!({ "prompt": "slow" }))
-                .timeout(std::time::Duration::from_secs(5))
+                .timeout(crate::test_support::PATIENCE)
                 .send()
                 .unwrap()
                 .status()
@@ -3654,11 +3654,11 @@ mod tests {
 
         // The generation reached the engine and holds a worker until released.
         started_rx
-            .recv_timeout(std::time::Duration::from_secs(5))
+            .recv_timeout(crate::test_support::PATIENCE)
             .expect("the generation never started");
         let health = reqwest::blocking::Client::new()
             .get(format!("{url}/healthz"))
-            .timeout(std::time::Duration::from_secs(5))
+            .timeout(crate::test_support::PATIENCE)
             .send()
             .expect("healthz must answer while the generation holds a worker");
         assert_eq!(health.status(), 200);

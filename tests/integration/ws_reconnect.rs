@@ -27,7 +27,7 @@ use tokio_tungstenite::tungstenite::http::HeaderValue;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::WebSocketStream;
 
-const TIMEOUT: Duration = Duration::from_secs(10);
+const TIMEOUT: Duration = studio_worker::test_support::PATIENCE;
 
 // ---------------------------------------------------------------------------
 // A scripted engine

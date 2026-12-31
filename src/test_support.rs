@@ -35,6 +35,10 @@ use tracing_subscriber::layer::SubscriberExt as _;
 use tracing_subscriber::util::SubscriberInitExt as _;
 use tracing_subscriber::Layer as _;
 
+/// How long a test waits for what is sure to come.  A crowded CI machine can take many seconds; a test
+/// that passes never waits this long.
+pub const PATIENCE: std::time::Duration = std::time::Duration::from_secs(60);
+
 thread_local! {
     /// Per-thread sink that backs every formatted tracing event.
     static BUF: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
@@ -383,7 +387,7 @@ impl DaemonHarness {
     /// Block until model `id` reports `state` (by name).
     pub fn wait_state(&self, id: &str, state: &str) {
         self.host
-            .wait_for(id, |s| s.name() == state, std::time::Duration::from_secs(5))
+            .wait_for(id, |s| s.name() == state, PATIENCE)
             .unwrap_or_else(|| panic!("{id} never reached {state}"));
     }
 

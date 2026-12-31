@@ -176,8 +176,8 @@ mod tests {
             (dir, readings, told)
         }
 
-        fn told_within_10_s(told: &Told, count: usize) -> Vec<(String, String)> {
-            let until = Instant::now() + Duration::from_secs(10);
+        fn told_in_time(told: &Told, count: usize) -> Vec<(String, String)> {
+            let until = Instant::now() + crate::test_support::PATIENCE;
             while told.lock().len() < count && Instant::now() < until {
                 std::thread::sleep(Duration::from_millis(5));
             }
@@ -214,12 +214,9 @@ mod tests {
         fn a_reading_is_told_before_the_next_is_taken() {
             let (dir, readings, told) = stand_in(&format!("echo first; {UNTIL_GO}; echo second"));
             readings.go_on();
-            assert_eq!(
-                told_within_10_s(&told, 1),
-                [("info".into(), "first".into())]
-            );
+            assert_eq!(told_in_time(&told, 1), [("info".into(), "first".into())]);
             std::fs::write(dir.path().join("go"), "").unwrap();
-            assert_eq!(told_within_10_s(&told, 2).len(), 2);
+            assert_eq!(told_in_time(&told, 2).len(), 2);
         }
 
         #[test]
@@ -228,9 +225,9 @@ mod tests {
                 stand_in(&format!("echo \"$LENDING_READINGS\"; {UNTIL_GO}"));
             readings.go_on();
             readings.go_on();
-            assert_eq!(told_within_10_s(&told, 1), [("info".into(), "12".into())]);
+            assert_eq!(told_in_time(&told, 1), [("info".into(), "12".into())]);
             std::fs::write(dir.path().join("go"), "").unwrap();
-            let until = Instant::now() + Duration::from_secs(10);
+            let until = Instant::now() + crate::test_support::PATIENCE;
             while told.lock().len() < 2 && Instant::now() < until {
                 readings.go_on();
                 std::thread::sleep(Duration::from_millis(5));
@@ -246,7 +243,7 @@ mod tests {
                 "warn".to_string(),
                 "No readings are taken: PowerShell said nothing".to_string(),
             )];
-            assert_eq!(told_within_10_s(&told, 1), failure);
+            assert_eq!(told_in_time(&told, 1), failure);
             readings.go_on();
             assert_eq!(*told.lock(), failure);
         }

@@ -508,11 +508,25 @@ impl ServerClient for HttpClient {
     fn generate(&self, port: u16, body: &Value, timeout: Duration) -> Result<Vec<u8>> {
         let started = Instant::now();
         let left = || timeout.saturating_sub(started.elapsed());
+        self.picture(port, body, left).map_err(|error| {
+            if left().is_zero() {
+                let within = timeout.as_secs();
+                error.context(format!("sd-server made no picture within {within} s"))
+            } else {
+                error
+            }
+        })
+    }
+}
+
+impl HttpClient {
+    /// One picture, asked after until it is made or no time is `left`.
+    fn picture(&self, port: u16, body: &Value, left: impl Fn() -> Duration) -> Result<Vec<u8>> {
         let base = format!("http://127.0.0.1:{port}/sdcpp/v1");
         let job = answer_of(
             self.http
                 .post(format!("{base}/img_gen"))
-                .timeout(timeout)
+                .timeout(left())
                 .json(body),
         )?;
         let id = job["id"]
@@ -529,7 +543,7 @@ impl ServerClient for HttpClient {
                 ),
             }
         }
-        bail!("sd-server made no picture within {} s", timeout.as_secs())
+        bail!("its job is still at work")
     }
 }
 
@@ -1069,6 +1083,7 @@ mod tests {
 
     mod http {
         use super::*;
+        use crate::test_support::PATIENCE;
         use wiremock::matchers::{method, path};
         use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -1146,7 +1161,7 @@ mod tests {
                 }),
             ])
             .await;
-            let bytes = generate_on(&server, Duration::from_secs(5)).await.unwrap();
+            let bytes = generate_on(&server, PATIENCE).await.unwrap();
             assert_eq!(bytes, vec![1, 2, 3]);
         }
 
@@ -1157,22 +1172,48 @@ mod tests {
                 "error": { "code": "generation_failed", "message": "no results" },
             })])
             .await;
-            let error = generate_on(&server, Duration::from_secs(5))
-                .await
-                .unwrap_err();
+            let error = generate_on(&server, PATIENCE).await.unwrap_err();
             assert!(format!("{error:#}").contains("no results"), "{error:#}");
         }
 
         #[tokio::test(flavor = "multi_thread")]
-        async fn generate_gives_a_job_up_after_its_time() {
-            let server = server_with_job(vec![json!({ "status": "generating" })]).await;
+        async fn generate_says_when_its_time_ran_out() {
+            let server = MockServer::start().await;
+            Mock::given(method("POST"))
+                .respond_with(ResponseTemplate::new(202).set_delay(PATIENCE))
+                .mount(&server)
+                .await;
             let error = generate_on(&server, Duration::from_millis(60))
                 .await
                 .unwrap_err();
+            let text = format!("{error:#}");
             assert!(
-                format!("{error:#}").contains("made no picture within"),
-                "{error:#}"
+                text.starts_with("sd-server made no picture within"),
+                "{text}"
             );
+        }
+
+        #[tokio::test(flavor = "multi_thread")]
+        async fn a_job_still_at_work_when_no_time_is_left_is_given_up() {
+            let server = server_with_job(vec![json!({ "status": "generating" })]).await;
+            let port = port_of(&server);
+            let error = tokio::task::spawn_blocking(move || {
+                // Time for the job and one look at it.
+                let asked = std::cell::Cell::new(0);
+                let left = || {
+                    asked.set(asked.get() + 1);
+                    if asked.get() <= 3 {
+                        PATIENCE
+                    } else {
+                        Duration::ZERO
+                    }
+                };
+                HttpClient::new().picture(port, &request().body(), left)
+            })
+            .await
+            .unwrap()
+            .unwrap_err();
+            assert_eq!(error.to_string(), "its job is still at work");
         }
 
         #[tokio::test(flavor = "multi_thread")]
@@ -1182,9 +1223,7 @@ mod tests {
                 .respond_with(ResponseTemplate::new(202).set_body_json(json!({})))
                 .mount(&server)
                 .await;
-            let error = generate_on(&server, Duration::from_secs(5))
-                .await
-                .unwrap_err();
+            let error = generate_on(&server, PATIENCE).await.unwrap_err();
             assert!(format!("{error:#}").contains("no job id"), "{error:#}");
         }
 
@@ -1197,7 +1236,7 @@ mod tests {
                 .await;
             let port = port_of(&server);
             let error = tokio::task::spawn_blocking(move || {
-                HttpClient::new().generate(port, &request().body(), Duration::from_secs(5))
+                HttpClient::new().generate(port, &request().body(), PATIENCE)
             })
             .await
             .unwrap()

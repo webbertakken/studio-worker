@@ -229,6 +229,7 @@ fn build(program: &OsStr, launch: Launch) -> Command {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::PATIENCE;
 
     #[test]
     fn a_helper_never_opens_a_console_window() {
@@ -276,7 +277,7 @@ mod tests {
         reap_in_background(child, move |status| {
             tx.send(status.unwrap().code()).unwrap()
         });
-        let code = rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+        let code = rx.recv_timeout(PATIENCE).unwrap();
         assert_eq!(code, Some(3));
         let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
         assert!(!stat.contains(") Z "), "a zombie is left: {stat}");
@@ -294,8 +295,6 @@ mod tests {
         let pid = lines.next().unwrap();
         assert_eq!(group, pid);
     }
-
-    const PATIENCE: Duration = Duration::from_secs(60);
 
     #[test]
     fn what_wsl_says_is_read_in_utf_8_and_in_utf_16() {

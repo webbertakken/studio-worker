@@ -2366,12 +2366,11 @@ mod tests {
     #[tokio::test]
     async fn wait_with_stop_short_circuits_when_already_stopped() {
         let stop = Arc::new(AtomicBool::new(true));
-        let start = std::time::Instant::now();
-        wait_with_stop(Duration::from_secs(60), &stop, Duration::from_millis(10)).await;
-        assert!(
-            start.elapsed() < Duration::from_millis(100),
-            "an already-set stop must return without sleeping the full duration"
-        );
+        let hour = Duration::from_secs(3600);
+        let waiting = wait_with_stop(hour, &stop, Duration::from_millis(10));
+        tokio::time::timeout(crate::test_support::PATIENCE, waiting)
+            .await
+            .expect("a stop that was already set ends the wait");
     }
 
     // -----------------------------------------------------------------

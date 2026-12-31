@@ -255,7 +255,7 @@ mod tests {
             need(Phase::Train),
             &probe,
             &|| false,
-            Duration::from_secs(5),
+            crate::test_support::PATIENCE,
             Duration::from_millis(1),
             &mut |why| said.push(why.to_string()),
         );
@@ -282,7 +282,7 @@ mod tests {
                 need(Phase::Train),
                 &starved,
                 &|| true,
-                Duration::from_secs(5),
+                crate::test_support::PATIENCE,
                 Duration::from_millis(5),
                 &mut |_| {}
             ),
@@ -293,7 +293,7 @@ mod tests {
                 need(Phase::Train),
                 &|| None,
                 &|| false,
-                Duration::from_secs(5),
+                crate::test_support::PATIENCE,
                 Duration::from_millis(5),
                 &mut |_| {}
             ),

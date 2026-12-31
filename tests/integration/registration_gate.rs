@@ -271,7 +271,7 @@ async fn a_rejection_waits_for_a_reset_then_asks_the_studio_again() {
     assert_ne!(saved.install_id.as_deref(), Some("install-abc"));
 
     control.shutdown();
-    let outcome = tokio::time::timeout(Duration::from_secs(5), serving)
+    let outcome = tokio::time::timeout(studio_worker::test_support::PATIENCE, serving)
         .await
         .expect("stops promptly")
         .unwrap();
@@ -349,7 +349,7 @@ async fn a_revoked_registration_re_registers_instead_of_reconnecting() {
     );
 
     control.shutdown();
-    let outcome = tokio::time::timeout(Duration::from_secs(5), serving)
+    let outcome = tokio::time::timeout(studio_worker::test_support::PATIENCE, serving)
         .await
         .expect("stops promptly")
         .unwrap();
@@ -392,7 +392,7 @@ async fn a_stop_during_the_rejection_wait_ends_cleanly() {
     })
     .await;
     control.shutdown();
-    let outcome = tokio::time::timeout(Duration::from_secs(5), serving)
+    let outcome = tokio::time::timeout(studio_worker::test_support::PATIENCE, serving)
         .await
         .expect("stops promptly")
         .unwrap();

@@ -74,7 +74,7 @@ fn newer() -> String {
     NEWER.to_string()
 }
 
-const PATIENT: Duration = Duration::from_secs(5);
+const PATIENT: Duration = studio_worker::test_support::PATIENCE;
 
 #[tokio::test]
 async fn the_newest_version_is_up_to_date() {

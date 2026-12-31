@@ -221,7 +221,7 @@ mod tests {
         let mut lines = Vec::new();
         let ended = run(
             sh("echo one; echo two >&2; printf 'three\\rfour\\n'; exit 3"),
-            Duration::from_secs(10),
+            crate::test_support::PATIENCE,
             |pipe, line| lines.push((pipe, line.to_string())),
         )
         .unwrap();
@@ -244,7 +244,7 @@ mod tests {
     fn an_odd_byte_costs_neither_the_lines_behind_it_nor_the_program() {
         let mut lines = Vec::new();
         let odd = sh("printf 'one\\n\\377two\\n'; sleep 0.1; echo three; sleep 0.1; echo four");
-        let ended = run(odd, Duration::from_secs(10), |_, line| {
+        let ended = run(odd, crate::test_support::PATIENCE, |_, line| {
             lines.push(line.to_string())
         });
         let Ended::Exited { status, .. } = ended.unwrap() else {
@@ -268,7 +268,7 @@ mod tests {
     fn the_tail_keeps_the_last_lines() {
         let ended = run(
             sh("i=0; while [ $i -lt 100 ]; do echo line$i; i=$((i+1)); done"),
-            Duration::from_secs(10),
+            crate::test_support::PATIENCE,
             |_, _| {},
         )
         .unwrap();
@@ -285,7 +285,7 @@ mod tests {
     fn the_first_errors_are_kept_before_the_tail() {
         let ended = run(
             sh(r#"echo 'x.cpp:1: fatal error: Eigen/Dense: No such file'; i=0; while [ $i -lt 60 ]; do echo '  File "build.py", in run'; i=$((i+1)); done; echo 'RuntimeError: Error compiling objects'"#),
-            Duration::from_secs(10),
+            crate::test_support::PATIENCE,
             |_, _| {},
         )
         .unwrap();
@@ -351,7 +351,7 @@ mod tests {
 
     #[test]
     fn a_signal_is_named() {
-        let ended = run(sh("kill -9 $$"), Duration::from_secs(10), |_, _| {}).unwrap();
+        let ended = run(sh("kill -9 $$"), crate::test_support::PATIENCE, |_, _| {}).unwrap();
         let Ended::Exited { status, .. } = ended else {
             panic!("expected an exit")
         };

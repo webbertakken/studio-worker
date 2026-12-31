@@ -439,7 +439,6 @@ mod tests {
         vision_catalog as catalog, vision_defaults as defaults, vision_model, FakeVisionRuntime,
     };
     use std::sync::Arc;
-    use std::time::Duration;
 
     struct Fixture {
         host: ModelHost,
@@ -480,7 +479,7 @@ mod tests {
         fn load(&self, id: &str) {
             self.host.load(id).unwrap();
             self.host
-                .wait_for(id, ModelState::serves, Duration::from_secs(5))
+                .wait_for(id, ModelState::serves, crate::test_support::PATIENCE)
                 .expect("loaded");
         }
     }
@@ -721,7 +720,7 @@ mod tests {
         let err = detect(&ctx, None, &picture(), &DetectOptions::default()).unwrap_err();
         assert!(matches!(err, VisionError::NotServed(_)), "{err}");
         host.load("md").unwrap();
-        host.wait_for("md", ModelState::serves, Duration::from_secs(5))
+        host.wait_for("md", ModelState::serves, crate::test_support::PATIENCE)
             .unwrap();
         let err = detect(&ctx, None, &picture(), &DetectOptions::default()).unwrap_err();
         assert!(matches!(err, VisionError::NotServed(_)), "{err}");

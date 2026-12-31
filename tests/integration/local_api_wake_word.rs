@@ -145,7 +145,7 @@ fn hey_runa() -> Value {
 }
 
 fn ended(api: &Api, id: &str) -> Value {
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + studio_worker::test_support::PATIENCE;
     loop {
         let (status, training) = api.get(&format!("/wake-words/{id}"));
         assert_eq!(status, 200);

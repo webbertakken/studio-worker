@@ -416,7 +416,7 @@ mod tests {
     async fn the_monitor_stops_when_asked() {
         let stop = Arc::new(AtomicBool::new(true));
         let handle = spawn_monitor(PresenceSlot::default(), stop, |_| {});
-        tokio::time::timeout(Duration::from_secs(5), handle)
+        tokio::time::timeout(crate::test_support::PATIENCE, handle)
             .await
             .expect("monitor stops")
             .unwrap();

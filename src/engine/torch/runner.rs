@@ -694,7 +694,7 @@ mod tests {
             r#"echo '{"event":"stage","name":"generate"}'
 echo 'Sampling:  50%|█████     | 6/12 [00:01<00:01,  3.6it/s]' >&2
 echo '{"event":"done","triangles":40000,"bytes":3000000,"vramPeakGib":12.5,"seconds":95.5}'"#,
-            Duration::from_secs(10),
+            crate::test_support::PATIENCE,
         )
         .unwrap();
         assert_eq!(done.triangles, Some(40_000));
@@ -703,13 +703,13 @@ echo '{"event":"done","triangles":40000,"bytes":3000000,"vramPeakGib":12.5,"seco
         let bad = fake_run(
             r#"echo '{"event":"failed","class":"bad_input","message":"the picture is 10x10"}'
 exit 3"#,
-            Duration::from_secs(10),
+            crate::test_support::PATIENCE,
         )
         .unwrap_err();
         assert!(matches!(bad, TorchError::BadInput(ref m) if m == "the picture is 10x10"));
         let crashed = fake_run(
             "echo 'Segmentation fault' >&2; exit 139",
-            Duration::from_secs(10),
+            crate::test_support::PATIENCE,
         )
         .unwrap_err();
         assert!(
@@ -727,7 +727,7 @@ exit 3"#,
                 r#"echo '[Pipeline] Loading weights' >&2
 echo 'Sampling:  50%|█████     | 6/12 [00:01<00:01,  3.6it/s]' >&2
 echo '{"event":"stage","name":"export"}'"#,
-                Duration::from_secs(10),
+                crate::test_support::PATIENCE,
             );
         });
         assert!(logs.contains("[Pipeline] Loading weights"), "{logs}");
