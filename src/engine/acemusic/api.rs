@@ -50,6 +50,11 @@ impl Layout {
         self.state().join("songs")
     }
 
+    /// Where the service's model processes write their logs (`lm.log`, `audio.log`).
+    pub fn logs(&self) -> PathBuf {
+        self.songs().join("logs")
+    }
+
     /// The weights of `model` (`lm/`, `dit/`, `decoder/`), as `acemusic download` lays them out.
     pub fn weights(&self, model: &str) -> PathBuf {
         crate::engine::download::model_dir(&self.models_root, model)
