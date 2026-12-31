@@ -495,7 +495,8 @@ async fn ws_session_heartbeats_pick_up_live_config_changes() {
         api_base_url: format!("http://{ws_addr}"),
         worker_id: Some("w-test".into()),
         auth_token: Some("tok-test".into()),
-        vram_threshold_gb: 12.0,
+        // Both fit every card that runs this test, so the worker announces them as they are set.
+        vram_threshold_gb: 2.0,
         ws_reconnect_attempts: Some(1),
         ..Config::default()
     };
@@ -530,10 +531,10 @@ async fn ws_session_heartbeats_pick_up_live_config_changes() {
         .await
         .expect("timed out waiting for the first heartbeat")
         .expect("server channel closed before the first heartbeat");
-    assert_eq!(first, 12.0);
+    assert_eq!(first, 2.0);
 
     // Operator saves a new threshold mid-session.
-    shared.lock().vram_threshold_gb = 20.0;
+    shared.lock().vram_threshold_gb = 3.0;
 
     // A subsequent heartbeat must advertise the new value without a
     // reconnect.
@@ -543,7 +544,7 @@ async fn ws_session_heartbeats_pick_up_live_config_changes() {
                 .recv()
                 .await
                 .expect("server channel closed before the updated heartbeat");
-            if v == 20.0 {
+            if v == 3.0 {
                 break;
             }
         }

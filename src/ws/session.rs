@@ -545,11 +545,9 @@ async fn run_one_session(
         &crate::runtime::summarize_capabilities(&capabilities),
         None,
     );
-    // A threshold above the card's detected VRAM makes the studio offer
-    // jobs this GPU can't fit.  Flag the misconfiguration on the
-    // handshake, so the refusals have an operator-facing cause.
-    if let Some(warning) = crate::runtime::vram_threshold_warning(&capabilities) {
-        push_log_with_observers(logs, Some(observers), "warn", "ws", &warning, None);
+    let threshold_gb = cfg.lock().vram_threshold_gb;
+    if let Some(note) = crate::runtime::vram_threshold_note(threshold_gb, &capabilities) {
+        push_log_with_observers(logs, Some(observers), "info", "ws", &note, None);
     }
     sender
         .send(&WorkerInbound::Hello(HelloFrame {

@@ -413,10 +413,11 @@ engines (one per modality).
 
 The worker reports two numbers to the API:
 
-- `vramTotalGb` — physical VRAM on the host (probed from
-  `/proc/driver/nvidia` on Linux; `0` when no NVIDIA GPU is present).
-- `vramThresholdGb` — the **max** estimated VRAM per claim, controlled by
-  the operator via `set-threshold` or by editing `config.toml`.
+- `vramTotalGb` — physical VRAM on the host: the NVIDIA cards, else an AMD
+  card, else a Mac's share of its memory; `0` when nothing says.
+- `vramThresholdGb` — the **max** estimated VRAM per claim: what the
+  operator set with `set-threshold` or in `config.toml`, and never more than
+  the card holds beside the 1 GB that [stays free](docs/runtime/model-lifecycle.md#admission).
 
 The studio API only hands a job to a worker if `job.vramGbEstimate ≤
 worker.vramThresholdGb` **and** `job.model ∈ worker.supportedModels`.

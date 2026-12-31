@@ -116,18 +116,13 @@ pub fn detect_vram_gb() -> Result<f32> {
 }
 
 fn probe_vram_gb() -> f32 {
-    // Linux exposes cheap, dependency-free sysfs probes; try them first
-    // so the common case never spawns a subprocess.
+    // Linux exposes a cheap, dependency-free sysfs probe; try it first,
+    // so that no subprocess is spawned where it answers.
     #[cfg(target_os = "linux")]
     {
         let from_sysfs = detect_vram_gb_from_sysfs(Path::new("/proc/driver/nvidia/gpus"));
         if from_sysfs > 0.0 {
             return from_sysfs;
-        }
-        // AMD (and Intel discrete) expose VRAM via the DRM sysfs tree.
-        let from_amd = detect_vram_gb_from_amd_sysfs(Path::new("/sys/class/drm"));
-        if from_amd > 0.0 {
-            return from_amd;
         }
     }
     // Apple Silicon / Intel Macs: unified memory, sized via sysctl.
@@ -141,6 +136,16 @@ fn probe_vram_gb() -> f32 {
     // host, where the command simply fails to spawn.
     if let Some(gb) = detect_vram_gb_via_nvidia_smi() {
         return gb;
+    }
+    // AMD (and Intel discrete) expose VRAM via the DRM sysfs tree.  After NVIDIA, as the free
+    // memory is read (`admission::SystemProbe`): the graphics inside a Ryzen are listed there too,
+    // with some 512 MB, and jobs run on the card beside them.
+    #[cfg(target_os = "linux")]
+    {
+        let from_amd = detect_vram_gb_from_amd_sysfs(Path::new("/sys/class/drm"));
+        if from_amd > 0.0 {
+            return from_amd;
+        }
     }
     // Windows non-NVIDIA (AMD / Intel): CIM `Win32_VideoController`.
     #[cfg(target_os = "windows")]
@@ -167,9 +172,8 @@ fn is_drm_card_dir(name: &str) -> bool {
 
 /// Sum VRAM across every AMD/Intel-discrete GPU exposed under the DRM
 /// sysfs tree (`<root>/card*/device/mem_info_vram_total`, a byte
-/// count).  Integrated GPUs and drivers that don't publish the file
-/// simply contribute nothing, so an iGPU-only box returns 0 and the
-/// caller keeps the configured threshold as its only signal.
+/// count).  Drivers that don't publish the file contribute nothing; a
+/// Ryzen's integrated graphics do publish what the BIOS set apart for them.
 pub fn detect_vram_gb_from_amd_sysfs(root: &Path) -> f32 {
     let entries = match std::fs::read_dir(root) {
         Ok(e) => e,
@@ -256,7 +260,7 @@ fn detect_vram_gb_via_nvidia_smi() -> Option<f32> {
                 op = "probe_vram",
                 source = "nvidia_smi_failed",
                 code = ?o.status.code(),
-                "nvidia-smi exited non-zero while probing VRAM — defaulting to 0 GB"
+                "nvidia-smi exited non-zero while probing VRAM"
             );
             None
         }
@@ -266,7 +270,7 @@ fn detect_vram_gb_via_nvidia_smi() -> Option<f32> {
                 op = "probe_vram",
                 source = "nvidia_smi_absent",
                 error = %e,
-                "nvidia-smi not available — cannot probe VRAM; defaulting to 0 GB"
+                "nvidia-smi not available: no NVIDIA card to size"
             );
             None
         }
@@ -419,7 +423,7 @@ pub fn detect_vram_gb_from_sysfs(root: &Path) -> f32 {
                 source = "no_nvidia_sysfs",
                 vram_gb = 0.0,
                 root = %root.display(),
-                "no NVIDIA sysfs tree at probe root — defaulting to 0 GB VRAM"
+                "no NVIDIA sysfs tree at probe root"
             );
             return 0.0;
         }

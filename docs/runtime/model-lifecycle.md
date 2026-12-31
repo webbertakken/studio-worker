@@ -108,7 +108,11 @@ Every catalogue model has exactly one state. Only the worker changes it.
 ## Admission
 
 - Needed: the catalogue model's `vram_gb_estimate`.
-- Free: the device's free memory as probed now (`admission.rs`), minus a safety margin.
+- Free: the device's free memory as probed now (`admission.rs`), minus a safety margin of 1 GiB (`ADMISSION_MARGIN_GIB`).
+- So a card never admits more than its size less that margin. The worker announces no larger `vramThresholdGb`
+  (`vram_per_job_gb`), whatever its owner set, and says so in its log: a job that can never fit is not offered.
+  Evidence: from 25 to 31 December 2026 an 11 and a 12 GB card, each set to its own size, refused 1,463 offers for
+  memory. 1,454 of them were of jobs of 11 or 12 GB, which neither card can admit even when empty.
 - A device that does not answer within 10 s (`PROBE_PATIENCE`) is refused everything, with `the GPU does
   not answer: nvidia-smi said nothing for 10 s` as the reason: its driver hangs, and so would the job.
   The studio gives the job to another worker, with no attempt counted.

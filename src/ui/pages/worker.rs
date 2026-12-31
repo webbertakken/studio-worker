@@ -150,7 +150,10 @@ impl WorkerFacts {
             heartbeat: i.heartbeat.map(HeartbeatSummary::from),
             gpu: i.gpu.map(|g| (g.ok, g.detail.clone())),
             vram_total_gb: i.vram_total_gb,
-            vram_threshold_gb: i.cfg.vram_threshold_gb,
+            vram_threshold_gb: crate::runtime::vram_per_job_gb(
+                i.cfg.vram_threshold_gb,
+                i.vram_total_gb,
+            ),
             held_gb: i.held_gb,
             local_api_url: i.local_api_url,
         }
@@ -792,6 +795,22 @@ mod tests {
         assert_eq!(f.gpu, Some((false, "install libvulkan1".into())));
         assert_eq!(f.vram_threshold_gb, 12.0);
         assert_eq!(f.held_gb, 1.5);
+    }
+
+    #[test]
+    fn facts_name_no_more_per_claim_than_the_card_holds() {
+        let facts = WorkerFacts::build(FactsInputs {
+            cfg: &registered_cfg(),
+            registered: true,
+            registration: &RegistrationState::Approved,
+            session: &SessionState::Connected,
+            heartbeat: None,
+            gpu: None,
+            vram_total_gb: 11.0,
+            held_gb: 0.0,
+            local_api_url: None,
+        });
+        assert_eq!(facts.vram_threshold_gb, 10.0);
     }
 
     /// A daemon's snapshot, saying it runs `version`.
