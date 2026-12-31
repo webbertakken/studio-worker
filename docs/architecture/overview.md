@@ -336,8 +336,8 @@ Each `register-request` carries a full
 - `machineName`, `username` (host identity from `whoami`)
 - `agentVersion` (from `Cargo.toml`)
 - `engine` (`multi` — the dispatcher wrapping every compiled-in backend)
-- `vramTotalGb` (probed from `/proc/driver/nvidia/gpus` on Linux; 0 elsewhere)
-- `vramThresholdGb` (operator-set max GB per claim)
+- `vramTotalGb` (the NVIDIA cards, else an AMD card, else a Mac's share of its memory; 0 when nothing says)
+- `vramThresholdGb` (max GB per claim: the operator's `vram_threshold_gb`, or [what the card can admit](../runtime/model-lifecycle.md#admission) when that is less)
 - `autoEnabled`, `autoStart`, `autoUpdate`, `startMinimised`, `onlyWhenIdle` (operator toggles)
 - `userPresence` (`idle` / `active`, absent while unknown; see [user presence](../runtime/user-presence.md))
 - `gpuHeldByOthers` (other work holds the machine's gpu slot; see [gpu slot](../runtime/gpu-slot.md); always `false`
@@ -655,7 +655,7 @@ never reads them in-process.
 | Field | Default | Purpose |
 |---|---|---|
 | `api_base_url` | `https://studio.takken.io/` | Studio API root |
-| `vram_threshold_gb` | `12.0` | Max VRAM per claim |
+| `vram_threshold_gb` | `12.0` | Max VRAM per claim; more than [the card can admit](../runtime/model-lifecycle.md#admission) counts as that |
 | `memory_max_gb` | `32` | Linux: memory ceiling of the worker and its jobs ([memory ceiling](../runtime/memory-ceiling.md)) |
 | `auto_start` | `true` | Tray UI starts at login (Start with my machine) |
 | `start_minimised` | `true` | Tray UI window starts [in the system tray](../runtime/daemon-and-tray.md#out-of-the-way) |

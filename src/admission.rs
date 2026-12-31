@@ -224,6 +224,11 @@ pub fn free_now(probe: &dyn MemoryProbe, loaded_gib: f32) -> FreeMemory {
     }
 }
 
+/// The most a device of `total_gib` ever [admits](admit): all of it free, less the reserve.
+pub fn most_admitted_gib(total_gib: f32) -> f32 {
+    (total_gib - ADMISSION_MARGIN_GIB).max(0.0)
+}
+
 /// Admit `needed_gib` if it fits in `free` minus the reserve.
 pub fn admit(needed_gib: f32, free: &FreeMemory) -> Result<(), Refused> {
     let free_gib = free.gib();
@@ -507,6 +512,22 @@ mod tests {
                 margin_gib: ADMISSION_MARGIN_GIB,
             })
         );
+    }
+
+    #[test]
+    fn the_most_a_card_ever_admits_is_what_an_empty_one_admits() {
+        // What `nvidia-smi` reports for an 11, a 12 and a 24 GB card.
+        for total_gib in [11.0, 11.994141, 23.988281] {
+            let empty = FreeMemory::Probed { gib: total_gib };
+            let most = most_admitted_gib(total_gib);
+            assert_eq!(admit(most, &empty), Ok(()));
+            assert!(admit(most + 0.01, &empty).is_err());
+        }
+    }
+
+    #[test]
+    fn a_card_smaller_than_the_reserve_admits_nothing() {
+        assert_eq!(most_admitted_gib(0.5), 0.0);
     }
 
     #[test]

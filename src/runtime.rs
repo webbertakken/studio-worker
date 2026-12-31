@@ -1376,7 +1376,7 @@ pub fn build_capabilities_announcing(
         agent_version: AGENT_VERSION.to_string(),
         engine: engine.name().to_string(),
         vram_total_gb: vram,
-        vram_threshold_gb: cfg.vram_threshold_gb,
+        vram_threshold_gb: vram_per_job_gb(cfg.vram_threshold_gb, vram),
         auto_enabled,
         // The tray UI's login entry exists while `auto_start` is on; a build
         // without the UI has no login entry.
@@ -1437,36 +1437,29 @@ pub fn summarize_capabilities(caps: &WorkerCapabilities) -> String {
     )
 }
 
-/// Operator-facing warning when the configured VRAM threshold exceeds
-/// the GPU VRAM the worker actually detected.
-///
-/// The studio matches jobs to a worker purely by its advertised
-/// `vram_threshold_gb`, so with a threshold above the card's real
-/// capacity (e.g. the default 12 GB on an 8 GB consumer GPU) it offers
-/// jobs the GPU can't fit, and admission refuses every one of them.
-/// The warning on the handshake, next to the capability summary, tells
-/// the operator which config value to lower.
-///
-/// Only fires when the VRAM probe returned a real positive total: a
-/// detected 0 GB means the probe failed (no `nvidia-smi` / sysfs tree,
-/// or a non-NVIDIA GPU we can't size), where the threshold is the only
-/// capacity signal we have and second-guessing it would be wrong.  The
-/// two are compared as the warning prints them, to a tenth of a GB: a
-/// card reports a little less than it is sold as (11.994 GB for 12), and
-/// its owner sets the size on the box.  Pure so the wording + boundary are
-/// unit-tested without a live GPU.
-pub fn vram_threshold_warning(caps: &WorkerCapabilities) -> Option<String> {
-    let tenths = |gb: f32| (gb * 10.0).round();
-    if caps.vram_total_gb > 0.0 && tenths(caps.vram_threshold_gb) > tenths(caps.vram_total_gb) {
-        Some(format!(
-            "configured VRAM threshold {:.1}GB exceeds detected GPU VRAM {:.1}GB; \
-             the studio may offer jobs larger than this card can fit, which this worker \
-             turns away; lower vram_threshold_gb to at or below {:.1}GB",
-            caps.vram_threshold_gb, caps.vram_total_gb, caps.vram_total_gb
-        ))
+/// The most device memory one studio job may need here: what the owner set, or what the card admits
+/// when that is less.  A larger job is refused every time it is offered, and each refusal first
+/// gives back the memory of an idle warm model.  A total of 0 was not read, so the owner's number
+/// is all there is.
+pub fn vram_per_job_gb(threshold_gb: f32, total_gb: f32) -> f32 {
+    if total_gb > 0.0 {
+        threshold_gb.min(crate::admission::most_admitted_gib(total_gb))
     } else {
-        None
+        threshold_gb
     }
+}
+
+/// Why the worker announces less than the `threshold_gb` its owner set; `None` when it does not.
+pub fn vram_threshold_note(threshold_gb: f32, caps: &WorkerCapabilities) -> Option<String> {
+    (caps.vram_threshold_gb < threshold_gb).then(|| {
+        format!(
+            "VRAM threshold of {threshold_gb:.2}GB counts as {:.2}GB: this card has {:.2}GB, and \
+             {:.2}GB of it stays free",
+            caps.vram_threshold_gb,
+            caps.vram_total_gb,
+            crate::admission::ADMISSION_MARGIN_GIB
+        )
+    })
 }
 
 pub fn push_log(
@@ -2037,71 +2030,62 @@ mod tests {
         );
     }
 
-    /// Build a capability snapshot, then override the two VRAM fields so
-    /// the threshold/total relationship is deterministic regardless of
-    /// the host's real GPU (the probe is `0.0` on CI).
+    #[test]
+    fn a_job_may_need_what_the_owner_set_while_the_card_holds_it() {
+        assert_eq!(vram_per_job_gb(12.0, 23.988281), 12.0);
+        // To the edge: 11 GB beside the 1 GB reserve.
+        assert_eq!(vram_per_job_gb(11.0, 12.0), 11.0);
+    }
+
+    #[test]
+    fn a_job_may_need_no_more_than_the_card_holds_beside_the_reserve() {
+        // An 11 GB song on an 11 and a 12 GB card, each set to its own size.
+        assert_eq!(vram_per_job_gb(11.0, 11.0), 10.0);
+        assert!(vram_per_job_gb(12.0, 11.994141) < 11.0);
+        assert_eq!(vram_per_job_gb(12.0, 8.0), 7.0);
+    }
+
+    #[test]
+    fn a_card_nobody_could_size_leaves_the_owners_number() {
+        assert_eq!(vram_per_job_gb(12.0, 0.0), 12.0);
+    }
+
+    #[test]
+    fn capabilities_announce_what_one_job_may_need() {
+        let cfg = Config {
+            vram_threshold_gb: 4096.0,
+            ..Config::default()
+        };
+        let caps = build_capabilities(&cfg, &SyntheticEngine::new());
+        assert_eq!(
+            caps.vram_threshold_gb,
+            vram_per_job_gb(4096.0, caps.vram_total_gb)
+        );
+    }
+
+    /// Capabilities of a machine with `total_gb`, whose owner set `threshold_gb`.
     fn caps_with_vram(total_gb: f32, threshold_gb: f32) -> WorkerCapabilities {
-        let mut caps =
-            build_capabilities_with(&Config::default(), &SyntheticEngine::new(), true, None);
+        let mut caps = build_capabilities(&Config::default(), &SyntheticEngine::new());
         caps.vram_total_gb = total_gb;
-        caps.vram_threshold_gb = threshold_gb;
+        caps.vram_threshold_gb = vram_per_job_gb(threshold_gb, total_gb);
         caps
     }
 
     #[test]
-    fn vram_threshold_warning_flags_threshold_above_detected_vram() {
-        // The default 12 GB threshold on an 8 GB card: the studio will
-        // offer up-to-12 GB jobs this GPU can't fit.  The breadcrumb must
-        // name both numbers and the config key the operator has to lower.
-        let warning = vram_threshold_warning(&caps_with_vram(8.0, 12.0))
-            .expect("threshold above detected VRAM must warn");
-        assert!(warning.contains("12.0"), "missing threshold in: {warning}");
-        assert!(
-            warning.contains("8.0"),
-            "missing detected VRAM in: {warning}"
-        );
-        assert!(
-            warning.contains("vram_threshold_gb"),
-            "must name the config key to change: {warning}"
+    fn a_threshold_the_card_cannot_hold_is_explained() {
+        assert_eq!(
+            vram_threshold_note(12.0, &caps_with_vram(8.0, 12.0)).as_deref(),
+            Some(
+                "VRAM threshold of 12.00GB counts as 7.00GB: this card has 8.00GB, and 1.00GB of it \
+                 stays free"
+            )
         );
     }
 
     #[test]
-    fn vram_threshold_warning_silent_when_threshold_within_detected_vram() {
-        // A 24 GB card with a 12 GB threshold is correctly conservative.
-        assert!(vram_threshold_warning(&caps_with_vram(24.0, 12.0)).is_none());
-    }
-
-    #[test]
-    fn vram_threshold_warning_silent_when_threshold_equals_detected() {
-        // The boundary is strict: a threshold that exactly matches the
-        // card fits, so it stays silent.
-        assert!(vram_threshold_warning(&caps_with_vram(12.0, 12.0)).is_none());
-    }
-
-    #[test]
-    fn vram_threshold_warning_takes_a_card_at_the_size_it_is_sold_as() {
-        // What `nvidia-smi` reports for a 12, a 16 and a 24 GB card.
-        for (detected, sold_as) in [(11.994141, 12.0), (15.992188, 16.0), (23.988281, 24.0)] {
-            let warning = vram_threshold_warning(&caps_with_vram(detected, sold_as));
-            assert_eq!(warning, None);
-        }
-        assert!(vram_threshold_warning(&caps_with_vram(11.994141, 12.1)).is_some());
-    }
-
-    #[test]
-    fn vram_threshold_warning_says_the_jobs_are_turned_away() {
-        let warning = vram_threshold_warning(&caps_with_vram(8.0, 12.0)).unwrap();
-        assert!(warning.contains("turns away"), "got: {warning}");
-    }
-
-    #[test]
-    fn vram_threshold_warning_silent_when_vram_undetected() {
-        // A detected 0 GB means the probe failed (no nvidia-smi / sysfs)
-        // or it's a non-NVIDIA GPU we can't size; the threshold is then
-        // the only capacity signal we have, so second-guessing it with a
-        // spurious OOM warning would be wrong.
-        assert!(vram_threshold_warning(&caps_with_vram(0.0, 12.0)).is_none());
+    fn a_threshold_the_card_holds_needs_no_explaining() {
+        assert_eq!(vram_threshold_note(12.0, &caps_with_vram(24.0, 12.0)), None);
+        assert_eq!(vram_threshold_note(12.0, &caps_with_vram(0.0, 12.0)), None);
     }
 
     #[test]
