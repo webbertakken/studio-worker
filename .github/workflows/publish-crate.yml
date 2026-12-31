@@ -54,3 +54,21 @@ jobs:
           # --no-verify: the build is already validated by checks.yml +
           # build.yml on this change, and avoids needing cmake here.
           cargo publish --no-verify
+
+  # Beside the release and not before it: a Reflex that is away holds no release up.
+  vocabulary:
+    name: vocabulary of error reports
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    # Holds REFLEX_KEY, and takes `main` alone.
+    environment: production
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Hand it to Reflex
+        env:
+          REFLEX_URL: https://reflex.webber.workers.dev
+          REFLEX_KEY: ${{ secrets.REFLEX_KEY }}
+        run: npx --yes @webbertakken/reflex@0.19.0 vocabulary webbertakken/studio-worker reflex-vocabulary.json

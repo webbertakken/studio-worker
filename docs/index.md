@@ -44,6 +44,8 @@ top-level [`README.md`](../README.md).  For active plans, see
   serve any model the studio adds without a rebuild.
 - [Pause / Resume](runtime/pause-resume.md) — runtime-only operator
   toggle that replaces the legacy persisted `auto_enabled` field.
+- [Error reports](operations/error-reports.md) — what a worker tells its makers when something breaks,
+  who decides about it, and the list of all that can be sent.
 - [No-fallback policy](operations/no-fallback.md) — every offer
   carries `task` + `modelSource`; the synthetic engine only serves
   models whose source engine is `synthetic`.

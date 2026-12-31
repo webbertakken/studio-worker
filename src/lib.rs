@@ -33,6 +33,7 @@ pub mod daemon_client;
 pub mod daemon_link;
 pub mod daemon_lock;
 pub mod engine;
+pub mod error_reports;
 pub mod exe_watch;
 pub mod failure;
 pub mod glb;

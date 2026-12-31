@@ -76,6 +76,10 @@ pub struct Config {
     /// this computer (see `presence.rs`).  Default `false`.
     #[serde(default)]
     pub only_when_idle: bool,
+    /// Whether errors are told to the makers (`error_reports`).  `None` until the person was asked,
+    /// and nothing is told before that.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub report_errors: Option<bool>,
     /// Root directory for downloaded model files (per-engine
     /// subdirectories: `llm/`, `stt/`, `tts/`, `image/`, `video/`).
     /// Defaults to `~/models` (resolved at load time).
@@ -198,6 +202,7 @@ impl Default for Config {
             auto_start: default_auto_start(),
             start_minimised: default_start_minimised(),
             only_when_idle: false,
+            report_errors: None,
             models_root: default_models_root(),
             ws_reconnect_attempts: None,
             local_api_port: None,
@@ -456,6 +461,9 @@ pub fn changed_fields(a: &Config, b: &Config) -> Vec<&'static str> {
     }
     if a.only_when_idle != b.only_when_idle {
         fields.push("only_when_idle");
+    }
+    if a.report_errors != b.report_errors {
+        fields.push("report_errors");
     }
     if a.models_root != b.models_root {
         fields.push("models_root");

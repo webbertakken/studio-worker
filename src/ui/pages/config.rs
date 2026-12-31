@@ -159,6 +159,7 @@ pub fn render(
                         ),
                     );
                     worker_sections(ui, draft);
+                    error_reports_section(ui, &mut draft.current.report_errors);
                     if let Some(LendingInputs { status, card }) = lend {
                         outcome.lending = lending::render(ui, status, card);
                     }
@@ -245,6 +246,26 @@ fn worker_sections(ui: &mut egui::Ui, draft: &mut ConfigDraft) {
             "Experimental.  Takes studio jobs only after 2 minutes without keyboard or mouse \
              input; a job that is running carries on.",
         );
+    });
+}
+
+/// The person's answer to the question of `ui::ask`, and where they change it.
+fn error_reports_section(ui: &mut egui::Ui, answer: &mut Option<bool>) {
+    section(ui, "WHEN SOMETHING BREAKS", "", |ui| {
+        let mut tells = answer.unwrap_or(false);
+        let before = tells;
+        labeled_bool(ui, "Tell the makers", &mut tells);
+        if tells != before {
+            *answer = Some(tells);
+        }
+        hint_row(
+            ui,
+            "Sends which fixed error message came up, during what, the worker's version and your \
+             system.  Never a prompt, a picture, a file name, or who you are.",
+        );
+        ui.label("");
+        ui.hyperlink_to("What exactly is sent", crate::error_reports::ABOUT);
+        ui.end_row();
     });
 }
 
