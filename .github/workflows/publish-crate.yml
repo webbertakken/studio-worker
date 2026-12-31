@@ -71,4 +71,8 @@ jobs:
         env:
           REFLEX_URL: https://reflex.webber.workers.dev
           REFLEX_KEY: ${{ secrets.REFLEX_KEY }}
-        run: npx --yes @webbertakken/reflex@0.19.0 vocabulary webbertakken/studio-worker reflex-vocabulary.json
+        run: |
+          set -euo pipefail
+          rustc --edition 2021 -o "$RUNNER_TEMP/print-vocabulary" build/print_error_vocabulary.rs
+          "$RUNNER_TEMP/print-vocabulary" src > "$RUNNER_TEMP/vocabulary.json"
+          npx --yes @webbertakken/reflex@0.19.0 vocabulary webbertakken/studio-worker "$RUNNER_TEMP/vocabulary.json"

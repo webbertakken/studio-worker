@@ -1,17 +1,12 @@
-//! `reflex-vocabulary.json` holds all that the worker may tell its makers of an error
-//! (`docs/operations/error-reports.md`).  It is read out of the source, so a new sentence of the
-//! worker is known without anybody listing it:
+//! All that the worker may tell its makers of an error (`docs/operations/error-reports.md`), read out
+//! of the source.  `build.rs` puts it into the binary, and `print_error_vocabulary.rs` hands it to
+//! Reflex at a release, so a new sentence of the worker is known without anybody listing it.
 //!
-//!     UPDATE_REFLEX_VOCABULARY=1 cargo test --test integration reflex_vocabulary
+//! It needs nothing but the standard library, so a release prints it without a build.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
 use std::path::{Path, PathBuf};
-
-use reflex_telemetry::Vocabulary;
-use serde_json::json;
-use studio_worker::error_reports::step_of_job;
-use studio_worker::types::TaskKind;
+use std::{fs, io};
 
 /// What the machine of a person says, whatever the worker was doing.  It comes first, for it
 /// explains more than what the worker was doing, and no release of the worker mends it.
@@ -112,15 +107,16 @@ struct Found {
     sentences: BTreeMap<String, bool>,
 }
 
-fn files_in(folder: &Path, into: &mut Vec<PathBuf>) {
-    for entry in fs::read_dir(folder).unwrap() {
-        let path = entry.unwrap().path();
+fn files_in(folder: &Path, into: &mut Vec<PathBuf>) -> io::Result<()> {
+    for entry in fs::read_dir(folder)? {
+        let path = entry?.path();
         if path.is_dir() {
-            files_in(&path, into);
+            files_in(&path, into)?;
         } else if path.extension().is_some_and(|ending| ending == "rs") {
             into.push(path);
         }
     }
+    Ok(())
 }
 
 /// A string literal of a macro call, and the letter that stands before it.
@@ -146,7 +142,7 @@ fn literals(call: &str) -> Vec<Literal> {
             b'"' => {
                 let start = at + 1;
                 at = start;
-                while bytes[at] != b'"' {
+                while at < bytes.len() && bytes[at] != b'"' {
                     at += if bytes[at] == b'\\' { 2 } else { 1 };
                 }
                 let head = call[..start - 1].trim_end();
@@ -155,7 +151,7 @@ fn literals(call: &str) -> Vec<Literal> {
                     .rsplit(|c: char| !c.is_alphanumeric() && c != '_')
                     .next();
                 found.push(Literal {
-                    text: unescaped(&call[start..at]),
+                    text: unescaped(call.get(start..at).unwrap_or_default()),
                     before: head.chars().next_back().unwrap_or('('),
                     field: name.unwrap_or_default().to_string(),
                 });
@@ -191,7 +187,7 @@ fn unescaped(text: &str) -> String {
 
 /// `could not read {path}` as Reflex writes it, `could not read [path]`, up to its last word that is
 /// always there.  `None` when too little of it is.
-fn sentence(format: &str) -> Option<String> {
+pub fn sentence(format: &str) -> Option<String> {
     let first_line = format.split('\n').next()?;
     let (mut words, mut letters, mut whole) = (String::new(), 0, 0);
     let mut rest = first_line;
@@ -238,6 +234,15 @@ fn name_of(blank: &str) -> String {
     }
 }
 
+/// The kinds of jobs, as `TaskKind::as_str` in `types.rs` names them.
+fn jobs(types: &str) -> impl Iterator<Item = String> + '_ {
+    types
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("TaskKind::")?.split_once("=> \""))
+        .filter_map(|(_, name)| name.strip_suffix("\","))
+        .map(|name| format!("job {}", name.replace('_', " ")))
+}
+
 /// The module of a tracing target, as `engine::sa3` of `studio_worker::engine::sa3`.
 fn module(target: &str) -> Option<&str> {
     target.strip_prefix("studio_worker::")
@@ -279,98 +284,71 @@ fn read(name: &str, source: &str, found: &mut Found) {
     }
 }
 
-fn vocabulary() -> String {
-    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+/// The vocabulary as the JSON that Reflex reads, of the source in this folder.
+pub fn vocabulary(source: &Path) -> io::Result<String> {
     let mut files = Vec::new();
-    files_in(&source, &mut files);
+    files_in(source, &mut files)?;
     files.sort();
 
     let mut found = Found::default();
-    found.steps.extend(TaskKind::ALL.map(step_of_job));
     found.steps.insert("update".into());
     for file in &files {
-        let name = file
-            .strip_prefix(&source)
-            .unwrap()
-            .to_string_lossy()
-            .replace('\\', "/");
-        let text = fs::read_to_string(file).unwrap().replace("\r\n", "\n");
+        let name = file.strip_prefix(source).unwrap_or(file);
+        let name = name.to_string_lossy().replace('\\', "/");
+        let text = fs::read_to_string(file)?.replace("\r\n", "\n");
+        if name == "types.rs" {
+            found.steps.extend(jobs(&text));
+        }
         read(&name, &text, &mut found);
         // The step of a panic is its file.
         found.steps.insert(format!("src/{name}"));
     }
 
-    let machine = OF_THE_MACHINE
-        .iter()
-        .map(|(words, means)| json!({ "words": words, "owner": "user", "means": means }));
     // The longest says the most, and the first that fits is told.
     let mut own: Vec<_> = found.sentences.iter().collect();
     own.sort_by_key(|(words, _)| std::cmp::Reverse(words.len()));
-    let own = own.into_iter().map(|(words, is_refusal)| {
-        let is_theirs = *is_refusal || OF_THE_PERSON.iter().any(|part| words.contains(part));
-        json!({ "words": words, "owner": if is_theirs { "user" } else { "project" } })
-    });
-    let libraries = OF_LIBRARIES
+
+    let mut sentences: Vec<String> = OF_THE_MACHINE
         .iter()
-        .map(|words| json!({ "words": words, "owner": "project" }));
-
-    let steps: Vec<String> = ["run".to_string(), "panic".to_string()]
-        .into_iter()
-        .chain(found.steps)
+        .map(|(words, means)| {
+            let (words, means) = (quoted(words), quoted(means));
+            format!(r#"{{"words":{words},"owner":"user","means":{means}}}"#)
+        })
         .collect();
-    let all = json!({
-        "users": "visits",
-        "steps": steps,
-        "platforms": ["linux", "macos", "windows"],
-        "sentences": machine.chain(own).chain(libraries).collect::<Vec<_>>(),
-    });
-    serde_json::to_string_pretty(&all).unwrap() + "\n"
+    sentences.extend(own.into_iter().map(|(words, is_refusal)| {
+        let is_theirs = *is_refusal || OF_THE_PERSON.iter().any(|part| words.contains(part));
+        owned(words, if is_theirs { "user" } else { "project" })
+    }));
+    sentences.extend(OF_LIBRARIES.iter().map(|words| owned(words, "project")));
+
+    let steps: Vec<String> = ["run", "panic"]
+        .into_iter()
+        .chain(found.steps.iter().map(String::as_str))
+        .map(quoted)
+        .collect();
+    Ok(format!(
+        "{{\n\"users\":\"visits\",\n\"platforms\":[\"linux\",\"macos\",\"windows\"],\n\"steps\":[\n{}\n],\n\"sentences\":[\n{}\n]\n}}\n",
+        steps.join(",\n"),
+        sentences.join(",\n")
+    ))
 }
 
-#[test]
-fn the_vocabulary_is_what_the_source_says() {
-    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("reflex-vocabulary.json");
-    let expected = vocabulary();
-    if std::env::var_os("UPDATE_REFLEX_VOCABULARY").is_some() {
-        fs::write(&file, &expected).unwrap();
+fn owned(words: &str, owner: &str) -> String {
+    format!(r#"{{"words":{},"owner":"{owner}"}}"#, quoted(words))
+}
+
+/// A text as JSON writes it.
+fn quoted(text: &str) -> String {
+    let mut json = String::from('"');
+    for letter in text.chars() {
+        match letter {
+            '"' | '\\' => json.extend(['\\', letter]),
+            letter if letter.is_control() => {
+                json.push_str(&format!("\\u{:04x}", u32::from(letter)))
+            }
+            letter => json.push(letter),
+        }
     }
-    let kept = fs::read_to_string(&file)
-        .unwrap_or_default()
-        .replace("\r\n", "\n");
-    assert!(
-        kept == expected,
-        "the source says something else than reflex-vocabulary.json: run \
-         `UPDATE_REFLEX_VOCABULARY=1 cargo test --test integration reflex_vocabulary`"
-    );
-}
-
-#[test]
-fn the_worker_can_read_its_vocabulary() {
-    let vocabulary = Vocabulary::from_json(&vocabulary()).unwrap();
-    let told = |text: &str| vocabulary.sentence_in(text).map(str::to_string);
-    assert_eq!(told("anna's own words"), None);
-    assert_eq!(
-        told("the runner failed (exit code 1): anna's words").as_deref(),
-        Some("the runner failed")
-    );
-}
-
-#[test]
-fn a_format_string_becomes_a_sentence() {
-    let of = |format| sentence(format);
-    assert_eq!(
-        of("could not read {path}").as_deref(),
-        Some("could not read")
-    );
-    assert_eq!(
-        of("the {job_id} went to {0:?} too often").as_deref(),
-        Some("the [job id] went to [value] too often")
-    );
-    assert_eq!(
-        of("a set {{of}} things\nand more").as_deref(),
-        Some("a set {of} things")
-    );
-    assert_eq!(of("{}: {error}"), None);
-    let long = of(&"a {long_word} and ".repeat(20)).unwrap();
-    assert_eq!(long, "a [long word] and ".repeat(11) + "a");
+    json.push('"');
+    json
 }
