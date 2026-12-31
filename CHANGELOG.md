@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.90](https://github.com/webbertakken/studio-worker/compare/studio-worker-v0.4.89...studio-worker-v0.4.90) (2026-12-31)
+
+
+### Bug Fixes
+
+* let the build read the error vocabulary ([#449](https://github.com/webbertakken/studio-worker/issues/449)) ([e26bec3](https://github.com/webbertakken/studio-worker/commit/e26bec3e7874d687203493a8a4ea1773a1a4bb62))
+
 ## [0.4.89](https://github.com/webbertakken/studio-worker/compare/studio-worker-v0.4.88...studio-worker-v0.4.89) (2026-12-31)
 
 
