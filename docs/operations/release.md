@@ -123,9 +123,9 @@ machines (`device-code`) compile an eighth each, and `build-cuda` waits for thei
 - `package`: `studio-worker-x86_64-unknown-linux-gnu-cuda.tar.xz` in cargo-dist's layout (one
   top-level directory: the binary, `CHANGELOG.md`, `LICENSE`, `README.md`) and its `.sha256`.
 
-Measured on GitHub's `ubuntu-22.04` runners (4 vCPU): 17 to 32 minutes for a share, then 12 to 16 for
-`build-cuda` (7 to 11 to compile, 2 to compress), 42 to 49 together. That sets the pace of a release: the
-slowest of the other builds, the Intel Mac's, takes 30.
+Measured on GitHub's `ubuntu-22.04` runners (4 vCPU): 12 to 21 minutes for a share, by the runner it lands
+on, then 12 to 18 for `build-cuda` (7 to 11 to compile, 2 to compress), some 33 to 38 together. The Intel
+Mac's build takes 30 to 36, so more machines here would bring no release out sooner.
 
 Performance, on an RTX 4090 with `qwen3.5-0.8b` loaded, for a 3,616-token prompt and 64 tokens
 out: 0.28-0.33 s with this build, 13.5 s with the CPU build of the same release.
