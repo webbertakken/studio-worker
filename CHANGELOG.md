@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.4.88](https://github.com/webbertakken/studio-worker/compare/studio-worker-v0.4.87...studio-worker-v0.4.88) (2026-12-31)
+
+
+### Features
+
+* tell Reflex what breaks, once allowed ([#445](https://github.com/webbertakken/studio-worker/issues/445)) ([0f36783](https://github.com/webbertakken/studio-worker/commit/0f36783471e7336c97e7c0dd6b2437eb0ff36093))
+
+
+### Bug Fixes
+
+* a studio job keeps its gpu slot to the end ([#446](https://github.com/webbertakken/studio-worker/issues/446)) ([320f6a9](https://github.com/webbertakken/studio-worker/commit/320f6a97c7201dcb8f731c83c60c597ac32ac7fc))
+
 ## [0.4.87](https://github.com/webbertakken/studio-worker/compare/studio-worker-v0.4.86...studio-worker-v0.4.87) (2026-12-30)
 
 
