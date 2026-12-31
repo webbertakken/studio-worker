@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.91](https://github.com/webbertakken/studio-worker/compare/studio-worker-v0.4.90...studio-worker-v0.4.91) (2026-12-31)
+
+
+### Bug Fixes
+
+* a card is offered no job it cannot hold ([#452](https://github.com/webbertakken/studio-worker/issues/452)) ([f338a15](https://github.com/webbertakken/studio-worker/commit/f338a15b1229ad2ad88b9bc2ddf41288bb47b1cd))
+
 ## [0.4.90](https://github.com/webbertakken/studio-worker/compare/studio-worker-v0.4.89...studio-worker-v0.4.90) (2026-12-31)
 
 
