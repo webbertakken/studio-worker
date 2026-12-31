@@ -8,8 +8,8 @@
 
 use std::time::Instant;
 
-use chrono::Utc;
 use image::RgbImage;
+use jiff::Timestamp;
 use serde::Serialize;
 
 use crate::catalog::{Catalog, CatalogModel};
@@ -195,7 +195,7 @@ fn on_model<R>(
                 kind: TaskKind::Vision,
                 model: model.id.clone(),
                 prompt: preview.clone(),
-                started_at: Utc::now(),
+                started_at: Timestamp::now(),
                 source,
             },
         );

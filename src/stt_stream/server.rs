@@ -16,7 +16,7 @@ use crate::host::{Lane, LoadedModel, ModelHost};
 use crate::job_run::JobRun;
 use crate::runtime::{CurrentJob, JobOutcome, JobSource, WorkerObservers};
 use crate::types::TaskKind;
-use chrono::Utc;
+use jiff::Timestamp;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -234,7 +234,7 @@ impl Callback for Handshake<'_> {
             return Err(reject(400, "endpoint must be server or client"));
         };
         *self.endpointing = endpointing;
-        match bearer(req).map(|t| self.tokens.check(t, Utc::now())) {
+        match bearer(req).map(|t| self.tokens.check(t, Timestamp::now())) {
             Some(Ok(m)) => {
                 *self.model = Some(m);
                 Ok(resp)
@@ -285,7 +285,7 @@ fn session(
     uploads: &Uploads,
 ) {
     let started = Instant::now();
-    let started_at = Utc::now();
+    let started_at = Timestamp::now();
     if stream.set_nonblocking(false).is_err()
         || stream.set_read_timeout(Some(HANDSHAKE_TIMEOUT)).is_err()
     {
@@ -500,7 +500,7 @@ mod tests {
     use crate::lifecycle::ModelState;
     use crate::runtime::WorkerObservers;
     use crate::types::{ModelEngine, ModelSource, TaskKind};
-    use chrono::Duration as ChronoDuration;
+    use jiff::SignedDuration;
     use parking_lot::Mutex;
     use std::sync::atomic::AtomicBool;
     use std::sync::Arc;
@@ -752,8 +752,8 @@ mod tests {
         h.voice_tokens
             .mint(
                 "voice-samples",
-                ChronoDuration::minutes(5),
-                chrono::Utc::now(),
+                SignedDuration::from_mins(5),
+                Timestamp::now(),
             )
             .token
     }
@@ -804,7 +804,7 @@ mod tests {
 
     fn token(h: &Harness) -> String {
         h.tokens
-            .mint("stt-a", ChronoDuration::minutes(5), chrono::Utc::now())
+            .mint("stt-a", SignedDuration::from_mins(5), Timestamp::now())
             .token
     }
 
@@ -916,8 +916,8 @@ mod tests {
         let h = start(true);
         let old = h.tokens.mint(
             "stt-a",
-            ChronoDuration::minutes(1),
-            chrono::Utc::now() - ChronoDuration::hours(1),
+            SignedDuration::from_mins(1),
+            Timestamp::now() - SignedDuration::from_hours(1),
         );
         assert_eq!(connect(&h, &old.token).err(), Some(Refused::Status(401)));
     }

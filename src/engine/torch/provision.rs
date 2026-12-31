@@ -250,7 +250,7 @@ impl Provisioner {
             "hash": recipe.hash(self.capability),
             "recipe": recipe,
             "computeCapability": target_name(self.capability),
-            "builtAt": chrono::Utc::now().to_rfc3339(),
+            "builtAt": jiff::Timestamp::now().to_string(),
         });
         std::fs::write(
             environment.dir.join(MARKER),

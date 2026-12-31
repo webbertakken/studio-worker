@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use chrono::{Days, NaiveDate};
+use jiff::{civil::Date, ToSpan};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 
@@ -28,7 +28,7 @@ const VERSION: u32 = 2;
 /// Days the daily history keeps, today included: 53 weeks, a full year on
 /// the Home page's wall whatever weekday it ends on.  Safe range 7..=3660:
 /// the history is rewritten on every count and travels in every status.
-pub const HISTORY_DAYS: u64 = 371;
+pub const HISTORY_DAYS: i64 = 371;
 
 /// Completed studio jobs per kind.
 pub type KindCounts = BTreeMap<TaskKind, u64>;
@@ -37,7 +37,7 @@ pub type KindCounts = BTreeMap<TaskKind, u64>;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DayTally {
-    pub day: NaiveDate,
+    pub day: Date,
     /// Jobs completed that day.
     pub jobs: KindCounts,
     /// Time spent on them, in milliseconds; 0 for a day only the studio counted.
@@ -54,7 +54,7 @@ pub struct TallySnapshot {
     /// Jobs completed since counting began.
     pub total: KindCounts,
     /// The local day counting began; `None` before the first job.
-    pub since: Option<NaiveDate>,
+    pub since: Option<Date>,
     /// The days with at least one job among the last [`HISTORY_DAYS`], oldest
     /// first.  Empty when an older daemon answers.
     #[serde(default)]
@@ -65,9 +65,9 @@ pub struct TallySnapshot {
 #[serde(deny_unknown_fields)]
 struct TallyFile {
     version: u32,
-    since: Option<NaiveDate>,
+    since: Option<Date>,
     /// What this daemon counted on each local day, the last [`HISTORY_DAYS`].
-    days: BTreeMap<NaiveDate, DayWork>,
+    days: BTreeMap<Date, DayWork>,
     total: KindCounts,
     /// What the studio counted for this machine, as last told.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -90,8 +90,8 @@ struct DayWork {
 #[serde(deny_unknown_fields)]
 struct TallyFileV1 {
     version: u32,
-    since: Option<NaiveDate>,
-    day: Option<NaiveDate>,
+    since: Option<Date>,
+    day: Option<Date>,
     today: KindCounts,
     total: KindCounts,
     #[serde(default)]
@@ -128,10 +128,10 @@ impl From<TallyFileV1> for TallyFile {
 #[serde(deny_unknown_fields)]
 struct StudioBaseline {
     total: KindCounts,
-    since: Option<NaiveDate>,
+    since: Option<Date>,
     /// Jobs per (UTC) day.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    days: BTreeMap<NaiveDate, KindCounts>,
+    days: BTreeMap<Date, KindCounts>,
 }
 
 /// What `welcome` carries: the studio's count for this worker and every worker on its machine.
@@ -142,10 +142,10 @@ pub struct StudioContribution {
     pub total: BTreeMap<String, u64>,
     /// The earliest (UTC) day counted.
     #[serde(default)]
-    pub since: Option<NaiveDate>,
+    pub since: Option<Date>,
     /// Jobs per kind on each (UTC) day; empty from a studio that sends none.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub days: BTreeMap<NaiveDate, BTreeMap<String, u64>>,
+    pub days: BTreeMap<Date, BTreeMap<String, u64>>,
 }
 
 /// The tally plus the file it persists to (`None`: memory only).
@@ -192,7 +192,7 @@ impl JobTally {
 
     /// Count one completed studio job of `kind` that took `worked`, on local
     /// day `day`.  A failed save is logged; the count stays in memory.
-    pub fn record(&mut self, kind: TaskKind, day: NaiveDate, worked: Duration) {
+    pub fn record(&mut self, kind: TaskKind, day: Date, worked: Duration) {
         let file = &mut self.file;
         let oldest = oldest_day(day);
         file.days.retain(|d, _| *d >= oldest);
@@ -232,7 +232,7 @@ impl JobTally {
             }
         }
         let total = known_kinds(&contribution.total);
-        let days: BTreeMap<NaiveDate, KindCounts> = contribution
+        let days: BTreeMap<Date, KindCounts> = contribution
             .days
             .iter()
             .map(|(day, jobs)| (*day, known_kinds(jobs)))
@@ -270,7 +270,7 @@ impl JobTally {
     }
 
     /// The tally as seen on local day `day`.
-    pub fn snapshot(&self, day: NaiveDate) -> TallySnapshot {
+    pub fn snapshot(&self, day: Date) -> TallySnapshot {
         let file = &self.file;
         TallySnapshot {
             today: file
@@ -290,9 +290,9 @@ impl JobTally {
     /// The days with jobs up to `today`, oldest first.  A past day shows the
     /// larger of this daemon's count and the studio's, which knows earlier
     /// installs; today is this daemon's own, because the studio's days are UTC.
-    fn history(&self, today: NaiveDate) -> Vec<DayTally> {
+    fn history(&self, today: Date) -> Vec<DayTally> {
         let shown = oldest_day(today)..=today;
-        let mut days: BTreeMap<NaiveDate, DayTally> = self
+        let mut days: BTreeMap<Date, DayTally> = self
             .file
             .days
             .iter()
@@ -327,10 +327,8 @@ impl JobTally {
 }
 
 /// The first day of the history that ends on `today`.
-fn oldest_day(today: NaiveDate) -> NaiveDate {
-    today
-        .checked_sub_days(Days::new(HISTORY_DAYS - 1))
-        .unwrap_or(NaiveDate::MIN)
+fn oldest_day(today: Date) -> Date {
+    today.saturating_sub((HISTORY_DAYS - 1).days())
 }
 
 /// The kind the studio calls `name`.
@@ -387,8 +385,8 @@ impl SharedTally {
 }
 
 /// Today on this machine's clock: "today" is the operator's day.
-fn local_today() -> NaiveDate {
-    chrono::Local::now().date_naive()
+fn local_today() -> Date {
+    jiff::ZonedDateTime::now().date()
 }
 
 fn parse(contents: &str) -> Option<TallyFile> {
@@ -444,8 +442,8 @@ mod tests {
         (dir, path)
     }
 
-    fn day(d: u32) -> NaiveDate {
-        NaiveDate::from_ymd_opt(2026, 5, d).unwrap()
+    fn day(d: i8) -> Date {
+        jiff::civil::date(2026, 5, d)
     }
 
     fn counts(pairs: &[(TaskKind, u64)]) -> KindCounts {
@@ -627,12 +625,12 @@ mod tests {
         shared.record(TaskKind::Llm, SECOND);
         let snap = shared.snapshot();
         assert_eq!(snap.today, counts(&[(TaskKind::Llm, 1)]));
-        assert_eq!(snap.since, Some(chrono::Local::now().date_naive()));
+        assert_eq!(snap.since, Some(jiff::ZonedDateTime::now().date()));
         shared.replace(JobTally::default());
         assert_eq!(shared.snapshot(), TallySnapshot::default());
     }
 
-    fn studio(total: &[(&str, u64)], since: Option<NaiveDate>) -> StudioContribution {
+    fn studio(total: &[(&str, u64)], since: Option<Date>) -> StudioContribution {
         StudioContribution {
             total: total.iter().map(|(k, n)| (k.to_string(), *n)).collect(),
             since,
@@ -641,7 +639,7 @@ mod tests {
     }
 
     /// A studio figure with days: `(day of May 2026, kind, jobs)`.
-    fn studio_days(days: &[(u32, &str, u64)]) -> StudioContribution {
+    fn studio_days(days: &[(i8, &str, u64)]) -> StudioContribution {
         let mut out = StudioContribution::default();
         for (d, kind, jobs) in days {
             *out.total.entry(kind.to_string()).or_default() += jobs;
@@ -654,7 +652,7 @@ mod tests {
     }
 
     /// `(day, jobs, worked ms)` of every day in the snapshot on `today`.
-    fn history(tally: &JobTally, today: NaiveDate) -> Vec<(NaiveDate, u64, u64)> {
+    fn history(tally: &JobTally, today: Date) -> Vec<(Date, u64, u64)> {
         tally
             .snapshot(today)
             .days
@@ -679,10 +677,10 @@ mod tests {
     fn the_history_forgets_days_older_than_a_year_of_weeks_and_the_total_does_not() {
         let mut tally = JobTally::default();
         tally.record(TaskKind::Image, day(1), SECOND);
-        let last = day(1) + Days::new(HISTORY_DAYS - 1);
+        let last = day(1) + (HISTORY_DAYS - 1).days();
         assert_eq!(history(&tally, last).len(), 1, "the oldest day shown");
-        assert!(history(&tally, last + Days::new(1)).is_empty());
-        tally.record(TaskKind::Image, last + Days::new(1), SECOND);
+        assert!(history(&tally, last + 1.day()).is_empty());
+        tally.record(TaskKind::Image, last + 1.day(), SECOND);
         assert_eq!(tally.file.days.len(), 1, "forgotten on the next count");
         assert_eq!(sum(&tally.snapshot(last).total), 2);
     }

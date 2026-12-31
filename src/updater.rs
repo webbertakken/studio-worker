@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use parking_lot::Mutex;
 use semver::Version;
 use serde::{Deserialize, Serialize};
@@ -48,7 +48,7 @@ pub enum UpdateStatus {
     Idle,
     Checking,
     UpToDate {
-        checked_at: DateTime<Utc>,
+        checked_at: Timestamp,
     },
     /// A newer version is there; the next check at the latest installs it.
     Available {
@@ -337,7 +337,7 @@ impl Updater {
             self.troubles.lock().clear();
             self.log("info", &format!("up to date at {current}"));
             return UpdateStatus::UpToDate {
-                checked_at: Utc::now(),
+                checked_at: Timestamp::now(),
             };
         }
         match self.newest_proven(&newer) {
@@ -521,7 +521,7 @@ mod tests {
             serde_json::json!({ "phase": "waitingForJob", "version": "1.2.3" })
         );
         let checked = json(UpdateStatus::UpToDate {
-            checked_at: Utc::now(),
+            checked_at: Timestamp::now(),
         });
         assert!(checked["checkedAt"].is_string(), "{checked}");
     }

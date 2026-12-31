@@ -1,11 +1,11 @@
 //! The wall: a year of days, a column per week and a row per weekday, each
 //! as bright as the work done on it.
 
-use chrono::{Datelike, Days, NaiveDate};
 use eframe::egui::{
     self, lerp, pos2, vec2, Align2, Color32, CornerRadius, EventFilter, Key, Pos2, Rect, RichText,
     Sense, Vec2,
 };
+use jiff::{civil::Date, ToSpan};
 
 use super::super::super::icons::{self, Icon};
 use super::super::super::theme::{self, stroke, Palette};
@@ -13,7 +13,7 @@ use super::super::super::widgets;
 use super::view::{count_jobs, kind_label, worked, History, Lens, Stat};
 
 /// Weeks on the wall, this one included.
-pub const WEEKS: u64 = crate::job_tally::HISTORY_DAYS / 7;
+pub const WEEKS: i64 = crate::job_tally::HISTORY_DAYS / 7;
 /// Room left of the squares for the weekday names, in points.
 const WEEKDAY_GUTTER: f32 = 34.0;
 /// Room above the squares for the month names, in points.
@@ -23,7 +23,7 @@ const GAP: f32 = 3.0;
 /// Bounds of a square with its gap, in points.
 const PITCH: std::ops::RangeInclusive<f32> = 12.0..=19.0;
 /// Narrowest gap between two month names, in weeks.
-const MONTH_EVERY_WEEKS: u64 = 3;
+const MONTH_EVERY_WEEKS: i64 = 3;
 /// How long the wall takes to light up differently, in seconds.
 const RELIGHT_SECS: f32 = 0.22;
 /// How long today's square rings after a job, in seconds.
@@ -38,18 +38,18 @@ pub struct WallLayout {
     origin: Pos2,
     pitch: f32,
     /// The Monday of the first week.
-    first: NaiveDate,
-    today: NaiveDate,
+    first: Date,
+    today: Date,
 }
 
 impl WallLayout {
     /// The wall at `min`, as large as `width` allows.
-    pub fn new(min: Pos2, width: f32, today: NaiveDate) -> Self {
-        let back = Days::new((WEEKS - 1) * 7 + u64::from(today.weekday().num_days_from_monday()));
+    pub fn new(min: Pos2, width: f32, today: Date) -> Self {
+        let back = (WEEKS - 1) * 7 + i64::from(today.weekday().to_monday_zero_offset());
         Self {
             origin: min + vec2(WEEKDAY_GUTTER, MONTH_ROW),
             pitch: Self::pitch(width),
-            first: today.checked_sub_days(back).unwrap_or(today),
+            first: today.checked_sub(back.days()).unwrap_or(today),
             today,
         }
     }
@@ -70,17 +70,19 @@ impl WallLayout {
     }
 
     /// Every day on the wall, oldest first.
-    pub fn days(&self) -> impl Iterator<Item = NaiveDate> {
+    pub fn days(&self) -> impl Iterator<Item = Date> {
         let today = self.today;
-        self.first.iter_days().take_while(move |day| *day <= today)
+        self.first
+            .series(1.day())
+            .take_while(move |day| *day <= today)
     }
 
     /// The square of `day`; `None` when it is not on the wall.
-    pub fn square(&self, day: NaiveDate) -> Option<Rect> {
+    pub fn square(&self, day: Date) -> Option<Rect> {
         if day < self.first || day > self.today {
             return None;
         }
-        let n = (day - self.first).num_days();
+        let n = (day - self.first).get_days();
         let at = vec2((n / 7) as f32, (n % 7) as f32) * self.pitch;
         Some(Rect::from_min_size(
             self.origin + at,
@@ -89,32 +91,31 @@ impl WallLayout {
     }
 
     /// The day under `pos`; the gap after a square belongs to it.
-    pub fn day_at(&self, pos: Pos2) -> Option<NaiveDate> {
+    pub fn day_at(&self, pos: Pos2) -> Option<Date> {
         let at = (pos - self.origin) / self.pitch;
         if at.x < 0.0 || at.y < 0.0 || at.y >= 7.0 {
             return None;
         }
         let day = self
             .first
-            .checked_add_days(Days::new(at.x as u64 * 7 + at.y as u64))?;
+            .checked_add((at.x as i64 * 7 + at.y as i64).days())
+            .ok()?;
         (day <= self.today).then_some(day)
     }
 
     /// `days` further than `from`, kept on the wall; from nowhere, today.
-    pub fn step(&self, from: Option<NaiveDate>, days: i64) -> NaiveDate {
-        from.and_then(|day| day.checked_add_signed(chrono::Duration::days(days)))
+    pub fn step(&self, from: Option<Date>, days: i64) -> Date {
+        from.and_then(|day| day.checked_add(days.days()).ok())
             .unwrap_or(self.today)
             .clamp(self.first, self.today)
     }
 
     /// Each month's name over the week it starts in.
     pub fn months(&self) -> Vec<(f32, String)> {
-        let mut months: Vec<(u64, String)> = Vec::new();
+        let mut months: Vec<(i64, String)> = Vec::new();
         for week in 0..WEEKS {
-            let monday = self.first + Days::new(week * 7);
-            let starts = (0..7)
-                .map(|d| monday + Days::new(d))
-                .find(|day| day.day() == 1);
+            let monday = self.first + (week * 7).days();
+            let starts = (0..7).map(|d| monday + d.days()).find(|day| day.day() == 1);
             let Some(day) = starts.filter(|day| *day <= self.today) else {
                 continue;
             };
@@ -122,7 +123,7 @@ impl WallLayout {
                 .last()
                 .is_none_or(|(last, _)| week - last >= MONTH_EVERY_WEEKS)
             {
-                months.push((week, day.format("%b").to_string()));
+                months.push((week, day.strftime("%b").to_string()));
             }
         }
         months
@@ -164,9 +165,9 @@ pub fn show(
     ui: &mut egui::Ui,
     history: &History,
     look: WallLook,
-    cursor: &mut Option<NaiveDate>,
-    opens: impl Fn(NaiveDate) -> bool,
-) -> Option<NaiveDate> {
+    cursor: &mut Option<Date>,
+    opens: impl Fn(Date) -> bool,
+) -> Option<Date> {
     let p = *Palette::of_ui(ui);
     let width = ui.available_width();
     let (rect, response) = ui.allocate_exact_size(WallLayout::size(width), Sense::click());
@@ -219,7 +220,7 @@ fn move_cursor(
     ui: &egui::Ui,
     response: &egui::Response,
     layout: &WallLayout,
-    cursor: &mut Option<NaiveDate>,
+    cursor: &mut Option<Date>,
 ) {
     ui.memory_mut(|m| {
         m.set_focus_lock_filter(
@@ -277,7 +278,7 @@ fn paint_squares(
     history: &History,
     look: WallLook,
     layout: &WallLayout,
-    pointed: Option<NaiveDate>,
+    pointed: Option<Date>,
 ) {
     let p = Palette::of_ui(ui);
     let levels = history.levels(look.lens);
@@ -318,7 +319,7 @@ fn paint_squares(
 }
 
 /// A ring leaving today's square: a job was just counted.
-fn paint_ring(ui: &egui::Ui, layout: &WallLayout, today: NaiveDate, secs: f64) {
+fn paint_ring(ui: &egui::Ui, layout: &WallLayout, today: Date, secs: f64) {
     let Some(square) = layout.square(today) else {
         return;
     };
@@ -338,11 +339,11 @@ fn paint_ring(ui: &egui::Ui, layout: &WallLayout, today: NaiveDate, secs: f64) {
 }
 
 /// `Tue 22 December`.
-fn day_name(day: NaiveDate) -> String {
-    day.format("%a %-d %B").to_string()
+fn day_name(day: Date) -> String {
+    day.strftime("%a %-d %B").to_string()
 }
 
-fn day_card(ui: &mut egui::Ui, history: &History, day: NaiveDate, can_open: bool) {
+fn day_card(ui: &mut egui::Ui, history: &History, day: Date, can_open: bool) {
     let p = *Palette::of_ui(ui);
     ui.set_max_width(240.0);
     ui.label(RichText::new(day_name(day)).strong().color(p.text));
@@ -379,7 +380,7 @@ mod tests {
     use super::super::view::tests::day;
     use super::*;
 
-    fn layout(today: NaiveDate) -> WallLayout {
+    fn layout(today: Date) -> WallLayout {
         WallLayout::new(pos2(10.0, 20.0), 1044.0, today)
     }
 
@@ -390,9 +391,9 @@ mod tests {
             let today = day(6, d);
             let days: Vec<_> = layout(today).days().collect();
             assert_eq!(days.last(), Some(&today));
-            assert_eq!(days[0].weekday(), chrono::Weekday::Mon);
-            assert_eq!(days.len() as u64, (WEEKS - 1) * 7 + u64::from(d));
-            assert!(days.len() as u64 <= crate::job_tally::HISTORY_DAYS);
+            assert_eq!(days[0].weekday(), jiff::civil::Weekday::Monday);
+            assert_eq!(days.len() as i64, (WEEKS - 1) * 7 + i64::from(d));
+            assert!(days.len() as i64 <= crate::job_tally::HISTORY_DAYS);
         }
     }
 

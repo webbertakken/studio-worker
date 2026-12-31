@@ -6,6 +6,8 @@
 //! pass template switches such as `enable_thinking`.
 
 use crate::types::ChatMessage;
+use jiff::fmt::strtime::{BrokenDownTime, Config, PosixCustom};
+use jiff::ZonedDateTime;
 use serde_json::{Map, Value};
 
 /// Special tokens some templates reference (`{{ bos_token }}`).
@@ -19,6 +21,12 @@ pub struct TemplateVars {
 #[derive(Debug, thiserror::Error)]
 #[error("chat template: {0}")]
 pub struct TemplateError(String);
+
+/// `at` in a strftime format, with `%c`, `%x`, `%X` and `%r` as C writes them in its own locale.
+fn strftime(at: &ZonedDateTime, format: &str) -> Result<String, jiff::Error> {
+    let as_in_c = Config::new().custom(PosixCustom::new());
+    BrokenDownTime::from(at).to_string_with_config(&as_in_c, format)
+}
 
 /// Render `messages` with `template`, ending in the assistant turn.
 /// `kwargs` are extra template variables (e.g. `enable_thinking`).
@@ -45,16 +53,13 @@ pub fn render_chat(
     env.add_function(
         "strftime_now",
         |format: String| -> Result<String, minijinja::Error> {
-            use std::fmt::Write as _;
-            let mut out = String::new();
             // An unknown specifier is an error, never a panic in the worker.
-            write!(out, "{}", chrono::Local::now().format(&format)).map_err(|_| {
+            strftime(&ZonedDateTime::now(), &format).map_err(|why| {
                 minijinja::Error::new(
                     minijinja::ErrorKind::InvalidOperation,
-                    format!("strftime_now: unsupported format {format:?}"),
+                    format!("strftime_now: unsupported format {format:?}: {why}"),
                 )
-            })?;
-            Ok(out)
+            })
         },
     );
     let err = |e: minijinja::Error| {
@@ -193,7 +198,7 @@ mod tests {
             &vars(),
         )
         .unwrap();
-        let expected = chrono::Local::now().format("%Y-%m-%d").to_string();
+        let expected = ZonedDateTime::now().strftime("%Y-%m-%d").to_string();
         assert_eq!(out, format!("Today is {expected}."));
     }
 
@@ -206,13 +211,29 @@ mod tests {
             &vars(),
         )
         .unwrap();
-        assert_eq!(out, chrono::Local::now().format("%d %b %Y").to_string());
+        assert_eq!(out, ZonedDateTime::now().strftime("%d %b %Y").to_string());
+    }
+
+    /// As C writes them in its own locale, which is what a template was tried with.
+    #[test]
+    fn the_date_and_time_in_words_read_as_c_writes_them() {
+        let at = "2025-07-01T17:30:05+02:00[Europe/Amsterdam]"
+            .parse()
+            .unwrap();
+        for (format, said) in [
+            ("%c", "Tue Jul  1 17:30:05 2025"),
+            ("%x %X", "07/01/25 17:30:05"),
+            ("%r", "05:30:05 PM"),
+            ("%A %-d %B %Y, %H:%M %Z", "Tuesday 1 July 2025, 17:30 CEST"),
+        ] {
+            assert_eq!(strftime(&at, format).unwrap(), said, "{format}");
+        }
     }
 
     #[test]
     fn strftime_now_names_a_format_it_cannot_read_instead_of_panicking() {
         let err = render_chat(
-            "{{ strftime_now('%Q') }}",
+            "{{ strftime_now('%i') }}",
             &msgs(),
             &Default::default(),
             &vars(),

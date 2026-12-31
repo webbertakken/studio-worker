@@ -8,7 +8,7 @@
 
 use std::time::Instant;
 
-use chrono::Utc;
+use jiff::Timestamp;
 
 use crate::job_log::{job_span, TRACE_TARGET};
 use crate::runtime::{
@@ -109,7 +109,7 @@ impl JobRun {
             prompt: self.job.prompt.clone(),
             outcome,
             started_at: self.job.started_at,
-            finished_at: Utc::now(),
+            finished_at: Timestamp::now(),
             source: self.job.source,
         };
         if self.job.source == JobSource::Studio && recent.outcome == JobOutcome::Completed {
@@ -182,7 +182,7 @@ mod tests {
             kind: TaskKind::Image,
             model: "m".into(),
             prompt: "a fox".into(),
-            started_at: Utc::now(),
+            started_at: Timestamp::now(),
             source,
         }
     }

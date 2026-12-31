@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use super::cutoff::{accepted_share, poisson_upper_95, Choice, Evaluation, Split};
@@ -122,8 +122,8 @@ pub struct Report {
     pub languages: Vec<&'static str>,
     pub spellings: BTreeMap<&'static str, Vec<String>>,
     pub negatives: Vec<String>,
-    pub started_at: DateTime<Utc>,
-    pub finished_at: DateTime<Utc>,
+    pub started_at: Timestamp,
+    pub finished_at: Timestamp,
     pub wall_seconds: f64,
     pub choice: Choice,
     pub validation: SplitResult,
@@ -159,8 +159,8 @@ pub struct OwnVoiceReport {
 pub struct Facts<'a> {
     pub id: &'a str,
     pub spec: &'a TrainingSpec,
-    pub started_at: DateTime<Utc>,
-    pub finished_at: DateTime<Utc>,
+    pub started_at: Timestamp,
+    pub finished_at: Timestamp,
     pub evaluation: &'a Evaluation,
     pub choice: &'a Choice,
     pub phonemes: Vec<Phonemes>,
@@ -266,7 +266,7 @@ pub fn build(facts: Facts<'_>) -> Report {
         negatives: spec.negatives.clone(),
         started_at: facts.started_at,
         finished_at: facts.finished_at,
-        wall_seconds: (facts.finished_at - facts.started_at).num_milliseconds() as f64 / 1000.0,
+        wall_seconds: (facts.finished_at - facts.started_at).as_millis() as f64 / 1000.0,
         choice: facts.choice.clone(),
         validation: split_result(e, spec, Split::Validation, index),
         testing: split_result(e, spec, Split::Testing, index),
@@ -387,8 +387,8 @@ pub fn markdown(report: &Report) -> String {
         report.name,
         report.languages.join(", "),
         report.id,
-        report.started_at.to_rfc3339(),
-        report.finished_at.to_rfc3339(),
+        report.started_at,
+        report.finished_at,
         report.wall_seconds / 60.0
     );
     let _ = writeln!(out, "## Result\n");
@@ -559,7 +559,7 @@ mod tests {
             id: "local-1",
             spec: &spec,
             started_at: started,
-            finished_at: started + chrono::Duration::seconds(5400),
+            finished_at: started + jiff::SignedDuration::from_secs(5400),
             evaluation: &e,
             choice: &choice,
             phonemes: vec![Phonemes {

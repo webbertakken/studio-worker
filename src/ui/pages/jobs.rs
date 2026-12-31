@@ -5,8 +5,8 @@
 
 use std::collections::HashMap;
 
-use chrono::{DateTime, TimeZone, Utc};
 use eframe::egui::{self, vec2, Align, CornerRadius, Layout, RichText, Sense, UiBuilder};
+use jiff::{tz::TimeZone, SignedDuration, Timestamp};
 
 use crate::job_log::JobLog;
 use crate::runtime::{CurrentJob, JobOutcome, JobSource, RecentJob, WorkerObservers};
@@ -42,9 +42,9 @@ pub struct JobCard {
     pub prompt: String,
     pub source: JobSource,
     pub state: JobCardState,
-    pub started_at: DateTime<Utc>,
+    pub started_at: Timestamp,
     /// Set on finished jobs only.
-    pub finished_at: Option<DateTime<Utc>>,
+    pub finished_at: Option<Timestamp>,
     pub has_thumbnail: bool,
 }
 
@@ -169,7 +169,7 @@ impl JobsView {
     /// What a job of `card`'s kind on its model usually takes: the median of
     /// the other finished ones listed; `None` for fewer than
     /// [`USUAL_FROM_JOBS`], and for test runs: two of one repository have no length in common.
-    pub fn usual_duration(&self, card: &JobCard) -> Option<chrono::Duration> {
+    pub fn usual_duration(&self, card: &JobCard) -> Option<SignedDuration> {
         if card.kind == TaskKind::Tests {
             return None;
         }
@@ -178,7 +178,7 @@ impl JobsView {
             .iter()
             .filter(|c| c.state == JobCardState::Completed && c.job_id != card.job_id)
             .filter(|c| c.kind == card.kind && c.model == card.model)
-            .filter_map(|c| Some(c.finished_at?.signed_duration_since(c.started_at)))
+            .filter_map(|c| Some(c.finished_at?.duration_since(c.started_at)))
             .collect();
         took.sort_unstable();
         (took.len() >= USUAL_FROM_JOBS).then(|| took[took.len() / 2])
@@ -231,9 +231,9 @@ impl JobCard {
         }
     }
 
-    pub fn elapsed(&self, now: DateTime<Utc>) -> chrono::Duration {
+    pub fn elapsed(&self, now: Timestamp) -> SignedDuration {
         let end = self.finished_at.unwrap_or(now);
-        end.signed_duration_since(self.started_at)
+        end.duration_since(self.started_at)
     }
 
     /// The card's title: the prompt's first line, or `No prompt`.
@@ -260,10 +260,7 @@ impl JobCard {
     }
 
     /// `local · 14:02:11 · 107 ms`; a running job counts up from its start.
-    pub fn when_line<Tz: TimeZone>(&self, now: DateTime<Utc>, tz: &Tz) -> String
-    where
-        Tz::Offset: std::fmt::Display,
-    {
+    pub fn when_line(&self, now: Timestamp, tz: &TimeZone) -> String {
         let at = self.finished_at.unwrap_or(self.started_at);
         let lead = if self.finished_at.is_some() {
             ""
@@ -296,10 +293,7 @@ impl JobCard {
     }
 
     /// The facts the detail pane lists.
-    pub fn facts<Tz: TimeZone>(&self, now: DateTime<Utc>, tz: &Tz) -> Vec<(&'static str, String)>
-    where
-        Tz::Offset: std::fmt::Display,
-    {
+    pub fn facts(&self, now: Timestamp, tz: &TimeZone) -> Vec<(&'static str, String)> {
         let mut facts = vec![
             ("Source", self.source.as_str().to_string()),
             ("Kind", self.kind.as_str().to_string()),
@@ -318,22 +312,17 @@ impl JobCard {
 }
 
 /// Cards grouped under the day they finished (in `tz`), newest day first.
-pub fn group_by_day<'a, Tz: TimeZone>(
+pub fn group_by_day<'a>(
     cards: &[&'a JobCard],
-    now: DateTime<Utc>,
-    tz: &Tz,
-) -> Vec<(String, Vec<&'a JobCard>)>
-where
-    Tz::Offset: std::fmt::Display,
-{
-    let today = now.with_timezone(tz).date_naive();
-    let mut groups: Vec<(chrono::NaiveDate, Vec<&'a JobCard>)> = Vec::new();
+    now: Timestamp,
+    tz: &TimeZone,
+) -> Vec<(String, Vec<&'a JobCard>)> {
+    let today = tz.to_datetime(now).date();
+    let mut groups: Vec<(jiff::civil::Date, Vec<&'a JobCard>)> = Vec::new();
     for card in cards {
-        let day = card
-            .finished_at
-            .unwrap_or(card.started_at)
-            .with_timezone(tz)
-            .date_naive();
+        let day = tz
+            .to_datetime(card.finished_at.unwrap_or(card.started_at))
+            .date();
         match groups.last_mut() {
             Some((d, list)) if *d == day => list.push(card),
             _ => groups.push((day, vec![card])),
@@ -550,7 +539,7 @@ pub struct JobsContext<'a> {
 
 /// Draw the page; answers the new selection when the operator changed it.
 pub fn render(ui: &mut egui::Ui, view: &JobsView, cx: JobsContext<'_>) -> Option<Option<String>> {
-    let now = Utc::now();
+    let now = Timestamp::now();
     let JobsContext {
         thumbnails,
         state,
@@ -635,7 +624,7 @@ fn render_list(
     selected: Option<&str>,
     paused: bool,
     glow: f32,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> Option<String> {
     let p = Palette::of_ui(ui);
     let mut clicked = None;
@@ -701,7 +690,7 @@ fn render_list(
             );
         });
     }
-    for (day, cards) in group_by_day(&history, now, &chrono::Local) {
+    for (day, cards) in group_by_day(&history, now, &TimeZone::system()) {
         ui.add_space(6.0);
         ui.label(RichText::new(day).strong().color(p.muted));
         ui.add_space(2.0);
@@ -756,7 +745,7 @@ fn job_card(
     texture: Option<egui::TextureHandle>,
     selected: Option<&str>,
     glow: f32,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> bool {
     let p = Palette::of_ui(ui);
     let is_selected = selected == Some(card.job_id.as_str());
@@ -829,8 +818,10 @@ fn job_card(
             egui::Label::new(RichText::new(card.kind_line()).monospace().color(p.muted)).truncate(),
         );
         ui.add(
-            egui::Label::new(RichText::new(card.when_line(now, &chrono::Local)).color(p.muted))
-                .truncate(),
+            egui::Label::new(
+                RichText::new(card.when_line(now, &TimeZone::system())).color(p.muted),
+            )
+            .truncate(),
         );
     });
     response.clicked()
@@ -872,7 +863,7 @@ fn render_detail(
     state: &mut JobsState,
     thumbnails: &Thumbnails,
     log: Option<&(String, JobLog)>,
-    now: DateTime<Utc>,
+    now: Timestamp,
     height: f32,
 ) {
     let p = Palette::of_ui(ui);
@@ -1000,9 +991,9 @@ fn detail_image(
     }
 }
 
-fn detail_facts(ui: &mut egui::Ui, card: &JobCard, now: DateTime<Utc>) {
+fn detail_facts(ui: &mut egui::Ui, card: &JobCard, now: Timestamp) {
     widgets::facts(ui, "job-facts", |rows| {
-        for (label, value) in card.facts(now, &chrono::Local) {
+        for (label, value) in card.facts(now, &TimeZone::system()) {
             if label == "Model" {
                 rows.mono(label, &value);
             } else {
@@ -1018,7 +1009,7 @@ fn detail_log(ui: &mut egui::Ui, card: &JobCard, log: Option<&(String, JobLog)>,
         .map(|l| {
             l.lines
                 .iter()
-                .map(|line| LogLine::from_job_line(line, &chrono::Local))
+                .map(|line| LogLine::from_job_line(line, &TimeZone::system()))
                 .collect()
         })
         .unwrap_or_default();
@@ -1096,14 +1087,14 @@ mod tests {
     use crate::runtime::{CurrentJob, JobOutcome, JobSource, RecentJob, WorkerObservers};
 
     fn recent(id: &str, outcome: JobOutcome, source: JobSource, secs_ago: i64) -> RecentJob {
-        let finished = Utc::now() - chrono::Duration::seconds(secs_ago);
+        let finished = Timestamp::now() - SignedDuration::from_secs(secs_ago);
         RecentJob {
             job_id: id.into(),
             kind: TaskKind::Image,
             model: "synthetic".into(),
             prompt: "a red fox\nin snow".into(),
             outcome,
-            started_at: finished - chrono::Duration::milliseconds(107),
+            started_at: finished - SignedDuration::from_millis(107),
             finished_at: finished,
             source,
         }
@@ -1115,7 +1106,7 @@ mod tests {
             kind: TaskKind::Llm,
             model: "qwen".into(),
             prompt: "hi".into(),
-            started_at: Utc::now() - chrono::Duration::seconds(secs_ago),
+            started_at: Timestamp::now() - SignedDuration::from_secs(secs_ago),
             source: JobSource::Lane,
         }
     }
@@ -1161,8 +1152,8 @@ mod tests {
     fn what_is_usual_is_the_median_of_the_same_kind_and_model() {
         let o = WorkerObservers::default();
         let job = |id: &str, took: i64, model: &str, outcome| RecentJob {
-            started_at: Utc::now() - chrono::Duration::seconds(took),
-            finished_at: Utc::now(),
+            started_at: Timestamp::now() - SignedDuration::from_secs(took),
+            finished_at: Timestamp::now(),
             model: model.into(),
             ..recent(id, outcome, JobSource::Studio, 0)
         };
@@ -1181,7 +1172,7 @@ mod tests {
         let view = JobsView::build(&o);
         let usual = |id: &str| {
             view.usual_duration(view.find(id).unwrap())
-                .map(|d| d.num_seconds())
+                .map(|d| d.as_secs())
         };
         assert_eq!(usual("failed"), Some(20));
         assert_eq!(usual("a"), None, "itself aside, two are too few");
@@ -1218,7 +1209,7 @@ mod tests {
         let card = view.find("lent-1").unwrap();
         assert_eq!(card.title(), "vitest");
         assert_eq!(card.kind_line(), "tests \u{00b7} minigames");
-        let facts = card.facts(Utc::now(), &Utc);
+        let facts = card.facts(Timestamp::now(), &TimeZone::UTC);
         assert!(facts.contains(&("Source", "spinner".into())), "{facts:?}");
         assert!(facts.contains(&("Repository", "minigames".into())));
         assert_eq!(view.usual_duration(card), None);
@@ -1292,13 +1283,15 @@ mod tests {
         let card = view.find("local-new").unwrap();
         assert_eq!(card.title(), "a red fox");
         assert_eq!(card.kind_line(), "image \u{00b7} synthetic");
-        let when = card.when_line(Utc::now(), &Utc);
+        let when = card.when_line(Timestamp::now(), &TimeZone::UTC);
         assert!(when.starts_with("local \u{00b7} "), "{when}");
         assert!(when.ends_with(" \u{00b7} 107 ms"), "{when}");
         assert_eq!(card.outcome(), ("Done", Tone::Good));
 
         let run = view.find("run-old").unwrap();
-        assert!(run.when_line(Utc::now(), &Utc).contains("started "));
+        assert!(run
+            .when_line(Timestamp::now(), &TimeZone::UTC)
+            .contains("started "));
         assert_eq!(run.outcome(), ("Running", Tone::Busy));
         assert_eq!(
             view.find("studio-old").unwrap().outcome(),
@@ -1329,7 +1322,7 @@ mod tests {
         let labels = |id: &str| -> Vec<&'static str> {
             view.find(id)
                 .unwrap()
-                .facts(Utc::now(), &Utc)
+                .facts(Timestamp::now(), &TimeZone::UTC)
                 .into_iter()
                 .map(|(l, _)| l)
                 .collect()
@@ -1348,28 +1341,26 @@ mod tests {
     fn history_groups_by_day_newest_first() {
         // A fixed noon: the seeded jobs finished seconds before the real clock, which just after
         // midnight is yesterday.
-        let now = chrono::DateTime::parse_from_rfc3339("2026-10-21T12:00:00Z")
-            .unwrap()
-            .with_timezone(&Utc);
+        let now: Timestamp = "2026-10-21T12:00:00Z".parse().unwrap();
         let mut today = JobsView::build(&seeded()).history;
         for (minutes, card) in today.iter_mut().enumerate() {
-            card.finished_at = Some(now - chrono::Duration::minutes(minutes as i64 + 1));
+            card.finished_at = Some(now - SignedDuration::from_mins(minutes as i64 + 1));
         }
         let mut old = today[0].clone();
         old.job_id = "last-week".into();
-        old.finished_at = Some(now - chrono::Duration::days(8));
+        old.finished_at = Some(now - SignedDuration::from_hours(8 * 24));
         let mut yesterday = today[0].clone();
         yesterday.job_id = "yesterday".into();
-        yesterday.finished_at = Some(now - chrono::Duration::days(1));
+        yesterday.finished_at = Some(now - SignedDuration::from_hours(24));
         today.push(yesterday);
         today.push(old);
         let refs: Vec<&JobCard> = today.iter().collect();
-        let groups = group_by_day(&refs, now, &Utc);
+        let groups = group_by_day(&refs, now, &TimeZone::UTC);
         let labels: Vec<_> = groups.iter().map(|(l, c)| (l.as_str(), c.len())).collect();
         assert_eq!(labels[0], ("Today", 3));
         assert_eq!(labels[1], ("Yesterday", 1));
         assert_eq!(labels[2].1, 1);
-        assert!(group_by_day(&[], now, &Utc).is_empty());
+        assert!(group_by_day(&[], now, &TimeZone::UTC).is_empty());
     }
 
     #[test]
@@ -1457,7 +1448,7 @@ mod tests {
             "local-new".to_string(),
             JobLog {
                 lines: vec![crate::job_log::JobLogLine {
-                    ts: Utc::now(),
+                    ts: Timestamp::now(),
                     level: "info".into(),
                     target: "studio_worker::job".into(),
                     message: "job finished".into(),

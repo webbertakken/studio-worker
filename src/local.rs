@@ -7,7 +7,7 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use chrono::Utc;
+use jiff::Timestamp;
 
 use crate::catalog::Catalog;
 use crate::engine::Engine;
@@ -102,7 +102,7 @@ pub fn deadline_passed(deadline: Option<std::time::Instant>) -> bool {
 pub(crate) fn next_job_id() -> String {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-    format!("local-{}-{n}", Utc::now().timestamp_millis())
+    format!("local-{}-{n}", Timestamp::now().as_millisecond())
 }
 
 /// Run one local image job: resolve the model from `catalog`, dispatch it on
@@ -208,7 +208,7 @@ pub fn chat_on_lane(
                 kind: TaskKind::Llm,
                 model: model.id.clone(),
                 prompt: truncate_prompt(prompt_preview),
-                started_at: Utc::now(),
+                started_at: Timestamp::now(),
                 source: JobSource::Lane,
             },
         );
@@ -299,7 +299,7 @@ pub fn stream_on_lane(
                 kind: TaskKind::Llm,
                 model: model_id.to_string(),
                 prompt: truncate_prompt(prompt_preview),
-                started_at: Utc::now(),
+                started_at: Timestamp::now(),
                 source: JobSource::Lane,
             },
         );
@@ -409,7 +409,7 @@ fn dispatch_and_record(
             kind: task.kind(),
             model: model.id.clone(),
             prompt: truncate_prompt(prompt_preview),
-            started_at: Utc::now(),
+            started_at: Timestamp::now(),
             source: JobSource::Local,
         },
     );

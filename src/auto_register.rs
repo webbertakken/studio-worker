@@ -18,7 +18,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use anyhow::Result;
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use parking_lot::Mutex;
 
 use crate::{
@@ -55,7 +55,7 @@ pub enum RegistrationState {
     Pending {
         request_id: String,
         /// First time we saw this request in the Pending state.
-        since: DateTime<Utc>,
+        since: Timestamp,
     },
     /// `worker_id` + `auth_token` are in config; ready for the
     /// normal heartbeat / claim loops.
@@ -255,13 +255,13 @@ async fn create_request(
 /// request (or a different id), so the UI's "pending since Xs ago"
 /// counts up from the real first sighting instead of resetting every
 /// poll.
-fn pending_since(observers: &SharedRegistration, request_id: &str) -> DateTime<Utc> {
+fn pending_since(observers: &SharedRegistration, request_id: &str) -> Timestamp {
     match &*observers.lock() {
         RegistrationState::Pending {
             request_id: prev,
             since,
         } if prev == request_id => *since,
-        _ => Utc::now(),
+        _ => Timestamp::now(),
     }
 }
 
@@ -424,7 +424,7 @@ mod tests {
     #[test]
     fn pending_since_preserves_the_first_sighting_for_the_same_request() {
         let observers = shared_initial();
-        let first = Utc::now() - chrono::Duration::seconds(90);
+        let first = Timestamp::now() - jiff::SignedDuration::from_secs(90);
         *observers.lock() = RegistrationState::Pending {
             request_id: "rr-1".into(),
             since: first,
@@ -440,7 +440,7 @@ mod tests {
     #[test]
     fn pending_since_starts_fresh_from_non_pending_states() {
         let observers = shared_initial(); // Pristine
-        let before = Utc::now();
+        let before = Timestamp::now();
         let since = pending_since(&observers, "rr-1");
         assert!(since >= before, "a fresh pending starts from ~now");
     }

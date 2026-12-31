@@ -5,8 +5,8 @@ use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
-use chrono::{DateTime, Utc};
 use eframe::egui;
+use jiff::Timestamp;
 use parking_lot::Mutex;
 
 use crate::daemon_link::{perform, Action, Replica};
@@ -17,7 +17,7 @@ use crate::updater::UpdateStatus;
 pub struct Feedback {
     pub text: String,
     pub ok: bool,
-    pub at: DateTime<Utc>,
+    pub at: Timestamp,
 }
 
 /// Runs [`Action`]s on background threads.  Cheap to clone.
@@ -77,7 +77,7 @@ impl ActionRunner {
         *self.feedback.lock() = Some(Feedback {
             text: outcome.unwrap_or_else(|e| e),
             ok,
-            at: Utc::now(),
+            at: Timestamp::now(),
         });
         if let Some(ctx) = self.ctx.lock().as_ref() {
             ctx.request_repaint();

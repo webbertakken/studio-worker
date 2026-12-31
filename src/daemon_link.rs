@@ -775,8 +775,8 @@ mod tests {
                 model: "m".into(),
                 prompt: String::new(),
                 outcome: crate::runtime::JobOutcome::Completed,
-                started_at: chrono::Utc::now(),
-                finished_at: chrono::Utc::now(),
+                started_at: jiff::Timestamp::now(),
+                finished_at: jiff::Timestamp::now(),
                 source: crate::runtime::JobSource::Local,
             });
 

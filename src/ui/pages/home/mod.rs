@@ -9,8 +9,8 @@ mod stage;
 pub mod view;
 mod wall;
 
-use chrono::{DateTime, NaiveDate, Utc};
 use eframe::egui::{self, pos2, vec2, Align, Align2, CornerRadius, Layout, Rect, RichText, Sense};
+use jiff::{civil::Date, tz::TimeZone, Timestamp};
 
 use crate::runtime::JobSource;
 use crate::thumbnail::Thumbnails;
@@ -70,7 +70,7 @@ pub struct HomeState {
     /// before the list and the figures that steer them.
     pointed: Pointed,
     /// The day the arrow keys stand on while the wall has focus.
-    cursor: Option<NaiveDate>,
+    cursor: Option<Date>,
     /// The job on the stage and since when, in egui seconds.
     staged: Option<(String, f64)>,
     last_total: Option<u64>,
@@ -120,13 +120,13 @@ fn on_stage<'a>(jobs: &'a JobsView, pointed: Option<&str>) -> Option<&'a JobCard
 }
 
 /// The newest studio job still listed that finished on `day` of this machine's clock.
-fn job_of_day(jobs: &JobsView, day: NaiveDate) -> Option<&str> {
+fn job_of_day(jobs: &JobsView, day: Date) -> Option<&str> {
     jobs.history
         .iter()
         .filter(|c| c.source == JobSource::Studio)
         .find(|c| {
             c.finished_at
-                .is_some_and(|at| at.with_timezone(&chrono::Local).date_naive() == day)
+                .is_some_and(|at| TimeZone::system().to_datetime(at).date() == day)
         })
         .map(|c| c.job_id.as_str())
 }
@@ -151,7 +151,7 @@ pub fn render(ui: &mut egui::Ui, view: &HomeView, cx: HomeContext<'_>) -> Option
         glow,
         reduce_motion,
     } = cx;
-    let now = Utc::now();
+    let now = Timestamp::now();
     let time = ui.input(|i| i.time);
     textures.retain(jobs.job_ids());
     state.note_total(view.total, time);
@@ -264,7 +264,7 @@ fn last_jobs(
     textures: &mut ThumbnailTextures,
     thumbnails: &Thumbnails,
     pointed: &mut Pointed,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> Option<HomeAction> {
     let p = *Palette::of_ui(ui);
     let mut action = None;
@@ -522,15 +522,16 @@ mod tests {
     use super::*;
     use crate::job_tally::{DayTally, TallySnapshot};
     use crate::runtime::{CurrentJob, JobOutcome, RecentJob, WorkerObservers};
+    use jiff::{SignedDuration, ToSpan};
 
-    fn today() -> NaiveDate {
-        chrono::Local::now().date_naive()
+    fn today() -> Date {
+        jiff::ZonedDateTime::now().date()
     }
 
     /// `n` finished studio jobs, `job-0` the newest; every third one failed.
     fn observers(n: usize, running: usize) -> WorkerObservers {
         let o = WorkerObservers::default();
-        let now = Utc::now();
+        let now = Timestamp::now();
         for i in 0..n {
             o.recent_jobs.lock().push_back(RecentJob {
                 job_id: format!("job-{i}"),
@@ -544,8 +545,8 @@ mod tests {
                 } else {
                     JobOutcome::Completed
                 },
-                started_at: now - chrono::Duration::seconds(i as i64 + 3),
-                finished_at: now - chrono::Duration::seconds(i as i64),
+                started_at: now - SignedDuration::from_secs(i as i64 + 3),
+                finished_at: now - SignedDuration::from_secs(i as i64),
                 source: JobSource::Studio,
             });
         }
@@ -555,7 +556,7 @@ mod tests {
                 kind: TaskKind::Image,
                 model: "m".into(),
                 prompt: "a fox".into(),
-                started_at: now - chrono::Duration::seconds(20 - i as i64),
+                started_at: now - SignedDuration::from_secs(20 - i as i64),
                 source: JobSource::Studio,
             });
         }
@@ -563,8 +564,8 @@ mod tests {
     }
 
     fn busy_tally() -> TallySnapshot {
-        let work = |back: u64, jobs| DayTally {
-            day: today() - chrono::Days::new(back),
+        let work = |back: i64, jobs| DayTally {
+            day: today() - back.days(),
             jobs: counts(&[(TaskKind::Image, jobs), (TaskKind::Llm, 1)]),
             worked_ms: jobs * 9000,
         };
@@ -727,15 +728,14 @@ mod tests {
         let mut local = o.recent_jobs.lock()[0].clone();
         local.job_id = "local".into();
         local.source = JobSource::Local;
-        local.finished_at = Utc::now() + chrono::Duration::milliseconds(1);
-        let day = o.recent_jobs.lock()[0]
-            .finished_at
-            .with_timezone(&chrono::Local)
-            .date_naive();
+        local.finished_at = Timestamp::now() + SignedDuration::from_millis(1);
+        let day = TimeZone::system()
+            .to_datetime(o.recent_jobs.lock()[0].finished_at)
+            .date();
         o.local_jobs.lock().push_front(local);
         let jobs = JobsView::build(&o);
         assert_eq!(job_of_day(&jobs, day), Some("job-0"));
-        assert_eq!(job_of_day(&jobs, day - chrono::Days::new(40)), None);
+        assert_eq!(job_of_day(&jobs, day - 40i64.days()), None);
     }
 
     #[test]

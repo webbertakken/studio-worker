@@ -129,11 +129,11 @@ impl LocalApi {
                 &error("stream_listener_down", "the LAN listener is not up"),
             );
         };
-        let ttl = chrono::Duration::seconds(body.ttl_secs.unwrap_or(DEFAULT_TOKEN_TTL_SECS));
+        let ttl = jiff::SignedDuration::from_secs(body.ttl_secs.unwrap_or(DEFAULT_TOKEN_TTL_SECS));
         let grant = self
             .services
             .voice_tokens
-            .mint(SCOPE, ttl, chrono::Utc::now());
+            .mint(SCOPE, ttl, jiff::Timestamp::now());
         let host = match (self.services.lan_address)() {
             Ok(address) => Some(address.to_string()),
             Err(why) => {
@@ -154,7 +154,7 @@ impl LocalApi {
             200,
             &json!({
                 "token": grant.token,
-                "expiresAt": grant.expires_at.to_rfc3339(),
+                "expiresAt": grant.expires_at.to_string(),
                 "scheme": "https",
                 "host": host,
                 "port": endpoint.port,

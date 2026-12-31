@@ -2,8 +2,8 @@
 //! (the daemon's `/models/:id/{load,unload}`).  Two groups that never
 //! reorder, so a model stays where it is while it loads or unloads.
 
-use chrono::{DateTime, Utc};
 use eframe::egui::{self, vec2, Align, Color32, Layout, RichText};
+use jiff::Timestamp;
 
 use crate::daemon_api::ModelEntry;
 
@@ -93,7 +93,7 @@ pub struct ModelRow {
     pub vram_gb: f32,
     pub state: String,
     pub resident: bool,
-    pub since: Option<DateTime<Utc>>,
+    pub since: Option<Timestamp>,
     pub error: Option<String>,
     pub exclusive_group: Option<String>,
     pub control: RowControl,
@@ -194,7 +194,7 @@ pub fn render(ui: &mut egui::Ui, view: &ModelsView) -> Option<ModelAction> {
         });
         return None;
     }
-    let now = Utc::now();
+    let now = Timestamp::now();
     let mut action = None;
     for (title, rows) in [
         ("KEPT IN MEMORY", &view.kept),
@@ -284,7 +284,7 @@ fn memory_card(ui: &mut egui::Ui, view: &ModelsView) {
     });
 }
 
-fn model_row(ui: &mut egui::Ui, row: &ModelRow, now: DateTime<Utc>) -> Option<ModelAction> {
+fn model_row(ui: &mut egui::Ui, row: &ModelRow, now: Timestamp) -> Option<ModelAction> {
     let p = Palette::of_ui(ui);
     let mut action = None;
     widgets::card(ui, |ui| {
@@ -375,7 +375,7 @@ mod tests {
             exclusive_group: Some("stt".into()),
             state: state.into(),
             resident: state == "loaded",
-            since: Some(Utc::now()),
+            since: Some(Timestamp::now()),
             error: (state == "failed").then(|| "out of memory".to_string()),
             loadable,
         }

@@ -13,7 +13,7 @@ use std::collections::VecDeque;
 use std::fmt::Write as _;
 use std::sync::{Arc, OnceLock};
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use tracing::field::{Field, Visit};
@@ -40,7 +40,7 @@ pub const JOB_LOG_LINE_CHARS: usize = 2_000;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct JobLogLine {
-    pub ts: DateTime<Utc>,
+    pub ts: Timestamp,
     pub level: String,
     pub target: String,
     pub message: String,
@@ -262,7 +262,7 @@ where
             message.push('…');
         }
         self.ring.push(crate::types::LogEntry {
-            ts: Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+            ts: crate::moment::to_the_millisecond(Timestamp::now()),
             level: meta.level().as_str().to_ascii_lowercase(),
             category: target
                 .strip_prefix("studio_worker::")
@@ -311,7 +311,7 @@ where
         self.store.push(
             &job_id,
             JobLogLine {
-                ts: Utc::now(),
+                ts: Timestamp::now(),
                 level: meta.level().as_str().to_ascii_lowercase(),
                 target: meta.target().to_string(),
                 message: fields.rendered(),
@@ -327,7 +327,7 @@ mod tests {
 
     fn line(message: &str) -> JobLogLine {
         JobLogLine {
-            ts: Utc::now(),
+            ts: Timestamp::now(),
             level: "info".into(),
             target: "t".into(),
             message: message.into(),

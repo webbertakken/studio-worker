@@ -16,10 +16,6 @@
 [advisories]
 ignore = [
     "RUSTSEC-2024-0436", # paste          — candle/gemm build macro (image-candle)
-    # chrono is declared unmaintained (no patched version; the advisory
-    # suggests jiff or time).  Only we use it: timestamps in job records,
-    # logs and the UI.  Drop this when we move off it.
-    "RUSTSEC-2026-0543", # chrono         — unmaintained (ours)
     # fxhash is unmaintained.  tokenizers 1.0 reaches it through tk-encode → ptr_hash
     # (image-candle, opt-in, not shipped); no tokenizers release avoids it.
     # Drop this when ptr_hash moves off fxhash.

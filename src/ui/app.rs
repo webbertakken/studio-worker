@@ -72,11 +72,11 @@ fn log_tray_variant_change(from: TrayVariant, to: TrayVariant) {
 
 /// The tray's colour and words: what the header's pulse says ([`TrayFace::of`]).
 pub fn tray_face_for(link: &LinkState, replica: &Replica) -> TrayFace {
-    TrayFace::of(&pulse_of(link, replica, chrono::Utc::now()))
+    TrayFace::of(&pulse_of(link, replica, jiff::Timestamp::now()))
 }
 
 /// The pulse the header shows, from the replica.
-pub fn pulse_of(link: &LinkState, replica: &Replica, now: chrono::DateTime<chrono::Utc>) -> Pulse {
+pub fn pulse_of(link: &LinkState, replica: &Replica, now: jiff::Timestamp) -> Pulse {
     let registration = replica.registration.lock().clone();
     let session = replica.observers.session_state.lock().clone();
     let active = replica.observers.active_jobs.lock().clone();
@@ -137,7 +137,7 @@ pub struct App {
     /// rather than ring length means a saturated, capped
     /// `recent_jobs` ring (whose length pins at `RECENT_JOBS_CAP`)
     /// can't make new arrivals invisible.
-    last_notified: Option<(String, chrono::DateTime<chrono::Utc>)>,
+    last_notified: Option<(String, jiff::Timestamp)>,
     notifier: Box<dyn Notifier + Send + Sync>,
     /// The window's own preferences, stored in `ui.toml`.
     prefs: UiPrefs,
@@ -295,7 +295,7 @@ impl App {
             self.page = page;
         }
         let link = self.deps.replica.link.lock().clone();
-        let pulse = pulse_of(&link, &self.deps.replica, chrono::Utc::now());
+        let pulse = pulse_of(&link, &self.deps.replica, jiff::Timestamp::now());
         let glow = theme::breath(ui.input(|i| i.time), self.prefs.reduce_motion);
         let p = *Palette::of_ui(ui);
         let chrome_frame = egui::Frame::new().fill(p.chrome);
@@ -504,7 +504,7 @@ impl App {
             jobs: &jobs,
             registration: &registration,
             paused: replica.paused.load(Ordering::SeqCst),
-            today: chrono::Local::now().date_naive(),
+            today: jiff::ZonedDateTime::now().date(),
         });
         let action = home_page::render(
             ui,
@@ -927,7 +927,7 @@ mod tests {
                 kind: crate::types::TaskKind::Llm,
                 model: "m".into(),
                 prompt: String::new(),
-                started_at: chrono::Utc::now(),
+                started_at: jiff::Timestamp::now(),
                 source: crate::runtime::JobSource::Lane,
             });
         let link = LinkState::Connected {
@@ -999,7 +999,7 @@ mod tests {
 
     /// A replica with a running job, a finished one and a loaded model.
     fn seed(replica: &Replica) {
-        let now = chrono::Utc::now();
+        let now = jiff::Timestamp::now();
         replica
             .observers
             .active_jobs
@@ -1022,7 +1022,7 @@ mod tests {
         connected(&deps);
         seed(&deps.replica);
         let link = deps.replica.link.lock().clone();
-        let pulse = pulse_of(&link, &deps.replica, chrono::Utc::now());
+        let pulse = pulse_of(&link, &deps.replica, jiff::Timestamp::now());
         assert!(pulse.activity.glows());
         assert!(pulse.can_pause);
     }
@@ -1102,7 +1102,7 @@ mod tests {
     }
 
     fn completed_recent_job(id: &str) -> crate::runtime::RecentJob {
-        let now = chrono::Utc::now();
+        let now = jiff::Timestamp::now();
         crate::runtime::RecentJob {
             job_id: id.into(),
             kind: crate::types::TaskKind::Image,

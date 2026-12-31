@@ -248,7 +248,7 @@ mod tests {
     use crate::config::Config;
     use crate::runtime::{CurrentJob, JobOutcome, JobSource, RecentJob};
     use crate::types::TaskKind;
-    use chrono::Utc;
+    use jiff::Timestamp;
 
     fn control_in(dir: &std::path::Path) -> DaemonControl {
         let cfg = Config {
@@ -273,7 +273,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let control = control_in(dir.path());
         let observers = WorkerObservers::default();
-        let now = Utc::now();
+        let now = Timestamp::now();
         observers.active_jobs.lock().push(CurrentJob {
             job_id: "run-1".into(),
             kind: TaskKind::Llm,

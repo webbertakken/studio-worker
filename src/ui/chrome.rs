@@ -6,6 +6,7 @@ use eframe::egui::{
     self, vec2, Align, CornerRadius, Key, KeyboardShortcut, Layout, Modifiers, RichText, Sense,
     UiBuilder,
 };
+use jiff::tz::TimeZone;
 
 use super::actions::Feedback;
 use super::app_icon;
@@ -290,7 +291,7 @@ pub fn status_bar(
         ui.add_space(STATUS_GAP);
         ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
-            let said = feedback.map(|f| feedback_line(f, &chrono::Local));
+            let said = feedback.map(|f| feedback_line(f, &TimeZone::system()));
             let font = egui::TextStyle::Small.resolve(ui.style());
             let width = said.as_ref().map_or(0.0, |(text, tone)| {
                 let galley = ui.painter();
@@ -330,10 +331,7 @@ fn link_room(room: f32, said: f32) -> f32 {
 }
 
 /// `12:03:04 · paused`, red when the action failed.
-pub fn feedback_line<Tz: chrono::TimeZone>(f: &Feedback, tz: &Tz) -> (String, Tone)
-where
-    Tz::Offset: std::fmt::Display,
-{
+pub fn feedback_line(f: &Feedback, tz: &TimeZone) -> (String, Tone) {
     let tone = if f.ok { Tone::Neutral } else { Tone::Bad };
     (
         format!("{} \u{00b7} {}", super::format::clock(f.at, tz), f.text),
@@ -348,7 +346,7 @@ mod tests {
     use crate::auto_register::RegistrationState;
     use crate::daemon_link::LinkState;
     use crate::runtime::SessionState;
-    use chrono::{TimeZone, Utc};
+    use jiff::Timestamp;
 
     #[test]
     fn every_page_has_its_own_icon() {
@@ -362,18 +360,18 @@ mod tests {
 
     #[test]
     fn feedback_reads_time_and_text_and_turns_red_on_failure() {
-        let at = Utc.with_ymd_and_hms(2026, 1, 2, 3, 4, 5).unwrap();
+        let at = "2026-01-02T03:04:05Z".parse::<Timestamp>().unwrap();
         let ok = Feedback {
             text: "paused".into(),
             ok: true,
             at,
         };
         assert_eq!(
-            feedback_line(&ok, &Utc),
+            feedback_line(&ok, &TimeZone::UTC),
             ("03:04:05 \u{00b7} paused".into(), Tone::Neutral)
         );
         let failed = Feedback { ok: false, ..ok };
-        assert_eq!(feedback_line(&failed, &Utc).1, Tone::Bad);
+        assert_eq!(feedback_line(&failed, &TimeZone::UTC).1, Tone::Bad);
     }
 
     #[test]
@@ -427,12 +425,12 @@ mod tests {
             active: &[],
             models: &[],
             vram_total_gb: 0.0,
-            now: Utc::now(),
+            now: Timestamp::now(),
         });
         let feedback = Feedback {
             text: "daemon not reachable".into(),
             ok: false,
-            at: Utc::now(),
+            at: Timestamp::now(),
         };
         for page in Page::ALL {
             egui::__run_test_ui(|ui| {
