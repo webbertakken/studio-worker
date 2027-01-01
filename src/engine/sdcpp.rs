@@ -925,6 +925,9 @@ fn warm_start_args(load_args: &[OsString], source: &ModelSource) -> Vec<OsString
         args.push("--sampling-method".into());
         args.push(method.into());
     }
+    // `sd-server` searches this folder, whole, for every picture; by default, the daemon's own.
+    args.push("--lora-model-dir".into());
+    args.push("".into());
     args
 }
 

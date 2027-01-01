@@ -305,6 +305,8 @@ either is left out. The same job with the same seed gives the same pixels on bot
   `sd-cli` would get (model files, `--diffusion-fa`, `--mmap`, `--offload-to-cpu`, `--max-vram`,
   `--model-args`, `--flow-shift`) and the model's defaults (`--cfg-scale`, `--steps`, `-W`, `-H`,
   `--sampling-method`). The port is a free loopback port; a failed start retries once on another.
+- `--lora-model-dir` is empty: `sd-server` searches that folder, with everything under it, for every picture, and
+  without the flag it is the folder the daemon was started in. From a home folder that took over 300 s.
 - Ready: `GET /v1/models` every 250 ms until `200`; the child exiting (its last stderr lines are
   the error) or 180 s passing fails the start.
 - Generate: `POST /sdcpp/v1/img_gen` with the prompt, size, seed, negative prompt, steps, sampler and
