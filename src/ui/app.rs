@@ -19,8 +19,8 @@ use crate::{
 
 use super::{
     actions::ActionRunner,
-    ask::{self, Ask},
     chrome,
+    error_notice::{self, ErrorNotice},
     first_frame::FirstFrame,
     meters::{self, watch::Watch},
     notifier::{decide, NotificationPrefs, Notifier, NotifyDecision},
@@ -115,7 +115,7 @@ pub struct AppDeps {
     /// How busy this computer is.
     pub meters: Watch,
     /// Whether the person decides about error reports: nothing in the environment did.
-    pub asks_about_errors: bool,
+    pub person_decides_on_errors: bool,
 }
 
 /// Installs (`auto_start`) or removes the tray UI's login entry, under the saved memory ceiling.
@@ -130,8 +130,8 @@ pub struct App {
     config_draft: ConfigDraft,
     lending_card: LendingCard,
     pending_save: PendingSave,
-    /// The question about error reports, while nobody answered it.
-    ask: Arc<Mutex<Ask>>,
+    /// The notice about error reports, while nobody answered it.
+    error_notice: Arc<Mutex<ErrorNotice>>,
     log_filter: LogFilter,
     home: HomeState,
     jobs: JobsState,
@@ -180,7 +180,7 @@ impl App {
             config_draft,
             lending_card: LendingCard::default(),
             pending_save: Arc::default(),
-            ask: Arc::default(),
+            error_notice: Arc::default(),
             log_filter: LogFilter::default(),
             home: HomeState::default(),
             jobs: JobsState::default(),
@@ -334,7 +334,7 @@ impl App {
                 let meters = meters::meters(readings.as_ref());
                 chrome::status_bar(ui, &link.summary(), feedback.as_ref(), &meters);
             });
-        self.ask_about_errors(ui, &link, &p);
+        self.show_error_notice(ui, &p);
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::new()
@@ -353,22 +353,39 @@ impl App {
         ctx.request_repaint_after(frame);
     }
 
-    /// Ask once whether errors may be told to the makers, above whatever page is open.
-    fn ask_about_errors(&mut self, ui: &mut egui::Ui, link: &LinkState, p: &Palette) {
+    /// Whether nobody answered the notice about error reports yet, as far as the daemon knows.
+    fn is_error_notice_due(&self) -> bool {
         let replica = &self.deps.replica;
+        let has_config = replica.link.lock().is_connected() && replica.status.lock().is_some();
         let answer = replica.cfg.lock().report_errors;
-        let has_config = link.is_connected() && replica.status.lock().is_some();
-        if !ask::is_due(has_config, answer, self.deps.asks_about_errors) {
+        error_notice::is_due(has_config, answer, self.deps.person_decides_on_errors)
+    }
+
+    /// Say once by a desktop notification that errors are told: the window may be out of sight.
+    fn notify_of_error_reports(&mut self) {
+        if self.prefs.told_of_error_reports || !self.is_error_notice_due() {
             return;
         }
-        let state = self.ask.lock().clone();
+        self.notifier
+            .show(error_notice::TITLE, &error_notice::notification());
+        self.prefs.told_of_error_reports = true;
+        // A failed save is logged; it is said again at the next start.
+        let _ = prefs::save(&self.prefs_path, &self.prefs);
+    }
+
+    /// Say that errors are told to the makers, above whatever page is open.
+    fn show_error_notice(&mut self, ui: &mut egui::Ui, p: &Palette) {
+        if !self.is_error_notice_due() {
+            return;
+        }
+        let state = self.error_notice.lock().clone();
         let frame = egui::Frame::new().fill(p.page).inner_margin(egui::Margin {
             left: 20,
             right: 20,
             top: 20,
             bottom: 0,
         });
-        let pressed = egui::Panel::top("ask")
+        let pressed = egui::Panel::top("error notice")
             .resizable(false)
             .show_separator_line(false)
             .frame(frame)
@@ -377,7 +394,7 @@ impl App {
                 let width = (ui.available_width() - SCROLL_BAR_ROOM).min(READING_WIDTH);
                 ui.scope(|ui| {
                     ui.set_max_width(width);
-                    ask::render(ui, &state)
+                    error_notice::render(ui, &state)
                 })
                 .inner
             })
@@ -390,19 +407,19 @@ impl App {
     /// Hand the person's answer to the daemon, which keeps it.  What they are editing on the Config
     /// page stays as it is.
     fn answer_about_errors(&mut self, yes: bool) {
-        *self.ask.lock() = Ask::Saving;
-        let (ask, cfg) = (self.ask.clone(), self.deps.replica.cfg.clone());
+        *self.error_notice.lock() = ErrorNotice::Saving;
+        let (notice, cfg) = (self.error_notice.clone(), self.deps.replica.cfg.clone());
         let path = self.deps.config_path.clone();
         let mut edit = EditableConfig::from_config(&cfg.lock());
         edit.report_errors = Some(yes);
         std::thread::spawn(move || {
-            *ask.lock() = match crate::daemon_link::save_config(&path, &edit) {
+            *notice.lock() = match crate::daemon_link::save_config(&path, &edit) {
                 Ok(saved) => {
                     saved.apply_to(&mut cfg.lock());
                     crate::error_reports::turn(saved.report_errors);
-                    Ask::Open
+                    ErrorNotice::Open
                 }
-                Err(why) => Ask::NotSaved(why),
+                Err(why) => ErrorNotice::NotSaved(why),
             };
         });
     }
@@ -475,6 +492,7 @@ impl App {
         }
 
         self.drain_notifications();
+        self.notify_of_error_reports();
         self.refresh_tray();
         self.take_save_result();
 
@@ -789,7 +807,7 @@ mod tests {
             replica,
             start_minimised: true,
             login_entry: Arc::new(|_: &EditableConfig| {}),
-            asks_about_errors: true,
+            person_decides_on_errors: true,
             config_path,
             meters: Watch::that_says(Readings::default()),
         }
@@ -1159,37 +1177,41 @@ mod tests {
         connected(&app.deps);
     }
 
-    const QUESTION: &str = "Tell the makers when something breaks?";
-
     #[test]
-    fn every_page_asks_once_about_error_reports() {
+    fn every_page_says_that_errors_are_told_until_somebody_answered() {
         let deps = mock_deps();
         let mut app = App::new(deps);
         assert!(
-            !texts(&mut app).contains(QUESTION),
+            !texts(&mut app).contains(error_notice::TITLE),
             "no daemon to keep the answer"
         );
         connected(&app.deps);
-        assert!(!texts(&mut app).contains(QUESTION), "it said nothing yet");
+        assert!(
+            !texts(&mut app).contains(error_notice::TITLE),
+            "it said nothing yet"
+        );
         informed(&app);
         for page in Page::ALL {
             app.page = page;
-            assert!(texts(&mut app).contains(QUESTION), "{page:?}");
+            assert!(texts(&mut app).contains(error_notice::TITLE), "{page:?}");
         }
-        app.deps.asks_about_errors = false;
+        app.deps.person_decides_on_errors = false;
         assert!(
-            !texts(&mut app).contains(QUESTION),
+            !texts(&mut app).contains(error_notice::TITLE),
             "the environment answered"
         );
-        app.deps.asks_about_errors = true;
+        app.deps.person_decides_on_errors = true;
         app.deps.replica.cfg.lock().report_errors = Some(false);
-        assert!(!texts(&mut app).contains(QUESTION), "a no is an answer");
+        assert!(
+            !texts(&mut app).contains(error_notice::TITLE),
+            "a no is an answer"
+        );
     }
 
     fn answered(app: &mut App, yes: bool) {
         app.answer_about_errors(yes);
         let since = std::time::Instant::now();
-        while *app.ask.lock() == Ask::Saving {
+        while *app.error_notice.lock() == ErrorNotice::Saving {
             assert!(since.elapsed() < Duration::from_secs(30), "no answer");
             std::thread::sleep(Duration::from_millis(5));
         }
@@ -1214,14 +1236,14 @@ mod tests {
     }
 
     #[test]
-    fn an_answer_that_was_not_kept_is_asked_again() {
+    fn the_notice_stays_when_the_answer_was_not_kept() {
         let mut app = App::new(mock_deps());
         informed(&app);
         answered(&mut app, true);
-        assert!(matches!(*app.ask.lock(), Ask::NotSaved(_)));
+        assert!(matches!(*app.error_notice.lock(), ErrorNotice::NotSaved(_)));
         let said = texts(&mut app);
         assert!(
-            said.contains(QUESTION) && said.contains("Not saved: "),
+            said.contains(error_notice::TITLE) && said.contains("Not saved: "),
             "{said}"
         );
     }
@@ -1302,6 +1324,48 @@ mod tests {
             on_failure: true,
         });
         (app, captured)
+    }
+
+    #[test]
+    fn a_desktop_notification_says_once_that_errors_are_told() {
+        let dir = tempfile::tempdir().unwrap();
+        let start = || {
+            app_with_capturing_notifier(AppDeps {
+                config_path: dir.path().join("config.toml"),
+                ..mock_deps()
+            })
+        };
+        let (mut app, captured) = start();
+        app.notify_of_error_reports();
+        assert!(captured.lock().is_empty(), "the daemon said nothing yet");
+        informed(&app);
+        app.notify_of_error_reports();
+        app.notify_of_error_reports();
+        assert_eq!(
+            *captured.lock(),
+            [(
+                error_notice::TITLE.to_string(),
+                error_notice::notification()
+            )]
+        );
+
+        let (mut again, captured) = start();
+        informed(&again);
+        again.notify_of_error_reports();
+        assert!(captured.lock().is_empty(), "it was said before");
+    }
+
+    #[test]
+    fn whoever_answered_gets_no_desktop_notification() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, captured) = app_with_capturing_notifier(AppDeps {
+            config_path: dir.path().join("config.toml"),
+            ..mock_deps()
+        });
+        informed(&app);
+        app.deps.replica.cfg.lock().report_errors = Some(false);
+        app.notify_of_error_reports();
+        assert!(captured.lock().is_empty());
     }
 
     #[test]

@@ -7,14 +7,20 @@ What a worker tells its makers when something breaks, and who decides about it.
 
 ## Who decides
 
-- The tray UI asks once, above whatever page is open. Nothing is sent before somebody said yes.
-- **Config > When something breaks** changes the answer at any time (`report_errors` in `config.toml`).
+- The worker sends from its first start, until somebody turns it off.
+- It says so, and how to turn it off, as long as nobody answered:
+  - `studio-worker setup` prints it, which every installer runs last;
+  - the tray UI has a notice above whatever page is open, with **OK** and **Turn it off**;
+  - one desktop notification tells who has the window out of sight;
+  - each process writes it in its log (`op="notice"`), for a worker without a window.
+- **Config > When something breaks** changes it at any time (`report_errors` in `config.toml`).
+- Whoever said no before stays at no. A `config.toml` that cannot be read counts as a no.
 - The environment overrules both, for the daemon and the tray UI alike:
 
 | Variable                 | What happens                                           |
 | ------------------------ | ------------------------------------------------------ |
-| `REFLEX_TELEMETRY=1`     | sent, and nobody is asked: for a machine of the makers |
-| `REFLEX_TELEMETRY=0`     | never sent, and nobody is asked                        |
+| `REFLEX_TELEMETRY=1`     | sent, without a notice: for a machine of the makers    |
+| `REFLEX_TELEMETRY=0`     | never sent, without a notice                           |
 | `DO_NOT_TRACK=1`         | the same                                               |
 | `REFLEX_TELEMETRY=print` | written on the error output instead of sent            |
 

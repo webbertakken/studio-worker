@@ -442,7 +442,7 @@ Independent of the studio-bound log shipping (flow 8).
 
 [`src/error_reports.rs`](../../src/error_reports.rs): `main` starts Reflex with the person's answer
 from `config.toml` before the subscriber; `error!` events, panics and `JobRun::finish` feed it, and
-a thread of its own posts.  The answer given in the tray UI goes to the daemon by
+a thread of its own posts.  Without an answer errors are told, and the worker says so.  The answer given in the tray UI goes to the daemon by
 `PUT /daemon/config`, which turns both processes ([error reports](../operations/error-reports.md)).
 
 ---

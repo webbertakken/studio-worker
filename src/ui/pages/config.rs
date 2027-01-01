@@ -249,10 +249,10 @@ fn worker_sections(ui: &mut egui::Ui, draft: &mut ConfigDraft) {
     });
 }
 
-/// The person's answer to the question of `ui::ask`, and where they change it.
+/// The switch of the notice in `ui::error_notice`, for later.
 fn error_reports_section(ui: &mut egui::Ui, answer: &mut Option<bool>) {
     section(ui, "WHEN SOMETHING BREAKS", "", |ui| {
-        let mut tells = answer.unwrap_or(false);
+        let mut tells = crate::error_reports::is_allowed(*answer);
         let before = tells;
         labeled_bool(ui, "Tell the makers", &mut tells);
         if tells != before {

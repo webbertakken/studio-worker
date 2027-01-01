@@ -20,10 +20,9 @@ fn main() -> Result<()> {
     #[cfg(windows)]
     let left_console = cli_args.command == cli::Command::Ui && studio_worker::console::leave_own();
 
-    // The person's answer to the one question of the tray UI, and nothing is told without it.
+    // Errors are told until the person turned that off, which no unreadable config may undo.
     let answer = config::resolve_path(cli_args.config.as_deref())
-        .ok()
-        .and_then(|path| config::peek(&path).report_errors);
+        .map_or(Some(false), |path| error_reports::answer_in(&path));
     let reflex = error_reports::start(answer);
 
     // Install the tracing subscriber first so that the telemetry init
@@ -43,6 +42,7 @@ fn main() -> Result<()> {
         .with(studio_worker::job_log::JobLogLayer::global())
         .with(studio_worker::job_log::WorkerLogLayer::global())
         .init();
+    error_reports::say_so(answer);
 
     #[cfg(windows)]
     if left_console {
