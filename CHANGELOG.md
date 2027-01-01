@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.95](https://github.com/webbertakken/studio-worker/compare/studio-worker-v0.4.94...studio-worker-v0.4.95) (2027-01-01)
+
+
+### Features
+
+* tell the studio what this computer lends ([#467](https://github.com/webbertakken/studio-worker/issues/467)) ([6563d55](https://github.com/webbertakken/studio-worker/commit/6563d55599865eec42ad9ad78bbf465aeaf655ef))
+
 ## [0.4.94](https://github.com/webbertakken/studio-worker/compare/studio-worker-v0.4.93...studio-worker-v0.4.94) (2027-01-01)
 
 
