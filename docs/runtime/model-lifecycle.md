@@ -168,3 +168,4 @@ with an in-process loader).  See [daemon and tray UI](daemon-and-tray.md).
 
 Every transition and every refusal logs one line under target `studio_worker::lifecycle` with
 `op` (`load`, `unload`, `admit`, `restore`), `model`, `from`, `to`, and on failure `error`.
+A load that fails is logged at error level, so [error reports](../operations/error-reports.md) tell it.

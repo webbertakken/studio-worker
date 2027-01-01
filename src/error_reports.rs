@@ -11,6 +11,7 @@ use reflex_telemetry::{Answer, Reflex, Settings, Surroundings, Vocabulary};
 use tracing_subscriber::filter::filter_fn;
 use tracing_subscriber::Layer;
 
+use crate::llama_process::LIBRARY_TRACE_TARGET;
 use crate::runtime::JobOutcome;
 use crate::types::TaskKind;
 
@@ -92,15 +93,16 @@ fn reflex() -> &'static Reflex {
         .unwrap_or_else(|| SILENT.get_or_init(Reflex::silent))
 }
 
-/// Tells every `tracing::error!`, except on the bare `studio_worker` target: `runtime::push_log`
-/// repeats there what [`job_ended`] and [`update_failed`] tell with a better step.
+/// Tells every `tracing::error!`, except those that repeat what is told with a better step: on the
+/// bare `studio_worker` target `runtime::push_log` repeats [`job_ended`] and [`update_failed`], and
+/// a library's line of a llama process belongs to a request that tells itself when it fails.
 pub fn layer<S>(reflex: &Reflex) -> impl Layer<S>
 where
     S: tracing::Subscriber + for<'a> tracing_subscriber::registry::LookupSpan<'a>,
 {
-    reflex
-        .layer()
-        .with_filter(filter_fn(|event| event.target() != "studio_worker"))
+    reflex.layer().with_filter(filter_fn(|event| {
+        !["studio_worker", LIBRARY_TRACE_TARGET].contains(&event.target())
+    }))
 }
 
 /// Whether the person is the one to answer: nothing in the environment has done so.
@@ -151,15 +153,15 @@ pub fn before_exit() {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use reflex_telemetry::Cause;
     use std::sync::mpsc::{channel, Receiver};
     use tracing_subscriber::layer::SubscriberExt as _;
 
-    const SOON: Duration = Duration::from_secs(10);
+    pub(crate) const SOON: Duration = Duration::from_secs(10);
 
-    fn heard() -> (Reflex, Receiver<serde_json::Value>) {
+    pub(crate) fn heard() -> (Reflex, Receiver<serde_json::Value>) {
         let (posts, posted) = channel();
         let reflex = Reflex::start(Settings {
             version: "1.2.3".into(),

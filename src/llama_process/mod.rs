@@ -24,6 +24,9 @@ use tracing::{debug, error, info, trace, warn};
 
 /// Tracing target of the daemon's side of every llama process.
 pub const TRACE_TARGET: &str = "studio_worker::llama_process";
+/// Tracing target of the lines that a library, such as llama.cpp, wrote in a llama process.  Error
+/// reports leave them out: the request they belong to tells whether something broke.
+pub const LIBRARY_TRACE_TARGET: &str = "studio_worker::llama_process::library";
 /// The hidden subcommand a llama process runs.
 pub const SERVE_COMMAND: &str = "llama-serve";
 /// How long a cancelled request may take to answer before its process is killed.  A decode step
@@ -580,14 +583,23 @@ fn kind_of(message: &FromProcess) -> &'static str {
     }
 }
 
-/// Log one tracing event of the process at its own level.
+/// Log one tracing event of the process at its own level, the worker's own apart from a library's.
 fn log_from_process(model: &str, level: &str, source: &str, message: &str) {
-    match level {
-        "ERROR" => error!(target: TRACE_TARGET, model, source, "{message}"),
-        "WARN" => warn!(target: TRACE_TARGET, model, source, "{message}"),
-        "INFO" => info!(target: TRACE_TARGET, model, source, "{message}"),
-        "DEBUG" => debug!(target: TRACE_TARGET, model, source, "{message}"),
-        _ => trace!(target: TRACE_TARGET, model, source, "{message}"),
+    macro_rules! pass_on {
+        ($target:expr) => {
+            match level {
+                "ERROR" => error!(target: $target, model, source, "{message}"),
+                "WARN" => warn!(target: $target, model, source, "{message}"),
+                "INFO" => info!(target: $target, model, source, "{message}"),
+                "DEBUG" => debug!(target: $target, model, source, "{message}"),
+                _ => trace!(target: $target, model, source, "{message}"),
+            }
+        };
+    }
+    if source.starts_with("studio_worker") {
+        pass_on!(TRACE_TARGET);
+    } else {
+        pass_on!(LIBRARY_TRACE_TARGET);
     }
 }
 

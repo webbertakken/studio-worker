@@ -594,14 +594,16 @@ impl ModelHost {
                 to = to.name(),
                 "model state changed"
             ),
-            Some(error) => tracing::warn!(
+            // An error, for error reports to hear of it: no job tells of a failed load.  The
+            // message is too short to be told in the place of the reason.
+            Some(error) => tracing::error!(
                 target: TRACE_TARGET,
                 op,
                 model = id,
                 from = from.name(),
                 to = to.name(),
                 error,
-                "model state changed"
+                "load failed"
             ),
         }
         let status = self.status_locked(entries, id);
@@ -920,6 +922,30 @@ mod tests {
             Err(HostError::UnknownModel(_))
         ));
         assert!(matches!(f.host.load("off"), Err(HostError::Disabled(id)) if id == "off"));
+    }
+
+    #[test]
+    fn a_failed_load_is_told_to_the_error_reports_with_its_reason() {
+        use crate::error_reports::tests::{heard, SOON};
+        use tracing_subscriber::layer::SubscriberExt as _;
+        let (reflex, posted) = heard();
+        let runtime = FakeRuntime::held();
+        let f = fixture(vec![model("a", 1.0, None)], 20.0, runtime.clone());
+        f.host.load("a").unwrap();
+
+        // The load ends on this thread, where the reports are heard.
+        let subscriber = tracing_subscriber::registry().with(crate::error_reports::layer(&reflex));
+        tracing::subscriber::with_default(subscriber, || {
+            let error = anyhow::anyhow!("loading model a from /home/anna/a.gguf: null result");
+            f.host.finish_load("a", Err(error));
+        });
+        runtime.release();
+        assert!(reflex.end(SOON));
+
+        let message = posted.try_recv().unwrap();
+        assert_eq!(message["errors"][0]["step"], "lifecycle load");
+        assert_eq!(message["errors"][0]["words"], "loading model [id] from");
+        assert!(!message.to_string().contains("anna"));
     }
 
     #[test]

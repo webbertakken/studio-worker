@@ -47,7 +47,10 @@ Reflex drops the IP address before it writes anything down.
 
 ## Which errors
 
-- Every `tracing::error!`, every panic, every failed job and every update that could not be installed.
+- Every `tracing::error!`, every panic, every failed job, every model that could not be loaded and every update
+  that could not be installed.
+- Not the lines that llama.cpp and ggml write in a [llama process](../engines/llama.md#llama-process): they are
+  logged, and the job or the load they belong to is told when it fails.
 - Of a lent test run only that it ran: what fails there is the test's.
 - What the person or their computer brought about, such as a full disk, a network that is away or a cancelled job, is
   counted and makes no work for the makers (`"owner": "user"`).

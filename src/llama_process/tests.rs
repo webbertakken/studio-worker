@@ -174,6 +174,52 @@ read -r rest"#,
     assert!(chat(&mut process).is_ok(), "the next request is served");
 }
 
+#[cfg(unix)]
+#[test]
+fn a_librarys_error_line_is_left_out_of_the_error_reports() {
+    use crate::error_reports::tests::{heard, SOON};
+    use tracing_subscriber::layer::SubscriberExt as _;
+    let (reflex, posted) = heard();
+    let dir = tempfile::tempdir().unwrap();
+    let program = fake(
+        dir.path(),
+        r#"read -r chat
+printf '%s\n' '{"type":"log","level":"ERROR","target":"llama-cpp-2","message":"failed to load model"}'
+printf '%s\n' '{"type":"log","level":"ERROR","target":"studio_worker::engine::llama","message":"initialising llama backend"}'
+printf '%s\n' '{"type":"done","completion":{}}'
+read -r rest"#,
+    );
+    let subscriber = tracing_subscriber::registry().with(crate::error_reports::layer(&reflex));
+    tracing::subscriber::with_default(subscriber, || {
+        chat(&mut start(&program)).unwrap();
+    });
+    assert!(reflex.end(SOON));
+
+    let message = posted.try_recv().unwrap();
+    let errors = message["errors"].as_array().unwrap();
+    assert_eq!(errors.len(), 1, "our own line alone: {message}");
+    assert_eq!(errors[0]["words"], "initialising llama backend");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_librarys_error_line_stays_an_error_in_the_log() {
+    let logs = crate::test_support::capture(|| {
+        let dir = tempfile::tempdir().unwrap();
+        let program = fake(
+            dir.path(),
+            &format!("read -r chat\nprintf '%s\\n' '{OOM_LOG}'\nkill -ABRT $$"),
+        );
+        let _ = chat(&mut start(&program));
+    });
+    let line = logs
+        .lines()
+        .find(|line| line.contains("source=\"llama-cpp-2\""))
+        .expect("passed on");
+    assert!(line.contains("ERROR"), "{line}");
+    assert!(line.contains("CUDA error: out of memory"), "{line}");
+}
+
 #[test]
 fn a_failure_without_llama_lines_is_the_error_alone() {
     let err = LlamaProcessError::Failed {
