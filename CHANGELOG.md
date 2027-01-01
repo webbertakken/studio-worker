@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.94](https://github.com/webbertakken/studio-worker/compare/studio-worker-v0.4.93...studio-worker-v0.4.94) (2027-01-01)
+
+
+### Bug Fixes
+
+* a failed llama load is told once ([#464](https://github.com/webbertakken/studio-worker/issues/464)) ([8aa09d2](https://github.com/webbertakken/studio-worker/commit/8aa09d2ff3e2413bcfea4ee042980818311e32a1))
+
 ## [0.4.93](https://github.com/webbertakken/studio-worker/compare/studio-worker-v0.4.92...studio-worker-v0.4.93) (2027-01-01)
 
 
