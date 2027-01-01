@@ -73,7 +73,7 @@ sentry = { version = "0.49", default-features = false, features = [
     "rustls",
 ] }
 sentry-tracing = "0.49"
-# Tells Reflex what goes wrong, in known words, once the person said yes (src/error_reports.rs).
+# Tells Reflex what goes wrong, in known words, until the person turns it off (src/error_reports.rs).
 reflex-telemetry = "0.1"
 parking_lot = "0.13"
 url = "2.5"

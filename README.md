@@ -450,11 +450,13 @@ The worker batches log entries every second and pushes them as a
 `logBatch` frame over the WS session.  The DO ingests them into the
 `workerLogs` D1 table; the studio LogViewer reads them from there.
 
-### Error reports (asked first)
+### Error reports (on, with a switch)
 
-The tray UI asks once whether the worker may tell its makers when something breaks.  Only fixed
-error messages, the step, the version and the system are sent, never a prompt, a file name or who
-you are.  [What exactly is sent, and how to turn it off](docs/operations/error-reports.md).
+The worker tells its makers when something breaks.  Only fixed error messages, the step, the
+version and the system are sent, never a prompt, a picture, a file name or who you are.  It says so
+at the end of the install, in its window and in its log.  To turn it off, press **Turn it off** in
+that notice, use **Config > When something breaks**, or set `REFLEX_TELEMETRY=0`.
+[What exactly is sent](docs/operations/error-reports.md).
 
 ### Sentry (opt-in)
 

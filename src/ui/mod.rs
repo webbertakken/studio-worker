@@ -12,8 +12,8 @@
 pub mod actions;
 pub mod app;
 pub mod app_icon;
-pub mod ask;
 pub mod chrome;
+pub mod error_notice;
 pub mod exit_log;
 pub mod first_frame;
 pub mod format;
@@ -172,7 +172,7 @@ pub fn run(config_path: Option<&str>) -> Result<()> {
         actions: actions.clone(),
         config_path: path,
         meters: Watch::start(Machine::of_this_computer(), Timing::default()),
-        asks_about_errors: crate::error_reports::asks_the_person(),
+        person_decides_on_errors: crate::error_reports::person_decides(),
     };
 
     let start_minimised = deps.start_minimised;

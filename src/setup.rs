@@ -131,6 +131,9 @@ pub fn setup_with<O: SetupOps>(ops: &O, config_path: Option<&str>) -> Result<()>
             cfg.auto_start,
         )
     );
+    if let Some(notice) = crate::error_reports::notice(cfg.report_errors) {
+        println!("\n{notice}");
+    }
     Ok(())
 }
 

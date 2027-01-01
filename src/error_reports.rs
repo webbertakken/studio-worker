@@ -1,9 +1,10 @@
 //! What the worker tells its makers of what goes wrong: `docs/operations/error-reports.md`.
 //!
 //! Reflex hears of every `tracing::error!`, every panic and every failed job, in the words of
-//! the vocabulary alone.  A person who runs a worker is asked once, in the tray UI, and
-//! nothing is told before they said yes.
+//! the vocabulary alone.  It does so from the first start, until the person turns it off; as long
+//! as nobody answered, the worker says that it does.
 
+use std::path::Path;
 use std::sync::OnceLock;
 use std::time::Duration;
 
@@ -27,11 +28,33 @@ const VOCABULARY: &str = include_str!(concat!(env!("OUT_DIR"), "/error-vocabular
 pub const ABOUT: &str =
     "https://github.com/webbertakken/studio-worker/blob/main/docs/operations/error-reports.md";
 
+/// What is sent, in the words of every place that says so.
+pub const WHAT_IS_SENT: &str =
+    "The worker sends which fixed error message came up, during what, its version and your \
+     system. Never a prompt, a picture, a file name, or who you are.";
+
 const PATIENCE: Duration = Duration::from_secs(5);
 const LAST_MOMENT: Duration = Duration::from_secs(2);
 
 static REFLEX: OnceLock<Reflex> = OnceLock::new();
 static SILENT: OnceLock<Reflex> = OnceLock::new();
+
+/// Whether errors may be told: yes, until the person turned it off.
+pub fn is_allowed(answer: Option<bool>) -> bool {
+    answer.unwrap_or(true)
+}
+
+/// The person's answer in the config at `path`, or `None` when they gave none.  A config that is
+/// there and cannot be read may hold a no, so it counts as one.
+pub fn answer_in(path: &Path) -> Option<bool> {
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(_) => return Some(false),
+    };
+    toml::from_str::<crate::config::Config>(&text)
+        .map_or(Some(false), |config| config.report_errors)
+}
 
 /// Start to tell, as far as the environment and the person's `answer` allow it.  `main` calls it
 /// once; a test that never does tells nothing.
@@ -52,7 +75,7 @@ fn reflex_of(surroundings: Surroundings, answer: Option<bool>) -> Reflex {
             version: crate::AGENT_VERSION.into(),
             vocabulary,
             surroundings,
-            answer,
+            answer: Some(is_allowed(answer)),
             post: Box::new(post_to(PROJECT)),
         }),
         Err(error) => {
@@ -106,13 +129,37 @@ where
 }
 
 /// Whether the person is the one to answer: nothing in the environment has done so.
-pub fn asks_the_person() -> bool {
+pub fn person_decides() -> bool {
     Surroundings::here().decides().is_none()
 }
 
-/// Do as the person answered, from now on.  `None` is no answer yet.
+/// What to say where no window shows the notice, or `None` when somebody answered already.
+pub fn notice(answer: Option<bool>) -> Option<String> {
+    notice_in(Surroundings::here(), answer)
+}
+
+fn notice_in(surroundings: Surroundings, answer: Option<bool>) -> Option<String> {
+    let is_due = answer.is_none() && surroundings.decides().is_none();
+    is_due.then(|| {
+        format!(
+            "When something breaks, the makers hear of it. {WHAT_IS_SENT} To turn it off: Config > \
+             When something breaks, `report_errors = false` in config.toml, or REFLEX_TELEMETRY=0. \
+             More: {ABOUT}"
+        )
+    })
+}
+
+/// Say in the log that errors are told, as long as nobody answered: a worker without a window has
+/// no other place for it.
+pub fn say_so(answer: Option<bool>) {
+    if let Some(notice) = notice(answer) {
+        tracing::info!(target: TRACE_TARGET, op = "notice", "{notice}");
+    }
+}
+
+/// Do as the person answered, from now on.
 pub fn turn(answer: Option<bool>) {
-    let on = answer.unwrap_or(false);
+    let on = is_allowed(answer);
     if reflex().turn(on) {
         tracing::info!(target: TRACE_TARGET, op = "turn", on, "error reports follow the config");
     } else {
@@ -155,7 +202,7 @@ pub fn before_exit() {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use reflex_telemetry::Cause;
+    use reflex_telemetry::{Cause, Said};
     use std::sync::mpsc::{channel, Receiver};
     use tracing_subscriber::layer::SubscriberExt as _;
 
@@ -240,9 +287,67 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_test_is_never_asked_and_never_tells() {
-        assert!(!asks_the_person(), "cargo started this");
+    fn a_test_shows_no_notice_and_never_tells() {
+        assert!(!person_decides(), "cargo started this");
+        assert_eq!(notice(None), None);
+        say_so(None);
         assert!(!reflex_of(Surroundings::here(), Some(true)).is_on());
+    }
+
+    const SOMEBODY: Surroundings = Surroundings {
+        cause: Cause::Person,
+        said: None,
+    };
+
+    #[test]
+    fn it_tells_until_the_person_or_the_environment_says_no() {
+        assert!(reflex_of(SOMEBODY, None).is_on());
+        assert!(reflex_of(SOMEBODY, Some(true)).is_on());
+        assert!(!reflex_of(SOMEBODY, Some(false)).is_on());
+        let refused = Surroundings {
+            said: Some(Said::Off),
+            ..SOMEBODY
+        };
+        assert!(!reflex_of(refused, None).is_on());
+        assert!(!reflex_of(refused, Some(true)).is_on());
+    }
+
+    #[test]
+    fn it_says_so_only_while_nobody_answered() {
+        let said = notice_in(SOMEBODY, None).unwrap();
+        for part in [
+            WHAT_IS_SENT,
+            "report_errors = false",
+            "REFLEX_TELEMETRY=0",
+            ABOUT,
+        ] {
+            assert!(said.contains(part), "{part} in {said}");
+        }
+        assert_eq!(notice_in(SOMEBODY, Some(true)), None);
+        assert_eq!(notice_in(SOMEBODY, Some(false)), None);
+        let decided = Surroundings {
+            said: Some(Said::On),
+            ..SOMEBODY
+        };
+        assert_eq!(notice_in(decided, None), None);
+    }
+
+    #[test]
+    fn a_config_that_cannot_be_read_counts_as_a_no() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        assert_eq!(answer_in(&path), None, "no config yet");
+
+        let mut config = crate::config::Config::default();
+        crate::config::save(&config, &path).unwrap();
+        assert_eq!(answer_in(&path), None, "nobody answered");
+        config.report_errors = Some(false);
+        crate::config::save(&config, &path).unwrap();
+        assert_eq!(answer_in(&path), Some(false));
+
+        std::fs::write(&path, "report_errors = false\nnot toml [").unwrap();
+        assert_eq!(answer_in(&path), Some(false), "it is broken");
+        assert_eq!(answer_in(dir.path()), Some(false), "it is a folder");
     }
 
     #[test]

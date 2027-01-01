@@ -24,6 +24,8 @@ pub struct UiPrefs {
     pub reduce_motion: bool,
     pub notify_on_completion: bool,
     pub notify_on_failure: bool,
+    /// The desktop notification about error reports was shown, which happens once.
+    pub told_of_error_reports: bool,
 }
 
 impl UiPrefs {
@@ -133,6 +135,7 @@ mod tests {
             reduce_motion: true,
             notify_on_completion: false,
             notify_on_failure: true,
+            told_of_error_reports: true,
         };
         save(&path, &prefs).unwrap();
         assert_eq!(load(&path), prefs);

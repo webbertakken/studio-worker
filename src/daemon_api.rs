@@ -27,7 +27,7 @@ pub struct EditableConfig {
     pub auto_start: bool,
     pub start_minimised: bool,
     pub only_when_idle: bool,
-    /// `None` until the person was asked; an edit without it leaves their answer alone.
+    /// `None` until the person answered; an edit without it leaves their answer alone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub report_errors: Option<bool>,
     pub models_root: PathBuf,
@@ -335,7 +335,7 @@ mod tests {
     #[test]
     fn an_edit_that_knows_no_answer_leaves_the_one_there_is() {
         let mut cfg = Config::default();
-        assert_eq!(cfg.report_errors, None, "nobody was asked yet");
+        assert_eq!(cfg.report_errors, None, "nobody answered yet");
         let mut edit = editable();
         edit.report_errors = Some(false);
         edit.apply_to(&mut cfg);

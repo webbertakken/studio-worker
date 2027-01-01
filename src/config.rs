@@ -76,8 +76,8 @@ pub struct Config {
     /// this computer (see `presence.rs`).  Default `false`.
     #[serde(default)]
     pub only_when_idle: bool,
-    /// Whether errors are told to the makers (`error_reports`).  `None` until the person was asked,
-    /// and nothing is told before that.
+    /// Whether errors are told to the makers (`error_reports`).  `None` until the person pressed a
+    /// button of the notice: they are told, and the notice stands.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub report_errors: Option<bool>,
     /// Root directory for downloaded model files (per-engine
