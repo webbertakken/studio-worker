@@ -327,7 +327,6 @@ mod tests {
     use crate::engine::torch::platform::ComputeCapability;
     use crate::engine::torch::provision::{CudaSource, UvSource};
     use std::collections::BTreeMap;
-    use std::os::unix::fs::PermissionsExt as _;
 
     /// A runner in `sh` that answers a request by what its path's directory holds: `say` is what it
     /// prints, `end` the code it exits with; the next runner asked the same finds the job done.
@@ -354,8 +353,7 @@ exit 0
         fn new() -> Self {
             let dir = tempfile::tempdir().unwrap();
             let python = dir.path().join("python");
-            std::fs::write(&python, FAKE).unwrap();
-            std::fs::set_permissions(&python, std::fs::Permissions::from_mode(0o755)).unwrap();
+            crate::test_support::write_program(&python, FAKE);
             Self {
                 provisioner: Provisioner {
                     layout: Layout::new(dir.path().join("models")),
