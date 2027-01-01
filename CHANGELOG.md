@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.4.92](https://github.com/webbertakken/studio-worker/compare/studio-worker-v0.4.91...studio-worker-v0.4.92) (2027-01-01)
+
+
+### Features
+
+* tell what breaks from the first start ([#459](https://github.com/webbertakken/studio-worker/issues/459)) ([d51562a](https://github.com/webbertakken/studio-worker/commit/d51562a1ad6324de01ccb527c09e2854935f7ef0))
+
+
+### Bug Fixes
+
+* a loaded model holds the memory it needs ([#457](https://github.com/webbertakken/studio-worker/issues/457)) ([82dc117](https://github.com/webbertakken/studio-worker/commit/82dc117ec9cb4ebc1a7348187aecc74c12434ba6))
+* keep test words out of the error vocabulary ([#460](https://github.com/webbertakken/studio-worker/issues/460)) ([799e6ee](https://github.com/webbertakken/studio-worker/commit/799e6ee7329aa389fa479b8ab5751c9e5553e665))
+* tell a failed load, not llama.cpp's lines ([#456](https://github.com/webbertakken/studio-worker/issues/456)) ([175dc7f](https://github.com/webbertakken/studio-worker/commit/175dc7fb142cfc1767343d6ef774d3c2a37e75f0))
+
 ## [0.4.91](https://github.com/webbertakken/studio-worker/compare/studio-worker-v0.4.90...studio-worker-v0.4.91) (2026-12-31)
 
 
