@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.96](https://github.com/webbertakken/studio-worker/compare/studio-worker-v0.4.95...studio-worker-v0.4.96) (2027-01-01)
+
+
+### Bug Fixes
+
+* a warm picture waits for no folder search ([#469](https://github.com/webbertakken/studio-worker/issues/469)) ([3e25004](https://github.com/webbertakken/studio-worker/commit/3e25004a2a2a3a1b00a41db01c49570383835eeb))
+
 ## [0.4.95](https://github.com/webbertakken/studio-worker/compare/studio-worker-v0.4.94...studio-worker-v0.4.95) (2027-01-01)
 
 
