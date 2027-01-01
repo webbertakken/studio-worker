@@ -99,8 +99,11 @@ The daemon writes to the process's stdin; the process writes to its stdout.
 
 - The process's tracing events (llama.cpp's included, filtered by `RUST_LOG` or
   `DEFAULT_LOG_FILTER` in the process) come back as `log` lines.
-- The daemon logs each under `studio_worker::llama_process` with the process's `target`, on the
-  thread waiting for the request, so the job's log keeps llama.cpp's lines.
+- The daemon logs each at its own level, with the process's `target` as `source`, on the thread
+  waiting for the request, so the job's log keeps llama.cpp's lines.
+- The worker's own lines go under `studio_worker::llama_process`; a library's (llama.cpp's and
+  ggml's) under `studio_worker::llama_process::library`, which [error reports](../operations/error-reports.md)
+  leave out: a library calls an error what may break nothing, and the request tells what did.
 
 ### Failures
 
