@@ -1408,6 +1408,15 @@ mod tests {
     }
 
     #[test]
+    fn a_warm_server_searches_no_folder_for_loras() {
+        let args = args_to_strings(&warm_start_args(&[], &warm_source(Some(300))));
+        assert_eq!(
+            idx_after(&args, "--lora-model-dir").map(|at| args[at].as_str()),
+            Some("")
+        );
+    }
+
+    #[test]
     fn the_sd_cli_argv_is_the_file_args_then_the_job_then_the_flag_args() {
         let source = warm_source(Some(300));
         let params = plain_params();
