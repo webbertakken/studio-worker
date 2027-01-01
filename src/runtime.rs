@@ -230,6 +230,8 @@ pub struct WorkerObservers {
     /// Lent jobs run here, or may start at any moment (docs/runtime/lend-to-spinner.md): an update
     /// waits until they do not.
     pub lent_jobs: Arc<AtomicBool>,
+    /// What the studio is told of them.
+    pub lent_ledger: crate::lending::lent_runs::SharedLedger,
     /// Studio jobs completed today and in total, per kind; the daemon loads
     /// it from `job-tally.json` at start.
     pub job_tally: crate::job_tally::SharedTally,

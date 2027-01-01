@@ -426,6 +426,7 @@ fn frame_label(frame: &WorkerInbound) -> &'static str {
         WorkerInbound::Fail { .. } => "fail",
         WorkerInbound::LogBatch { .. } => "logBatch",
         WorkerInbound::Progress { .. } => "progress",
+        WorkerInbound::LentRuns { .. } => "lentRuns",
         WorkerInbound::ReadyForMore => "readyForMore",
     }
 }
@@ -943,6 +944,10 @@ mod tests {
                 steps: 3,
             }),
             "progress"
+        );
+        assert_eq!(
+            frame_label(&WorkerInbound::LentRuns { runs: vec![] }),
+            "lentRuns"
         );
         assert_eq!(frame_label(&WorkerInbound::ReadyForMore), "readyForMore");
     }

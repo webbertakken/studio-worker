@@ -573,7 +573,7 @@ async fn run_one_session(
     // `protocol_violation: session not authenticated`, killing the
     // session.
     let mut event_rx = event_rx;
-    let (current_job_id, takes_progress) =
+    let (current_job_id, takes_progress, takes_lent_runs) =
         match wait_for_welcome(&mut event_rx, logs, observers).await {
             WelcomeOutcome::Welcomed {
                 canonical_url,
@@ -596,10 +596,12 @@ async fn run_one_session(
                     let _ = reader.await;
                     return Ok(SessionOutcome::Disconnected);
                 }
-                let takes_progress = accepts
-                    .iter()
-                    .any(|frame| frame == crate::ws::types::PROGRESS_FRAME);
-                (current_job_id, takes_progress)
+                let takes = |name: &str| accepts.iter().any(|frame| frame == name);
+                (
+                    current_job_id,
+                    takes(crate::ws::types::PROGRESS_FRAME),
+                    takes(crate::ws::types::LENT_RUNS_FRAME),
+                )
             }
             WelcomeOutcome::AuthFailed(reason) => {
                 let _ = sender.close(1000, "auth failed").await;
@@ -655,6 +657,10 @@ async fn run_one_session(
     // Log shipper task.
     let log_shipper = spawn_log_shipper_pump(sender.clone(), logs.clone(), stop.clone(), schedule);
 
+    // What this computer lends, for a studio that takes it.
+    let lent_runs = takes_lent_runs
+        .then(|| spawn_lent_runs_pump(sender.clone(), observers.clone(), stop.clone(), schedule));
+
     // Shutdown observer: ticks until stop flag is set, then drops the channel.
     let shutdown_observer = spawn_shutdown_observer(stop.clone(), event_tx.clone(), schedule);
     drop(event_tx);
@@ -684,11 +690,17 @@ async fn run_one_session(
     heartbeat.abort();
     log_shipper.abort();
     shutdown_observer.abort();
+    if let Some(pump) = &lent_runs {
+        pump.abort();
+    }
     let _ = sender.close(1000, "session ended").await;
     let _ = reader.await;
     let _ = heartbeat.await;
     let _ = log_shipper.await;
     let _ = shutdown_observer.await;
+    if let Some(pump) = lent_runs {
+        let _ = pump.await;
+    }
     Ok(outcome)
 }
 
@@ -1612,6 +1624,35 @@ fn spawn_log_shipper_pump(
                 if let WorkerInbound::LogBatch { entries } = frame {
                     crate::runtime::restore_unshipped(&logs, entries);
                 }
+                break;
+            }
+        }
+    })
+}
+
+/// Tell the studio what this computer runs for another one (docs/runtime/lend-to-spinner.md,
+/// "What the studio is told").  A telling that is lost goes with its session, and the next session
+/// tells it all.
+#[cfg_attr(coverage_nightly, coverage(off))]
+fn spawn_lent_runs_pump(
+    sender: WsSender,
+    observers: WorkerObservers,
+    stop: Arc<AtomicBool>,
+    schedule: SessionSchedule,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(schedule.log_flush);
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut telling = crate::lending::lent_runs::LentTelling::default();
+        loop {
+            interval.tick().await;
+            if stop.load(Ordering::SeqCst) {
+                break;
+            }
+            let due = telling.due(&observers.lent_ledger.lock(), jiff::Timestamp::now());
+            let Some(runs) = due else { continue };
+            if let Err(e) = sender.send(&WorkerInbound::LentRuns { runs }).await {
+                warn!(target: TRACE_TARGET, error = %e, "lent runs send failed");
                 break;
             }
         }
