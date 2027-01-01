@@ -72,14 +72,36 @@ pub struct DesktopNotifier;
 #[cfg(feature = "ui")]
 impl Notifier for DesktopNotifier {
     fn show(&self, title: &str, body: &str) {
-        let result = notify_rust::Notification::new()
-            .summary(title)
-            .body(body)
-            .appname("studio-worker")
-            .show()
-            .map(|_| ())
-            .map_err(|e| e.to_string());
-        log_show_outcome(title, result);
+        show_apart(title.into(), body.into(), show_on_desktop);
+    }
+}
+
+#[cfg(feature = "ui")]
+#[cfg_attr(coverage_nightly, coverage(off))]
+fn show_on_desktop(title: &str, body: &str) -> Result<(), String> {
+    notify_rust::Notification::new()
+        .summary(title)
+        .body(body)
+        .appname("studio-worker")
+        .show()
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
+/// Run `show` on a thread of its own.  The window runs inside `main`'s tokio runtime, and on Linux
+/// D-Bus blocks on a runtime of its own, which panics there.
+#[cfg(feature = "ui")]
+fn show_apart(
+    title: String,
+    body: String,
+    show: impl FnOnce(&str, &str) -> Result<(), String> + Send + 'static,
+) {
+    let shown = title.clone();
+    let started = std::thread::Builder::new()
+        .name("notification".into())
+        .spawn(move || log_show_outcome(&shown, show(&shown, &body)));
+    if let Err(e) = started {
+        log_show_outcome(&title, Err(e.to_string()));
     }
 }
 
@@ -177,6 +199,22 @@ mod tests {
             }
             other => panic!("expected Show, got {other:?}"),
         }
+    }
+
+    #[cfg(feature = "ui")]
+    #[tokio::test]
+    async fn a_notification_may_block_on_a_runtime_of_its_own() {
+        let (says, said) = std::sync::mpsc::channel();
+        show_apart("t".into(), "b".into(), move |title, body| {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .build()
+                .unwrap();
+            let shown = runtime.block_on(async { format!("{title} {body}") });
+            says.send(shown).unwrap();
+            Ok(())
+        });
+        let shown = said.recv_timeout(std::time::Duration::from_secs(10));
+        assert_eq!(shown.unwrap(), "t b");
     }
 
     #[test]
