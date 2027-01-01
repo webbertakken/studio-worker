@@ -107,6 +107,8 @@ The daemon writes to the process's stdin; the process writes to its stdout.
 - A `cancel` applies to the request in progress; a new request clears it.
 - A stdout line that is not a protocol line, and every stderr line, is logged by the daemon as
   the process's output (warn).
+- A `failed` load ends the process with nothing on stderr: the daemon quotes stderr as llama.cpp's
+  own words, so the failure is told once.
 
 ### Logs
 

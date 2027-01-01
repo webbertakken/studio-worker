@@ -88,7 +88,9 @@ fn failed(error: &anyhow::Error) -> FromProcess {
     }
 }
 
-/// Serve requests from `input` on `out`: the first is `load`, handled by `load`.
+/// Serve requests from `input` on `out`: the first is `load`, handled by `load`.  A failure that
+/// `out` told ends the serving with `Ok`: returned, `main` would print it on stderr, which the daemon
+/// quotes as llama.cpp's own words.
 pub fn serve(
     input: impl BufRead + Send + 'static,
     out: &Output,
@@ -100,16 +102,12 @@ pub fn serve(
         Ok(ToProcess::Load(spec)) => spec,
         Ok(_) => {
             let error = anyhow::anyhow!("the first request must be `load`");
-            out.send(&failed(&error))?;
-            return Err(error);
+            return Ok(out.send(&failed(&error))?);
         }
         // Stdin closed before anything was asked.
         Err(_) => return Ok(()),
     };
-    let refused = |error: anyhow::Error| {
-        out.send(&failed(&error))?;
-        Err(error)
-    };
+    let refused = |error: anyhow::Error| Ok(out.send(&failed(&error))?);
     let weights = match load(&spec) {
         Ok(weights) => weights,
         Err(error) => return refused(error),
@@ -403,7 +401,7 @@ mod tests {
                 spec.model_path.display()
             )
         });
-        assert!(result.is_err());
+        assert!(result.is_ok(), "told, so nothing is left to print");
         assert_eq!(
             buffer.replies(),
             vec![FromProcess::Failed {
@@ -454,7 +452,7 @@ mod tests {
     #[test]
     fn a_model_with_no_room_to_answer_is_not_loaded() {
         let (result, replies) = run_on(Card::default(), [load_line(), chat_line("hi")].concat());
-        assert!(result.is_err());
+        assert!(result.is_ok(), "told, so nothing is left to print");
         assert_eq!(
             replies,
             vec![FromProcess::Failed {
@@ -467,7 +465,7 @@ mod tests {
     #[test]
     fn the_first_request_must_be_load() {
         let (result, replies) = run(chat_line("hi"));
-        assert!(result.is_err());
+        assert!(result.is_ok(), "told, so nothing is left to print");
         assert!(
             matches!(&replies[0], FromProcess::Failed { error, .. } if error.contains("must be `load`"))
         );
