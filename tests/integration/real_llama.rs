@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 use studio_worker::engine::llama::LlamaEngine;
 use studio_worker::engine::Engine;
+use studio_worker::llama_process::{ChildProgram, LlamaProcess, LoadSpec};
 use studio_worker::types::*;
 
 /// SmolLM-135M-Instruct Q8 — ~145 MB.  One of the smallest open-source
@@ -52,7 +53,7 @@ fn ensure_model(id: &str, url: &str) -> Option<PathBuf> {
 
 /// Jobs run in the built binary's llama process (this test harness is no `studio-worker`).
 fn engine_with_cache(_path: &Path) -> LlamaEngine {
-    let mut program = studio_worker::llama_process::ChildProgram::this_executable().unwrap();
+    let mut program = ChildProgram::this_executable().unwrap();
     program.program = env!("CARGO_BIN_EXE_studio-worker").into();
     LlamaEngine::with_program(cache_root(), program)
 }
@@ -113,4 +114,43 @@ fn end_to_end_inference_with_smollm() {
     );
     let total_tokens = json["usage"]["total_tokens"].as_u64().unwrap_or(0);
     assert!(total_tokens > 0, "usage.total_tokens should be > 0");
+}
+
+/// One llama process answers every request in the context it took when it loaded, so no request
+/// may read what the one before left there.
+#[test]
+fn a_llama_process_answers_the_same_after_another_request() {
+    let Some(path) = ensure_model(MODEL_ID, MODEL_URL) else {
+        eprintln!("[real_llama] skipped: set RUN_REAL_ENGINE_TESTS=1");
+        return;
+    };
+    let mut program = ChildProgram::this_executable().unwrap();
+    program.program = env!("CARGO_BIN_EXE_studio-worker").into();
+    let spec = LoadSpec {
+        model: MODEL_ID.into(),
+        model_path: path,
+        projector_path: None,
+        defaults: Default::default(),
+    };
+    let mut process = LlamaProcess::start(&program, &spec).expect("loads");
+    let mut answer = |question: &str| {
+        let params = LlmParams {
+            messages: vec![ChatMessage {
+                role: "user".into(),
+                content: question.into(),
+            }],
+            max_tokens: 24,
+            temperature: 0.0,
+            ..Default::default()
+        };
+        let completion = process.chat(params, &|| false, &mut |_| {}).expect("chats");
+        completion["choices"][0]["message"]["content"].clone()
+    };
+
+    let first = answer("Name three trees, comma separated.");
+    let other = answer("What is two plus two?");
+    let again = answer("Name three trees, comma separated.");
+
+    assert_eq!(again, first);
+    assert_ne!(other, first);
 }

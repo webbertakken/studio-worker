@@ -9,7 +9,7 @@ answers, and it can **unload** them on request to give the memory back.
 | Term | Meaning |
 | --- | --- |
 | catalogue model | an entry in the local catalogue (`models.json`): id, kind, `ModelSource`, `vram_gb_estimate` |
-| loaded model | a catalogue model whose weights are in memory, owned by the worker, ready to serve |
+| loaded model | a catalogue model whose weights are in memory, owned by the worker, ready to serve; a chat model [holds its context](../engines/llama.md#context) too |
 | resident | persisted wish that a model is loaded; restored when the daemon starts |
 | transient job | a job whose model is loaded for that job only and released after it (studio offers, local API requests for a model that is not loaded) |
 | lane | the serving path of one loaded model; requests to it queue on its lane |
@@ -60,7 +60,8 @@ Every catalogue model has exactly one state. Only the worker changes it.
 
 ### Invariants
 
-- A model is in exactly one state; `loaded` implies its weights are in memory.
+- A model is in exactly one state; `loaded` implies its weights are in memory, and a chat model's context with
+  them.
 - At most one member of an exclusive group is `loading` or `loaded`.
 - Admission never lets the sum of loaded estimates plus a new load exceed free memory minus the
   safety margin.

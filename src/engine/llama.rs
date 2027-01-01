@@ -17,10 +17,11 @@ use crate::engine::llm_core::{
 };
 use crate::engine::{Engine, EngineCapabilities};
 use crate::host::ChatModel;
-use crate::llama_process::{ChildProgram, IsolatedLlm, LlamaProcess, LoadSpec};
+use crate::llama_process::{serve::Weights, ChildProgram, IsolatedLlm, LlamaProcess, LoadSpec};
 use crate::types::*;
 use anyhow::{anyhow, bail, Context, Result};
 use llama_cpp_2::context::params::LlamaContextParams;
+use llama_cpp_2::context::LlamaContext;
 use llama_cpp_2::llama_backend::LlamaBackend;
 use llama_cpp_2::llama_batch::LlamaBatch;
 use llama_cpp_2::model::params::LlamaModelParams;
@@ -316,15 +317,36 @@ fn model_adds_bos(model: &LlamaModel) -> bool {
         .unwrap_or(false)
 }
 
-/// Run one chat completion on a loaded model.  Shared by the resident
-/// lane and the transient (per-job) path, so both behave the same.
+/// The context a model answers in: the KV cache and the compute buffers, on the GPU.  It is sized
+/// for any request the model takes, so one is made per loaded model.
+fn new_context<'model>(
+    model: &'model LlamaModel,
+    backend: &LlamaBackend,
+    defaults: &ModelCliDefaults,
+    reads_images: bool,
+) -> Result<LlamaContext<'model>> {
+    let n_ctx = effective_context(defaults.context_size, model.n_ctx_train());
+    let mut params = LlamaContextParams::default()
+        .with_n_ctx(NonZeroU32::new(n_ctx))
+        .with_n_batch(PROMPT_BATCH as u32);
+    if reads_images {
+        // An image's tokens decode in one micro-batch (non-causal attention needs them together).
+        params = params.with_n_ubatch(PROMPT_BATCH as u32);
+    }
+    model
+        .new_context(backend, params)
+        .context("creating llama context")
+}
+
+/// Run one chat completion on a loaded model, in its context `ctx`, which is emptied first.
+/// Shared by the resident lane and the transient (per-job) path, so both behave the same.
 /// `projector` is the model's vision projector, required when the
 /// request carries images.
 #[allow(clippy::too_many_arguments)]
-pub fn complete(
+fn complete(
     model: &LlamaModel,
     projector: Option<&Mutex<MtmdContext>>,
-    backend: &LlamaBackend,
+    ctx: &mut LlamaContext,
     id: &str,
     defaults: &ModelCliDefaults,
     params: LlmParams,
@@ -365,16 +387,8 @@ pub fn complete(
         n_ctx,
         "starting generation"
     );
-    let mut ctx_params = LlamaContextParams::default()
-        .with_n_ctx(NonZeroU32::new(n_ctx))
-        .with_n_batch(PROMPT_BATCH as u32);
-    if projector.is_some() {
-        // An image's tokens decode in one micro-batch (non-causal attention needs them together).
-        ctx_params = ctx_params.with_n_ubatch(PROMPT_BATCH as u32);
-    }
-    let mut ctx = model
-        .new_context(backend, ctx_params)
-        .context("creating llama context")?;
+    // Nothing of the last request stays.
+    ctx.clear_kv_cache();
 
     let mut batch = LlamaBatch::new(PROMPT_BATCH, 1);
     // Where the next token goes, and which logits to sample first (-1: the last computed).
@@ -402,7 +416,7 @@ pub fn complete(
         }
         (Prompt::Media(chunks), Some(mut projector)) => {
             pos = chunks
-                .eval_chunks(&mut projector, &mut ctx, 0, 0, PROMPT_BATCH as i32, true)
+                .eval_chunks(&mut projector, ctx, 0, 0, PROMPT_BATCH as i32, true)
                 .map_err(|e| anyhow!("decoding the prompt with its images: {e}"))?;
         }
         (Prompt::Media(_), None) => bail!("a prompt with images needs the vision projector"),
@@ -420,7 +434,7 @@ pub fn complete(
             bail!("cancelled: the model is unloading or the client left");
         }
         // `sample` accepts the token itself; a second accept would advance a grammar twice.
-        let token = sampler.sample(&ctx, logits_at);
+        let token = sampler.sample(ctx, logits_at);
         if vocab.is_eog(token) {
             hit_end = true;
             break;
@@ -482,7 +496,28 @@ pub struct LoadedLlm {
     defaults: ModelCliDefaults,
 }
 
-impl ChatModel for LoadedLlm {
+impl Weights for LoadedLlm {
+    fn ready(&self) -> Result<Box<dyn ChatModel + '_>> {
+        let context = new_context(
+            &self.model,
+            &self.backend,
+            &self.defaults,
+            self.projector.is_some(),
+        )?;
+        Ok(Box::new(ReadyLlm {
+            llm: self,
+            context: Mutex::new(context),
+        }))
+    }
+}
+
+/// A [`LoadedLlm`] with the context it answers in.
+struct ReadyLlm<'llm> {
+    llm: &'llm LoadedLlm,
+    context: Mutex<LlamaContext<'llm>>,
+}
+
+impl ChatModel for ReadyLlm<'_> {
     fn chat(
         &self,
         params: LlmParams,
@@ -490,11 +525,11 @@ impl ChatModel for LoadedLlm {
         on_piece: &mut dyn FnMut(&str),
     ) -> Result<serde_json::Value> {
         complete(
-            &self.model,
-            self.projector.as_ref(),
-            &self.backend,
-            &self.id,
-            &self.defaults,
+            &self.llm.model,
+            self.llm.projector.as_ref(),
+            &mut self.context.lock(),
+            &self.llm.id,
+            &self.llm.defaults,
             params,
             cancelled,
             on_piece,
@@ -503,6 +538,7 @@ impl ChatModel for LoadedLlm {
 
     fn tokenize(&self, text: &str, add_special: bool) -> Result<Vec<i32>> {
         Ok(self
+            .llm
             .model
             .vocab()
             .tokenize(text.as_bytes(), add_special, true)

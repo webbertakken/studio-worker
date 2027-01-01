@@ -28,6 +28,13 @@ impl Output {
     }
 }
 
+/// A model whose weights a llama process has loaded.
+pub trait Weights {
+    /// Take all the GPU memory that answering takes, and hold it as long as the answerer lives, so
+    /// that no request finds it taken by another program.
+    fn ready(&self) -> anyhow::Result<Box<dyn ChatModel + '_>>;
+}
+
 /// Whether the request in progress should stop: the daemon cancelled it, or closed stdin.
 #[derive(Default)]
 struct Stop {
@@ -85,7 +92,7 @@ fn failed(error: &anyhow::Error) -> FromProcess {
 pub fn serve(
     input: impl BufRead + Send + 'static,
     out: &Output,
-    load: impl FnOnce(&LoadSpec) -> anyhow::Result<Box<dyn ChatModel>>,
+    load: impl FnOnce(&LoadSpec) -> anyhow::Result<Box<dyn Weights>>,
 ) -> anyhow::Result<()> {
     let stop = Arc::new(Stop::default());
     let requests = read_requests(input, stop.clone());
@@ -99,12 +106,17 @@ pub fn serve(
         // Stdin closed before anything was asked.
         Err(_) => return Ok(()),
     };
-    let model = match load(&spec) {
+    let refused = |error: anyhow::Error| {
+        out.send(&failed(&error))?;
+        Err(error)
+    };
+    let weights = match load(&spec) {
+        Ok(weights) => weights,
+        Err(error) => return refused(error),
+    };
+    let model = match weights.ready() {
         Ok(model) => model,
-        Err(error) => {
-            out.send(&failed(&error))?;
-            return Err(error);
-        }
+        Err(error) => return refused(error),
     };
     out.send(&FromProcess::Loaded {
         version: env!("CARGO_PKG_VERSION").into(),
@@ -203,12 +215,12 @@ pub fn run_stdio() -> anyhow::Result<()> {
 
 #[cfg(all(feature = "llama", not(target_os = "windows")))]
 #[cfg_attr(coverage_nightly, coverage(off))]
-fn load_model(spec: &LoadSpec) -> anyhow::Result<Box<dyn ChatModel>> {
+fn load_model(spec: &LoadSpec) -> anyhow::Result<Box<dyn Weights>> {
     Ok(Box::new(crate::engine::llama::load_local(spec)?))
 }
 
 #[cfg(not(all(feature = "llama", not(target_os = "windows"))))]
-fn load_model(spec: &LoadSpec) -> anyhow::Result<Box<dyn ChatModel>> {
+fn load_model(spec: &LoadSpec) -> anyhow::Result<Box<dyn Weights>> {
     anyhow::bail!(
         "this build has no in-process llama engine to load {}",
         spec.model
@@ -220,6 +232,7 @@ mod tests {
     use super::*;
     use crate::types::LlmParams;
     use std::io::Cursor;
+    use std::sync::atomic::AtomicUsize;
 
     /// Writes into a shared buffer the test reads back.
     #[derive(Clone, Default)]
@@ -248,6 +261,12 @@ mod tests {
     /// Answers "echo: <last message>" in two pieces; fails a prompt saying "fail"; waits for a
     /// cancel on "wait".
     struct Echo;
+
+    impl Weights for Echo {
+        fn ready(&self) -> anyhow::Result<Box<dyn ChatModel + '_>> {
+            Ok(Box::new(Echo))
+        }
+    }
 
     impl ChatModel for Echo {
         fn chat(
@@ -389,6 +408,57 @@ mod tests {
             buffer.replies(),
             vec![FromProcess::Failed {
                 error: "loading model m from /m.gguf".into(),
+                permanent: false
+            }]
+        );
+    }
+
+    /// Weights that take their room when `room` is true, and count how often they were asked to.
+    #[derive(Clone, Default)]
+    struct Card {
+        room: bool,
+        taken: Arc<AtomicUsize>,
+    }
+
+    impl Weights for Card {
+        fn ready(&self) -> anyhow::Result<Box<dyn ChatModel + '_>> {
+            self.taken.fetch_add(1, Ordering::Relaxed);
+            anyhow::ensure!(self.room, "creating llama context");
+            Ok(Box::new(Echo))
+        }
+    }
+
+    fn run_on(card: Card, input: String) -> (anyhow::Result<()>, Vec<FromProcess>) {
+        let buffer = Buffer::default();
+        let out = Output::new(Box::new(buffer.clone()));
+        let result = serve(Cursor::new(input), &out, |_| Ok(Box::new(card)));
+        (result, buffer.replies())
+    }
+
+    #[test]
+    fn a_model_takes_its_room_once_and_answers_every_request_in_it() {
+        let card = Card {
+            room: true,
+            ..Default::default()
+        };
+        let input = [load_line(), chat_line("one"), chat_line("two")].concat();
+        let (result, replies) = run_on(card.clone(), input);
+        assert!(result.is_ok());
+        assert!(
+            matches!(replies.last(), Some(FromProcess::Done { .. })),
+            "{replies:?}"
+        );
+        assert_eq!(card.taken.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn a_model_with_no_room_to_answer_is_not_loaded() {
+        let (result, replies) = run_on(Card::default(), [load_line(), chat_line("hi")].concat());
+        assert!(result.is_err());
+        assert_eq!(
+            replies,
+            vec![FromProcess::Failed {
+                error: "creating llama context".into(),
                 permanent: false
             }]
         );
