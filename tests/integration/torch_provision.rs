@@ -7,7 +7,6 @@
 #![cfg(unix)]
 
 use std::io::Write as _;
-use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
@@ -16,6 +15,7 @@ use studio_worker::engine::torch::platform::ComputeCapability;
 use studio_worker::engine::torch::provision::{CudaSource, Provisioner, UvSource};
 use studio_worker::engine::torch::recipe::{Build, BuildHow, Recipe, Source, SourceHome};
 use studio_worker::engine::torch::TorchError;
+use studio_worker::test_support::write_program;
 use wiremock::matchers::{method, path as match_path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -114,8 +114,7 @@ fn fixture() -> Fixture {
     // The uv release: `uv-x86_64-unknown-linux-gnu/uv`.
     let uv_dir = staging.join("uv-x86_64-unknown-linux-gnu");
     std::fs::create_dir_all(&uv_dir).unwrap();
-    std::fs::write(uv_dir.join("uv"), fake_uv(&log)).unwrap();
-    std::fs::set_permissions(uv_dir.join("uv"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    write_program(&uv_dir.join("uv"), &fake_uv(&log));
     let uv = tarball(&staging, "uv-x86_64-unknown-linux-gnu", "z");
     let uv_sha = sha256(&uv);
 

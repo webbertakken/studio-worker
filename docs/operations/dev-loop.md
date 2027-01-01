@@ -108,6 +108,8 @@ a [release](release.md#pipeline).
 
 - Wait for what is sure to come with `test_support::PATIENCE`. A test that passes never waits it out.
 - What must run out gets a time that ends long before the other side answers, never one that races it.
+- A program that a test starts is written by `test_support::write_program`. Written by hand, it now and then does not
+  start ("Text file busy"), as a child that another test starts just then still has it open. `layout` refuses one.
 - To see how a test does there, squeeze all of them onto one core, a few times over:
 
 ```bash
