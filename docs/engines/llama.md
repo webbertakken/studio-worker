@@ -11,6 +11,19 @@ vision projector (the `text-encoder-vision` file). Its `cliDefaults` carry `cont
 absent, capped at the model's trained context) and `chatTemplateKwargs`, merged under a request's
 own (`{"enable_thinking": false}` turns Qwen3.5's reasoning off).
 
+## Context
+
+A llama process takes its model's context when it loads (the KV cache and the compute buffers, on the
+GPU) and holds it until it ends.  Every request starts from an empty one.
+
+- A load that finds no room for the context fails (`creating llama context`): a model is never
+  `loaded` without the memory it answers in.
+- No request fails because another program filled the card after the load.
+- The context is sized by `contextSize`, whatever a request's length.  A model that reads pictures
+  decodes 2048 tokens at a time, for text too.
+- Evidence: `qwen3.5-2b` at 32K takes about 0.9 GiB beside its weights.  Made anew for every
+  request, it failed 67 in 24 hours on a card that other programs filled.
+
 ## Structured output
 
 A task's `jsonSchema` (the local API's `response_format: json_schema`) becomes a llama.cpp
