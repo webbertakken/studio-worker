@@ -16,6 +16,8 @@ use serde_json::{json, Value};
 use studio_worker::config::{self, Config};
 use studio_worker::engine::{Engine, EngineCapabilities};
 use studio_worker::job_progress::{self, JobStage};
+use studio_worker::lending::lent_runs::LentRuns;
+use studio_worker::lending::program::Said;
 use studio_worker::runtime::{JobOutcome, WorkerObservers};
 use studio_worker::types::{ModelSource, Task, TaskKind, TaskResult};
 use studio_worker::ws::session::{spawn_ws_session, SessionSchedule};
@@ -227,7 +229,7 @@ async fn send(socket: &mut Socket, frame: Value) {
 async fn welcome(socket: &mut Socket, counted: Option<&str>) {
     let frame = json!({
         "type": "welcome", "workerId": "w-1", "serverTime": "now",
-        "currentJobId": counted, "accepts": ["progress"],
+        "currentJobId": counted, "accepts": ["progress", "lentRuns"],
     });
     send(socket, frame).await;
 }
@@ -510,4 +512,64 @@ async fn a_studio_that_stays_away_fails_the_job_and_frees_the_worker() {
         worker.outcome().await,
         JobOutcome::Failed { reason } if reason.contains("did not come back")
     ));
+}
+
+// ---------------------------------------------------------------------------
+// What it lends
+// ---------------------------------------------------------------------------
+
+fn said(line: Value) -> Said {
+    serde_json::from_value(line).unwrap()
+}
+
+#[tokio::test]
+async fn a_studio_hears_of_each_lent_run_and_again_after_a_reconnect() {
+    let mut studio = Studio::open().await;
+    let worker = Worker::start(&studio, schedule());
+    let (mut first, _) = studio.welcomed(None).await;
+    assert_eq!(next(&mut first, &["lentRuns"]).await["runs"], json!([]));
+
+    let mut runs = LentRuns::new(&worker.observers, "Desk");
+    runs.hear(&said(json!({
+        "state": "running", "jobs": 1,
+        "started": { "job": "r1", "name": "vitest", "repository": "repo" },
+    })));
+    let told = next(&mut first, &["lentRuns"]).await;
+    assert_eq!(told["runs"][0]["id"], "r1");
+    assert_eq!(told["runs"][0]["lentTo"], "Desk");
+    assert!(told["runs"][0].get("endedAt").is_none(), "{told}");
+    drop(first);
+
+    let (mut second, _) = studio.welcomed(None).await;
+    assert_eq!(
+        next(&mut second, &["lentRuns"]).await["runs"][0]["id"],
+        "r1"
+    );
+    runs.hear(&said(json!({
+        "state": "ready", "jobs": 0, "ended": { "job": "r1", "exitCode": 0 },
+    })));
+    let told = next(&mut second, &["lentRuns"]).await;
+    assert_eq!(told["runs"][0]["exitCode"], 0);
+    assert!(told["runs"][0]["endedAt"].is_string(), "{told}");
+}
+
+#[tokio::test]
+async fn a_studio_that_does_not_take_lent_runs_is_told_nothing_of_them() {
+    let mut studio = Studio::open().await;
+    let worker = Worker::start(&studio, schedule());
+    let (mut socket, _) = studio.hello().await;
+    send(
+        &mut socket,
+        json!({ "type": "welcome", "workerId": "w-1", "serverTime": "now", "accepts": ["progress"] }),
+    )
+    .await;
+    let mut runs = LentRuns::new(&worker.observers, "Desk");
+    runs.hear(&said(json!({
+        "state": "running", "jobs": 1,
+        "started": { "job": "r1", "name": "vitest", "repository": "repo" },
+    })));
+    for _ in 0..10 {
+        let frame = next(&mut socket, &["heartbeat", "lentRuns"]).await;
+        assert_eq!(frame["type"], "heartbeat");
+    }
 }

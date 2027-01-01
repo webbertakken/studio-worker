@@ -422,7 +422,7 @@ impl Keeper {
 
         let mut refusal = None;
         let mut said = None;
-        let mut runs = LentRuns::new(&self.observers);
+        let mut runs = LentRuns::new(&self.observers, &main.name);
         loop {
             self.keep_awake(said.as_ref().map(|said: &Said| said.state));
             if self.ends() || !self.lending.kept().on {

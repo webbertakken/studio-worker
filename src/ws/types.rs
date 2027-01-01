@@ -4,6 +4,7 @@
 //! Field names use camelCase on the wire (matching the TS contract);
 //! Rust snake_case identifiers are translated with serde renames.  The
 //! tag field is `"type"` with camelCase variant names.
+use crate::lending::lent_runs::LentRun;
 use crate::types::{JobClaim, LogEntry, ModelSource, Task, WorkerCapabilities};
 use serde::{Deserialize, Serialize};
 
@@ -91,11 +92,18 @@ pub enum WorkerInbound {
         step: u32,
         steps: u32,
     },
+    /// Every run this computer does for another one now, and those that ended since it last told.
+    /// Sent only to a studio whose welcome says it takes it ([`LENT_RUNS_FRAME`]).
+    LentRuns {
+        runs: Vec<LentRun>,
+    },
     ReadyForMore,
 }
 
 /// How a welcome names the `progress` frame among the optional frames its studio takes.
 pub const PROGRESS_FRAME: &str = "progress";
+/// How it names the `lentRuns` frame.
+pub const LENT_RUNS_FRAME: &str = "lentRuns";
 
 // ---------------------------------------------------------------------------
 // Server → worker (outbound, from the DO's point of view)

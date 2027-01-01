@@ -7,9 +7,9 @@ itself up to date afterwards.
 
 Lent jobs never pass through this worker's own job queue, its gate or its GPU, and are no jobs of the studio.
 They are [listed on the Jobs page](#on-the-jobs-page) all the same, for whoever sits at this computer.
-The studio can read none of them, also where it is the way to the main.
-It hears two things of a computer that lends: its [mishaps](#mishaps), and how it does under a job
-([readings](#readings)).
+The studio can read nothing that goes along the road, also where it is the way to the main.
+It hears three things of a computer that lends: [which jobs it runs](#what-the-studio-is-told), its [mishaps](#mishaps),
+and how it does under a job ([readings](#readings)).
 
 ## Terms
 
@@ -163,8 +163,20 @@ Whoever sits at this computer sees what it runs for the main, as with every othe
 - Exit code 0 is `Done`. Any other is `Failed` with the code, and so is a job without one, with the reason.
 - A job whose program stops, for whatever reason, is `Failed`: it runs again on the main.
 - It is kept in the memory of the daemon with the other jobs that are not the studio's, and gone when the daemon ends.
-- Its command, its folder and its output are not told to this computer's person, and nothing of it to the studio.
+- Its command, its folder and its output are told to nobody here, nor to the studio.
   It does not count as a contribution to the studio.
+
+## What the studio is told
+
+The studio's Jobs page shows how busy each machine is, so this worker tells it what it lends.
+
+- Of each job: its id, its name, its repository, the name of the main, when it began and ended, and its exit code or why
+  it has none. There only the studio's owner reads the name, the repository and the reason; the others see "Lent run".
+- It tells all that runs now, and each end once: as it connects, at every change, and each minute while a job runs.
+  So the studio knows that a job is over once it is named no more, or nothing is heard for three minutes.
+- After a reconnect it tells the last 32 that ended again, for a studio that was away.
+- The frame is `lentRuns`, sent only to a studio whose `welcome` lists it: an older one ends the session on a frame it does
+  not know.
 
 ## Awake
 
@@ -320,7 +332,7 @@ A line names the main and never a token, a code or a certificate.
 | a code, whole, broken and of another kind | `src/lending/lender_code.rs` |
 | the pass, and what the studio's refusals mean here | `src/lending/road.rs` |
 | the secret goes to the named certificate alone; the answers of a main | `src/lending/main_link.rs` |
-| what is listed of a lent job, and what of one that failed | `src/lending/lent_runs.rs` |
+| what is listed of a lent job, what of one that failed, and when the studio is told what | `src/lending/lent_runs.rs` |
 | what WSL says, in UTF-8 and UTF-16 | `src/lending/wsl.rs` |
 | the whole way, with a main and stand-ins for Windows' programs | `tests/integration/lend_to_spinner.rs` |
 | when the computer is kept awake, and that Windows is asked | `src/lending/awake.rs` |
