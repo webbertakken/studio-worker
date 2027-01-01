@@ -248,9 +248,45 @@ fn module(target: &str) -> Option<&str> {
     target.strip_prefix("studio_worker::")
 }
 
+/// `source` without its test modules: what tests say is not told.  A module ends at the first `}`
+/// that stands at the start of a line, as `cargo fmt` writes it.
+fn without_tests(source: &str) -> String {
+    let mut lines = source.lines();
+    let mut code = String::new();
+    while let Some(line) = lines.next() {
+        let mut item = vec![line];
+        if ["#[cfg(test)]", "#[cfg(all(test,"]
+            .iter()
+            .any(|test| line.starts_with(test))
+        {
+            // The item itself, past any other attribute.
+            item.extend(lines.by_ref().take(1));
+            while item.last().is_some_and(|last| last.starts_with("#[")) {
+                let Some(next) = lines.next() else { break };
+                item.push(next);
+            }
+            let named = item.last().copied().unwrap_or_default();
+            let bare = named
+                .trim_start_matches("pub(crate) ")
+                .trim_start_matches("pub ");
+            if bare.starts_with("mod ") {
+                if named.ends_with('{') {
+                    lines.by_ref().find(|line| line.starts_with('}'));
+                }
+                continue;
+            }
+        }
+        for line in item {
+            code.push_str(line);
+            code.push('\n');
+        }
+    }
+    code
+}
+
 fn read(name: &str, source: &str, found: &mut Found) {
-    // What the tests of a file say is not told.
-    let code = source.split("#[cfg(test)]\nmod ").next().unwrap_or(source);
+    let code = without_tests(source);
+    let code = code.as_str();
     let own_target = code
         .split_once("TRACE_TARGET: &str = \"")
         .and_then(|(_, rest)| rest.split_once('"'))

@@ -86,3 +86,31 @@ fn a_file_that_reads_like_no_other_breaks_no_build() {
     let json = generated::vocabulary(folder.path()).unwrap();
     assert!(serde_json::from_str::<Value>(&json).is_ok(), "{json}");
 }
+
+#[test]
+fn what_tests_say_is_left_out_and_what_follows_them_is_kept() {
+    let source = r#"
+#[cfg(test)]
+mod apply_tests;
+fn a() { bail!("the first real failure") }
+#[cfg(test)]
+pub(crate) mod tests {
+    fn b() { bail!("a failure of a test") }
+}
+fn c() { bail!("the second real failure") }
+#[cfg(all(test, unix))]
+#[allow(dead_code)]
+mod more_tests {
+    fn d() { bail!("another failure of a test") }
+}
+"#;
+    for source in [source.to_string(), source.replace('\n', "\r\n")] {
+        let folder = tempfile::tempdir().unwrap();
+        std::fs::write(folder.path().join("a.rs"), source).unwrap();
+        let json = generated::vocabulary(folder.path()).unwrap();
+        for real in ["the first real failure", "the second real failure"] {
+            assert!(json.contains(real), "{real}");
+        }
+        assert!(!json.contains("of a test"), "{json}");
+    }
+}
