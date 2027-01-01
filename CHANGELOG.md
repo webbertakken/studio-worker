@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.4.93](https://github.com/webbertakken/studio-worker/compare/studio-worker-v0.4.92...studio-worker-v0.4.93) (2027-01-01)
+
+
+### Bug Fixes
+
+* **deps:** mend a deadlock in the Linux tray ([#461](https://github.com/webbertakken/studio-worker/issues/461)) ([011f3b3](https://github.com/webbertakken/studio-worker/commit/011f3b31bab949cd24f0193c8c52ec2d5a243775))
+* **ui:** the tray says Resume while paused ([#462](https://github.com/webbertakken/studio-worker/issues/462)) ([bf01f46](https://github.com/webbertakken/studio-worker/commit/bf01f46ca3436b87b9dbc0596c15140e94c4fcad))
+
 ## [0.4.92](https://github.com/webbertakken/studio-worker/compare/studio-worker-v0.4.91...studio-worker-v0.4.92) (2027-01-01)
 
 
