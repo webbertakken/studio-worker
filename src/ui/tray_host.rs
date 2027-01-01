@@ -22,8 +22,8 @@ use eframe::egui;
 
 use super::tray::{self, TrayFace};
 
-/// Asks the daemon to pause (`true`) or resume.  The tray reads the
-/// replica's `paused` flag for its label and calls this on a click.
+/// Asks the daemon to pause (`true`) or resume.  A click asks for what the
+/// label said, which follows the daemon through [`TrayFace::paused`].
 pub type SetPaused = Arc<dyn Fn(bool) + Send + Sync>;
 
 /// Tracing target for tray lifecycle + click events.  Stable so
@@ -48,7 +48,7 @@ fn log_icon_build_failure(op: &'static str, err: &str) {
 
 /// Handle the [`App`](crate::ui::app::App) keeps for the lifetime of the
 /// window; dropping it tears the tray down.  `set_face` pushes a new
-/// health colour, tooltip and code when the worker's state changes.
+/// health colour, tooltip, code and Pause/Resume when the worker's state changes.
 pub struct TrayHandle {
     inner: Inner,
 }
@@ -128,7 +128,6 @@ impl Inner {
 #[cfg(target_os = "linux")]
 struct KsniTray {
     face: TrayFace,
-    paused: Arc<AtomicBool>,
     set_paused: SetPaused,
     quit: Arc<AtomicBool>,
     ctx: egui::Context,
@@ -143,7 +142,7 @@ impl KsniTray {
     }
 
     fn toggle_pause(&self) {
-        let paused = !self.paused.load(Ordering::SeqCst);
+        let paused = !self.face.paused;
         tracing::info!(
             target: TRACE_TARGET,
             paused,
@@ -216,7 +215,7 @@ impl ksni::Tray for KsniTray {
     fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
         use ksni::menu::StandardItem;
         // `menu_labels` flips Pause/Resume on `auto_enabled` (= not paused).
-        let labels = tray::menu_labels(!self.paused.load(Ordering::SeqCst));
+        let labels = tray::menu_labels(!self.face.paused);
         let join_line = self.face.join_line().map(|label| {
             StandardItem {
                 label,
@@ -276,11 +275,9 @@ const KSNI_CHECK_EVERY: std::time::Duration = std::time::Duration::from_secs(5);
 #[cfg(target_os = "linux")]
 pub fn install(
     ctx: egui::Context,
-    paused: Arc<AtomicBool>,
     set_paused: SetPaused,
     quit: Arc<AtomicBool>,
     tokio: tokio::runtime::Handle,
-    _initial_paused: bool,
 ) -> Option<TrayHandle> {
     use ksni::TrayMethods;
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<TrayFace>();
@@ -293,7 +290,6 @@ pub fn install(
         loop {
             let tray = KsniTray {
                 face: face.clone(),
-                paused: paused.clone(),
                 set_paused: set_paused.clone(),
                 quit: quit.clone(),
                 ctx: ctx.clone(),
@@ -383,6 +379,10 @@ struct Inner {
     menu: tray_icon::menu::Menu,
     /// The code to join, first in the menu while the worker waits.
     join_line: Option<tray_icon::menu::MenuItem>,
+    /// Pause or Resume.
+    toggle: tray_icon::menu::MenuItem,
+    /// Whether `toggle` says Resume, for the thread that hears its clicks.
+    says_paused: Arc<AtomicBool>,
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -393,6 +393,9 @@ impl Inner {
 
     fn set_face(&mut self, face: TrayFace) {
         self.show_join_line(face.join_line());
+        self.toggle
+            .set_text(tray::menu_labels(!face.paused).toggle_auto);
+        self.says_paused.store(face.paused, Ordering::SeqCst);
         let Some(icon) = self.icon.as_ref() else {
             return;
         };
@@ -458,11 +461,9 @@ impl Inner {
 #[cfg(not(target_os = "linux"))]
 pub fn install(
     ctx: egui::Context,
-    paused: Arc<AtomicBool>,
     set_paused: SetPaused,
     quit: Arc<AtomicBool>,
     _tokio: tokio::runtime::Handle,
-    initial_paused: bool,
 ) -> Option<TrayHandle> {
     use tray_icon::menu::{Menu, MenuEvent, MenuId, MenuItem};
     use tray_icon::{Icon, TrayIconBuilder};
@@ -471,8 +472,9 @@ pub fn install(
     let toggle_id = MenuId::new(tray::menu_ids::TOGGLE_AUTO);
     let quit_id = MenuId::new(tray::menu_ids::QUIT);
 
+    let face = TrayFace::START;
     // `menu_labels` flips Pause/Resume on `auto_enabled` (= not paused).
-    let labels = tray::menu_labels(!initial_paused);
+    let labels = tray::menu_labels(!face.paused);
     let menu = Menu::new();
     let _ = menu.append(&MenuItem::with_id(
         open_id.clone(),
@@ -480,15 +482,10 @@ pub fn install(
         true,
         None,
     ));
-    let _ = menu.append(&MenuItem::with_id(
-        toggle_id.clone(),
-        &labels.toggle_auto,
-        true,
-        None,
-    ));
+    let toggle = MenuItem::with_id(toggle_id.clone(), &labels.toggle_auto, true, None);
+    let _ = menu.append(&toggle);
     let _ = menu.append(&MenuItem::with_id(quit_id.clone(), labels.quit, true, None));
 
-    let face = TrayFace::START;
     let icon = match Icon::from_rgba(
         face.variant.rgba(tray::NATIVE_SIDE),
         tray::NATIVE_SIDE,
@@ -518,6 +515,8 @@ pub fn install(
         }
     };
 
+    let says_paused = Arc::new(AtomicBool::new(face.paused));
+    let said_paused = says_paused.clone();
     // Route muda menu events to the shared flags on a background thread.
     std::thread::spawn(move || {
         let rx = MenuEvent::receiver();
@@ -526,7 +525,7 @@ pub fn install(
                 tracing::info!(target: TRACE_TARGET, "open window requested from tray menu");
                 super::raise_window(&ctx);
             } else if event.id == toggle_id {
-                let now_paused = !paused.load(Ordering::SeqCst);
+                let now_paused = !said_paused.load(Ordering::SeqCst);
                 tracing::info!(
                     target: TRACE_TARGET,
                     paused = now_paused,
@@ -549,6 +548,8 @@ pub fn install(
             icon: tray_icon,
             menu,
             join_line: None,
+            toggle,
+            says_paused,
         },
     })
 }
@@ -567,7 +568,6 @@ mod tests {
                     join_code: join_code.map(str::to_string),
                     ..TrayFace::START
                 },
-                paused: Arc::default(),
                 set_paused: Arc::new(|_| {}),
                 quit: Arc::default(),
                 ctx: egui::Context::default(),
@@ -583,6 +583,52 @@ mod tests {
             ("Code to join: BCDF-GHJK".to_string(), false)
         );
         assert_eq!(first_line(None), ("Open Window".to_string(), true));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_menu_offers_to_resume_a_paused_worker_and_the_press_does_so() {
+        use ksni::{MenuItem, Tray};
+        for (paused, label) in [(false, "Pause claiming"), (true, "Resume claiming")] {
+            let asked = Arc::new(parking_lot::Mutex::new(Vec::new()));
+            let heard = asked.clone();
+            let mut tray = KsniTray {
+                face: TrayFace {
+                    paused,
+                    ..TrayFace::START
+                },
+                set_paused: Arc::new(move |to| heard.lock().push(to)),
+                quit: Arc::default(),
+                ctx: egui::Context::default(),
+                gone_since: GoneSince::default(),
+            };
+            let toggle = tray.menu().into_iter().find_map(|item| match item {
+                MenuItem::Standard(item) if item.label == label => Some(item),
+                _ => None,
+            });
+            (toggle.expect(label).activate)(&mut tray, None);
+            assert_eq!(*asked.lock(), [!paused], "{label}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_menu_offers_to_resume_a_paused_worker() {
+        let mut inner = Inner {
+            icon: None,
+            menu: tray_icon::menu::Menu::new(),
+            join_line: None,
+            toggle: tray_icon::menu::MenuItem::new("", true, None),
+            says_paused: Arc::default(),
+        };
+        for (paused, label) in [(true, "Resume claiming"), (false, "Pause claiming")] {
+            inner.set_face(TrayFace {
+                paused,
+                ..TrayFace::START
+            });
+            assert_eq!(inner.toggle.text(), label);
+            assert_eq!(inner.says_paused.load(Ordering::SeqCst), paused);
+        }
     }
 
     #[cfg(target_os = "linux")]

@@ -646,7 +646,8 @@ selects a job once it shows up, for screenshots and headless inspection.
     for.
 - The Studio card's last heartbeat is the last one the studio acked, or the last send that
   failed (`record_heartbeat`).
-- Menu: Open window, Pause/Resume (sent to the daemon), Quit. While the worker waits to join, the
+- Menu: Open window, Pause/Resume (sent to the daemon), Quit. It offers Resume while the daemon is
+  paused, whoever paused it, and a press does what the label says. While the worker waits to join, the
   first line and the tooltip say its code.
 - Quit leaves the quit marker ([exit and relaunch](#exit-and-relaunch)), stops the daemon
   (`POST /daemon/shutdown`) and closes the UI. Closing the window only puts it

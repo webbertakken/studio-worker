@@ -269,7 +269,7 @@ impl App {
     }
 
     /// Recompute the tray's face from live state.  Pushes the new icon,
-    /// tooltip and code to the OS tray when any of them changes.
+    /// tooltip, code and Pause/Resume to the OS tray when any of them changes.
     pub fn refresh_tray(&mut self) -> TrayVariant {
         let link = self.deps.replica.link.lock().clone();
         let face = tray_face_for(&link, &self.deps.replica);

@@ -49,11 +49,13 @@ impl TrayVariant {
     }
 }
 
-/// All the tray says: its icon, and the code to compare while the studio has not let the worker in.
+/// All the tray says: its icon, the code to compare while the studio has not let the worker in, and
+/// whether its menu offers to pause or to resume.  The menu is written anew only when this changes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TrayFace {
     pub variant: TrayVariant,
     pub join_code: Option<String>,
+    pub paused: bool,
 }
 
 impl TrayFace {
@@ -61,12 +63,14 @@ impl TrayFace {
     pub const START: Self = Self {
         variant: TrayVariant::Disconnected,
         join_code: None,
+        paused: false,
     };
 
     pub fn of(pulse: &Pulse) -> Self {
         Self {
             variant: variant_of(pulse),
             join_code: pulse.join_code.clone(),
+            paused: pulse.paused,
         }
     }
 
@@ -218,6 +222,17 @@ mod tests {
         let joined = TrayFace::of(&pulse(Activity::Idle, Tone::Good));
         assert_eq!(joined.tooltip(), "studio-worker: idle");
         assert_eq!(joined.join_line(), None);
+    }
+
+    #[test]
+    fn a_pause_changes_what_the_tray_says_though_its_colour_stays() {
+        let idle = TrayFace::of(&pulse(Activity::Idle, Tone::Good));
+        let paused = TrayFace::of(&Pulse {
+            paused: true,
+            ..pulse(Activity::Paused, Tone::Good)
+        });
+        assert_eq!(idle.variant, paused.variant);
+        assert_ne!(idle, paused, "or the tray never hears of it");
     }
 
     #[test]
