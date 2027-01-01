@@ -195,7 +195,6 @@ pub fn run(config_path: Option<&str>) -> Result<()> {
         ..Default::default()
     };
 
-    let initial_paused = replica.paused.load(std::sync::atomic::Ordering::SeqCst);
     // The Linux (ksni) tray backend runs on the tokio runtime.
     let tokio_for_tray = tokio::runtime::Handle::current();
     let set_paused: tray_host::SetPaused = {
@@ -219,11 +218,9 @@ pub fn run(config_path: Option<&str>) -> Result<()> {
             // Best-effort tray: the window works without one.
             if let Some(tray) = tray_host::install(
                 cc.egui_ctx.clone(),
-                replica.paused.clone(),
                 set_paused,
                 app.quit_requested_handle(),
                 tokio_for_tray,
-                initial_paused,
             ) {
                 app.attach_tray(tray);
             }
