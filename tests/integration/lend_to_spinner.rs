@@ -533,6 +533,32 @@ fn the_studio_is_told_once_of_each_time_this_computer_hung() {
 }
 
 #[test]
+fn the_studio_is_told_once_of_a_hardware_error_that_windows_reports_again_and_again() {
+    let mut scene = Scene::on(FakeWsl::ready());
+    let (first, again, new) = (hours_ago(5), hours_ago(3), hours_ago(2));
+    let line = |at: &str, dumped: &str| {
+        let codes = format!("code 0x124, dumped at {dumped} by its own clock");
+        let line = format!("Windows Error Reporting 1001 at {at}: {codes}");
+        [("warn".to_string(), line)]
+    };
+    let windows = &scene.windows;
+    windows.a_hardware_error_is_reported(&first, "20251110-0018");
+    scene.join();
+    assert_eq!(scene.told(), line(&first, "2025-11-10 00:18"));
+
+    let windows = &scene.windows;
+    windows.a_hardware_error_is_reported(&again, "20251110-0018");
+    scene.restart_the_daemon();
+    let nothing = format!("Windows wrote down no hang and no hardware error since {first}");
+    assert_eq!(scene.told(), [("info".to_string(), nothing)]);
+
+    let windows = &scene.windows;
+    windows.a_hardware_error_is_reported(&new, "20270102-0410");
+    scene.restart_the_daemon();
+    assert_eq!(scene.told(), line(&new, "2027-01-02 04:10"));
+}
+
+#[test]
 fn the_studio_is_told_at_each_start_how_the_processor_may_rest() {
     let mut scene = Scene::on(FakeWsl::ready());
     let start = hours_ago(3);

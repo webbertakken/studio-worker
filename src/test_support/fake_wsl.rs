@@ -45,7 +45,10 @@ case "$name $1" in
     [ -e "$own/log-fails" ] && { echo 'Access is denied.' >&2; exit 5; }
     echo '<Events>'
     case "$*" in
-      *' Application '*) cat "$own/application-log" 2>/dev/null ;;
+      *' Application '*)
+        since=$(echo "$*" | sed "s/.*SystemTime>='\([^']*\)'.*/\1/")
+        awk -F "SystemTime='" -v since="$since" 'substr($2, 1, 19) >= substr(since, 1, 19)' \
+          "$own/application-log" 2>/dev/null ;;
       *'EventID=566'*) cat "$own/screens" 2>/dev/null ;;
       *"'Microsoft-Windows-Kernel-Power'"*) cat "$own/system-log" ;;
       *"'Microsoft-Windows-Kernel-Processor-Power'"*) cat "$own/processor" 2>/dev/null ;;
@@ -163,6 +166,18 @@ impl FakeWsl {
         for (name, text) in [("application-log", report), ("screens", screens)] {
             std::fs::write(self.folder().join(name), text).expect(name);
         }
+    }
+
+    /// Windows reports at `at` the fatal hardware error that it dumped at `dumped`.
+    pub fn a_hardware_error_is_reported(&self, at: &str, dumped: &str) {
+        let report = format!(
+            "<Event><System><Provider Name='Windows Error Reporting'/><EventID>1001</EventID>\
+             <TimeCreated SystemTime='{at}'/></System><EventData><Data Name='P1'>124</Data>\
+             <Data Name='AttachedFiles'>C:/WHEA/WHEA-{dumped}.dmp</Data></EventData></Event>\n"
+        );
+        let log = self.lines("application-log").join("\n") + "\n" + &report;
+        std::fs::write(self.folder().join("application-log"), log.trim_start())
+            .expect("application-log");
     }
 
     /// Windows started at `at` and found so many ways for the processor to rest.

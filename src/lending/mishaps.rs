@@ -56,6 +56,8 @@ const REPORTS: &str = "Windows Error Reporting";
 /// What such a report says first when no driver hung, but the hardware reported a fatal error.
 /// Windows sends one report again and again, so only its dump tells one error from the next.
 const HARDWARE_REPORT: &str = "code 0x124";
+/// How the code begins that says when the dump of a hardware error was written.
+const DUMPED: &str = "dumped at";
 /// Who writes that the screens went off or on, and why, and under which number.
 const SCREENS: (&str, u32) = ("Microsoft-Windows-Kernel-Power", 566);
 
@@ -132,6 +134,13 @@ pub struct Mishap {
     first: Timestamp,
     last: Timestamp,
     times: usize,
+}
+
+impl Mishap {
+    /// Whether both report one hardware error, which only its dump can tell.
+    fn is_same_dump(&self, other: &Self) -> bool {
+        self.codes == other.codes && self.codes.iter().any(|code| code.starts_with(DUMPED))
+    }
 }
 
 impl fmt::Display for Mishap {
@@ -269,14 +278,20 @@ impl WindowsLog {
         Self { wevtutil }
     }
 
-    /// Every mishap after `after`, each by itself.
+    /// Every mishap after `after`, each by itself, but for a hardware error that Windows had
+    /// reported by then and reports again.
     pub fn mishaps_after(&self, after: Timestamp) -> Result<Vec<Mishap>, String> {
         let mut found = self.read(&MISHAPS, after)?;
-        let reported = question(REPORTS, &[1001], after);
+        // Only the reports before `after` tell which errors were known by then.
+        let earliest = after.min(Timestamp::now() - LOOK_BACK);
+        let reported = question(REPORTS, &[1001], earliest);
         let reports = format!("*[System[{reported}] and EventData[Data='LiveKernelEvent']]");
-        found.extend(self.ask("Application", MOST, &reports)?);
-        // The question is asked in milliseconds.
-        found.retain(|event| event.last > after);
+        let (known, mut new): (Vec<_>, Vec<_>) = self
+            .ask("Application", MOST, &reports)?
+            .into_iter()
+            .partition(|report| report.last <= after);
+        new.retain(|report| !known.iter().any(|known| report.is_same_dump(known)));
+        found.extend(new);
         Ok(found)
     }
 
@@ -465,7 +480,7 @@ impl Noted {
             "AttachedFiles" if self.is_hardware_report() => {
                 self.codes.extend(dumped(text).map(|at| {
                     let at = at.strftime("%Y-%m-%d %H:%M");
-                    format!("dumped at {at} by its own clock")
+                    format!("{DUMPED} {at} by its own clock")
                 }));
             }
             "Reason" | "NextSessionType" if (self.writer.as_str(), self.number) != SCREENS => {}
