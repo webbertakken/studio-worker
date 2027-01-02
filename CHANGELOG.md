@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.97](https://github.com/webbertakken/studio-worker/compare/studio-worker-v0.4.96...studio-worker-v0.4.97) (2027-01-02)
+
+
+### Bug Fixes
+
+* an old hardware error is told once ([#471](https://github.com/webbertakken/studio-worker/issues/471)) ([3dea961](https://github.com/webbertakken/studio-worker/commit/3dea96185b95fbbdc3a7577aa4c19d5764065fa6))
+
 ## [0.4.96](https://github.com/webbertakken/studio-worker/compare/studio-worker-v0.4.95...studio-worker-v0.4.96) (2027-01-01)
 
 
