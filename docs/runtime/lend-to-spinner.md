@@ -222,8 +222,9 @@ The card says that it does.
 | `storahci`, `stornvme`, `iaStorA`, `iaStorAC`, `iaStorAVC`, `iaStorVD`, `secnvme` | 11, 129 | the same, told by the driver of the disk: Windows' own, Intel's and Samsung's |
 
 Windows sends one report of a hardware error (`0x124`) again and again, for weeks. So the studio is also told when its
-dump was written, by the computer's own clock: each dump is one error, and one line. Its `source` says which way the error
-came, by Microsoft's [list](https://learn.microsoft.com/en-us/windows-hardware/drivers/debugger/bug-check-0x124---whea-uncorrectable-error):
+dump was written, by the computer's own clock: each dump is one error, and one line. It is told once, however often Windows
+reports it after that: each look reads the reports of the last 30 days, and leaves out a dump that was reported before the last look.
+Its `source` says which way the error came, by Microsoft's [list](https://learn.microsoft.com/en-us/windows-hardware/drivers/debugger/bug-check-0x124---whea-uncorrectable-error):
 0 is the processor, 4 is PCIe, and 7 was found at a start. For 0 the `status` is what the processor said of it.
 
 No line of a disk is no proof of a good one: a disk that is gone takes the log with it.
